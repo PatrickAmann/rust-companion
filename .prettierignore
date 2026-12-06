@@ -1,0 +1,8 @@
+dist
+drizzle
+vendor
+spikes
+tools
+pnpm-lock.yaml
+docs
+.claude
