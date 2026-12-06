@@ -2,6 +2,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import type { ChatMessage, ChatPort } from '../src/chat.js';
+import { openDb } from '../src/db/index.js';
+import type { RustPlusAuth, RustPlusPush } from '../src/rustplus/ports.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ISO = '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z';
@@ -21,6 +23,12 @@ class FakeChat implements ChatPort {
   async send(channelId: number, content: string) {
     this.sent.push({ channelId, content });
   }
+  async openDm(): Promise<number> {
+    return 99;
+  }
+  memberName(): string | undefined {
+    return undefined;
+  }
   onMessage(cb: (m: ChatMessage) => void) {
     this.msgCbs.push(cb);
   }
@@ -28,7 +36,7 @@ class FakeChat implements ChatPort {
     this.statusCbs.push(cb);
   }
   say(content: string, channelId = 7, messageId = 1) {
-    for (const cb of this.msgCbs) cb({ channelId, messageId, author: 'ab:cd', content });
+    for (const cb of this.msgCbs) cb({ channelId, messageId, author: 'ab:cd', content, dm: false });
   }
   status(s: string) {
     for (const cb of this.statusCbs) cb(s);
@@ -39,7 +47,10 @@ async function setup(version = '1.2.3') {
   const chat = new FakeChat();
   let t = Date.parse('2026-12-06T10:00:00Z');
   const logs: string[] = [];
-  const app = createApp({ chat, version, now: () => t, log: (l: string) => logs.push(l) });
+  const db = openDb(':memory:');
+  const auth = {} as RustPlusAuth;
+  const push = {} as RustPlusPush;
+  const app = createApp({ chat, db, auth, push, version, now: () => t, log: (l: string) => logs.push(l) });
   await app.start();
   return { chat, app, logs, advance: (ms: number) => (t += ms) };
 }

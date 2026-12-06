@@ -64,3 +64,7 @@ Erwartet: `piscord: connected`. In einem Kanal, den der Bot sieht, `!rust status
 cd /opt/rust-companion && sudo git pull && sudo corepack pnpm install --frozen-lockfile && sudo corepack pnpm build
 sudo systemctl restart rust-companion@<instanz>
 ```
+
+## 6. Rust+-Accounts koppeln
+
+Mitglieder koppeln ihren Rust+-Account selbst: `!rust link` in einem Kanal, den der Bot sieht. Der Bot schickt per DM den Facepunch-Login-Link; die Adresse von `app.playrust.com` mit `#code=…` zurück in die DM einfügen. `!rust unlink` entfernt die Kopplung, `!rust accounts` listet sie. Die Kopplung gilt 14 Tage; 3 Tage vor Ablauf erinnert der Bot per DM. Token und Push-Zugangsdaten liegen in `rust-companion.sqlite` (Ordner mit Rechten 0700; sichern wie `bot.key`).
