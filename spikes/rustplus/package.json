@@ -1,0 +1,24 @@
+{
+  "name": "spike-rustplus",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "auth": "tsx src/login.ts",
+    "register": "tsx src/register.ts",
+    "listen": "tsx src/listen.ts",
+    "query": "tsx src/query.ts",
+    "history": "tsx src/history.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@liamcottle/push-receiver": "0.0.4",
+    "protobufjs": "^8.8.1",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

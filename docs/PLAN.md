@@ -18,7 +18,7 @@ Stand: 2026-12-06 – Projekt angelegt, Datenquellen geprüft (`docs/RESEARCH-da
 Rust+ koppelt nicht den Charakter, sondern den **Steam-Account**. Drei Stufen:
 
 1. **Account-Kopplung (einmalig, alle ~14 Tage erneuern):** Steam-Login bei Facepunch (`companion-rust.facepunch.com/login`) liefert den Rust+-Auth-Token (enthält SteamID und Ablauf, ca. 14 Tage gültig). Der Bot registriert damit einen eigenen Push-Empfänger (FCM/Expo) bei Facepunch und bekommt ab dann dieselben Pushes wie die Rust+-App. Die SteamID aus dem Token verknüpft der Bot mit dem Piscord-Nutzer.
-   - RustPlusPlus braucht dafür eine Browser-Erweiterung oder eine eigene .exe, weil Facepunch nach dem Login nur auf eine App-Adresse zurückleitet. **Bei uns kann das der Piscord-Desktop-Client übernehmen** (Electron-Fenster mit Steam-Login, Token abfangen, an den Bot geben) – ohne Erweiterung. In der PWA geht das nicht; dort Fallback per Erweiterung oder Desktop.
+   - RustPlusPlus braucht dafür eine Browser-Erweiterung oder eine eigene .exe. **Seit dem Spike (2026-12-06) geht es ohne:** `companion-rust.facepunch.com/login-direct?returnUrl=<Pfad auf app.playrust.com>` → Steam → Rücksprung mit `#code=…` → `POST /login/exchange { code }` liefert SteamID und Token. Facepunch erlaubt als Rücksprung nur `app.playrust.com`, dort aber jeden Pfad. Der Piscord-Desktop-Client fängt die Umleitung im Login-Fenster ab; in der PWA reicht Kopieren und Einfügen der Adresse.
    - Ablauf vor Fristende im Client erinnern („Rust+-Kopplung läuft in 2 Tagen ab“).
 2. **Server-Kopplung (pro Server, übersteht Wipes):** im Spiel ESC → Rust+ → „Pair with server“. Facepunch schickt die Pairing-Push an alle registrierten Empfänger, also auch an den Bot. Er speichert `relayServerId`, `playerToken`, Servername und verbindet sich über das Relay.
 3. **Geräte-Kopplung:** im Spiel Smart Switch/Alarm/Storage Monitor anschauen, E halten → „Pair“. Der Bot legt Eintrag und Buttons im Kanal an.
@@ -46,7 +46,7 @@ Noch im Spike zu prüfen: Bleibt die Rust+-App auf dem Handy nach der Registrier
 
 ### Phase 0 – Spikes (vor jeder Architektur)
 
-1. **Rust+-Kopplung über das Relay:** FCM-Registrierung, Pairing-Notification empfangen, Verbindung zu `wss://companion-rust.facepunch.com/socket/<id>`, `getInfo`, `getTeamInfo`, `getMapMarkers`, Teamchat senden. Mit eigenem Steam-Account.
+1. **Rust+-Kopplung über das Relay:** FCM-Registrierung, Pairing-Notification empfangen, Verbindung zu `wss://companion-rust.facepunch.com/socket/<id>`, `getInfo`, `getTeamInfo`, `getMapMarkers`, Teamchat senden. Mit eigenem Steam-Account. **Erledigt 2026-12-06** (`spikes/rustplus/README.md`): Login per Einmal-Code ohne Erweiterung, Push, Pairing, Relay, Info/Zeit/Team/Marker/Geräte funktionieren; Facepunchs Benachrichtigungsverlauf liefert verpasste Alarme und bestehende Kopplungen. Offen: Teamchat senden, Handy-App parallel.
 2. **Steam Web API messen:** GetPlayerSummaries für 20–50 SteamIDs → wie verlässlich sind `gameid` und `gameserverip` bei Rust? Entscheidet, ob Tracker ohne BM sinnvoll sind.
 3. **Serverauflösung:** GetServerList (`name_match`), Query-Port ermitteln.
 
