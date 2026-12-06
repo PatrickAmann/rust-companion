@@ -1,7 +1,7 @@
 // RCP-0001: Einheitentests für createApp mit Fake-ChatPort (Befehl !rust status, Log der Status-Wechsel)
 import { describe, expect, it, vi } from 'vitest';
-import { createApp } from '../src/app';
-import type { ChatMessage, ChatPort } from '../src/chat';
+import { createApp } from '../src/app.js';
+import type { ChatMessage, ChatPort } from '../src/chat.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ISO = '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z';
@@ -39,7 +39,7 @@ async function setup(version = '1.2.3') {
   const chat = new FakeChat();
   let t = Date.parse('2026-12-06T10:00:00Z');
   const logs: string[] = [];
-  const app = createApp({ chat, version, now: () => t, log: (l) => logs.push(l) });
+  const app = createApp({ chat, version, now: () => t, log: (l: string) => logs.push(l) });
   await app.start();
   return { chat, app, logs, advance: (ms: number) => (t += ms) };
 }
