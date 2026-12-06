@@ -1,11 +1,12 @@
 ---
 id: RCP-0002
 title: Rust+-Account per DM koppeln
-status: ready
+status: in-progress
 type: feature
 priority: 1
 depends_on: [RCP-0001]
 created: 2026-12-06
+started: 2026-12-06
 ---
 
 # RCP-0002: Rust+-Account per DM koppeln
@@ -41,3 +42,38 @@ Erst mit Rust-companion weitermachen.
 - Login ohne Browser-Erweiterung, im Spike geprüft (`spikes/rustplus/README.md`): `companion-rust.facepunch.com/login-direct?returnUrl=<Pfad auf app.playrust.com>` → Steam → Rücksprung mit `#code=…` → `POST /login/exchange { code }` liefert SteamID und Token (14 Tage). Facepunch erlaubt als Rücksprung nur `app.playrust.com`, dort jeden Pfad; der Spike nutzt eine statische Datei, damit die Web-App den Code nicht selbst einlöst.
 - Push: Firebase/GCM als Rust+-Android-App (`@liamcottle/push-receiver`), Expo-Token, `POST /api/push/register` (PushKind 3); Abmelden laut Web-App über `/api/push/unregister`.
 - Der Spike lief als Proof of Concept; der Code wird nicht übernommen, nur das Wissen.
+
+## Schnittstelle RCP-0002-account
+
+**Chat (`src/chat.ts`, erweitert)**
+
+- `ChatMessage` bekommt `dm: boolean` (Nachricht in einer Direktnachricht an den Bot).
+- `ChatPort` bekommt `openDm(fingerprint: string): Promise<number>` (Kanal-ID der DM, legt sie bei Bedarf an) und `memberName(fingerprint: string): string | undefined` (aktueller Piscord-Nickname). `PiscordChat` setzt beides mit `dm.open` bzw. den Mitgliedern aus Welcome/`member.updated` um.
+
+**Rust+-Ports (`src/rustplus/ports.ts`; echte Umsetzung in `src/rustplus/facepunch.ts`, im Test Fakes)**
+
+- `RustPlusAuth`:
+  - `loginUrl(): string` – Facepunch-Login mit Rücksprung auf eine statische Datei von `app.playrust.com` (wie im Spike).
+  - `exchange(input: string): Promise<{ steamId: string; token: string; expiresAt: number }>` – `input` ist eine Adresse mit `#code=`/`?code=` oder der Code selbst; Fehler als `RustPlusError` mit `code: 'CODE_INVALID' | 'UNAVAILABLE'`.
+  - `steamName(steamId: string): Promise<string | null>` – Steam-Anzeigename (öffentliche Profil-XML, ohne Key).
+- `RustPlusPush`:
+  - `register(token: string): Promise<PushCredentials>` – Push-Empfänger anlegen (FCM/Expo) und bei Facepunch registrieren; `PushCredentials` ist ein JSON-serialisierbares Objekt.
+  - `unregister(token: string, creds: PushCredentials): Promise<void>` – bei Facepunch abmelden.
+  - `listen(creds: PushCredentials, onPush: (p: PushNotification) => void): Promise<{ stop(): Promise<void> }>` mit `PushNotification = { channel: string; title: string; message: string; body: Record<string, unknown> }` (Rohdaten für RCP-0003/RCP-0005).
+
+**App (`src/app.ts`)**
+
+- `createApp` bekommt zusätzlich `db` (aus `openDb`), `auth: RustPlusAuth`, `push: RustPlusPush` und liefert zusätzlich `tick(): Promise<void>` (Prüfung der Abläufe; `main.ts` ruft sie alle 10 min auf).
+- Tabelle `accounts`: je gekoppeltem Steam-Account Piscord-Fingerprint (eindeutig), SteamID (eindeutig), Steam-Name, Token, Ablauf, Push-Zugangsdaten, Status aktiv/abgelaufen, Erinnerung verschickt.
+- Befehle (wie `!rust status`: am Nachrichtenanfang, Groß/Klein und Rand-Leerzeichen egal, Zusatztext danach erlaubt):
+  - `!rust link` in einem Kanal → DM an den Absender mit `loginUrl()` und Anleitung; im Kanal Antwort mit „Link per DM geschickt“. In einer DM → Link direkt dort.
+  - In einer DM: Nachricht mit `code=` oder nur ein Code (`[A-Za-z0-9_-]{20,}`) → `exchange`; Erfolg → DM-Antwort mit Steam-Name, SteamID und „gültig bis <TT.MM.JJJJ>“; `CODE_INVALID` → Antwort mit „ungültig“; `UNAVAILABLE` → Antwort mit „nicht erreichbar“; in beiden Fehlerfällen wird nichts gespeichert. Gehört die SteamID schon einem anderen Mitglied → Antwort mit „bereits“, nichts gespeichert, kein `register`. Gleiches Mitglied → alte Kopplung (inkl. Push) wird ersetzt.
+  - `!rust unlink` → `unregister` und Löschen der eigenen Kopplung, Antwort mit „entfernt“; ohne Kopplung Antwort mit „nicht gekoppelt“.
+  - `!rust accounts` → eine Zeile je Kopplung: Piscord-Name, Steam-Name, „gültig bis <TT.MM.JJJJ>“ bzw. „abgelaufen“; keine Kopplung → „keine“.
+- `tick()`: läuft eine aktive Kopplung in ≤ 3 Tagen ab und wurde noch nicht erinnert → DM mit `loginUrl()` und Ablaufdatum (einmal); ist sie abgelaufen → Status abgelaufen, `listen` gestoppt, DM mit „abgelaufen“ (einmal).
+- Beim Start: `listen` für jede aktive Kopplung; Log-Zeilen `rustplus: …` ohne Token, Code oder Push-Zugangsdaten.
+
+**Tests**
+
+- Einheit mit Fake-`ChatPort`, Fake-`RustPlusAuth`, Fake-`RustPlusPush`, steuerbarer Uhr und echter SQLite-Datenbank in einem Temp-Ordner.
+- `facepunch.ts`: nur reine Teile testbar ohne Netz (Code aus Adresse lesen, Token-Ablauf lesen); der echte Weg wird nach dem Merge live mit Patricks Account geprüft.
