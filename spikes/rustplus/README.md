@@ -45,6 +45,6 @@ Weitere Funde:
 
 - **Handy-App läuft parallel:** Patricks Rust+-App hat die Pairing-Benachrichtigung um 18:42 ebenfalls bekommen. Der Bot ist ein zusätzlicher Empfänger und verdrängt die App nicht.
 
-- **Karten-Raster:** `map-render` rechnet Planquadrate mit ~146,3 m je Feld (25×25 bei 3750). Gegen die Anzeige im Spiel noch abgleichen (Spike sagt L18, frühere Schätzung L19). Monumente bei (0,0) wie `DungeonBase` ausblenden, Namen bei gleicher Position zusammenfassen.
+- **Karten-Raster:** `map-render` rechnet Planquadrate mit ~146,3 m je Feld (25×25 bei 3750). Im Spiel bestätigt: Base liegt in L18, wie berechnet (2026-12-06). Monumente bei (0,0) wie `DungeonBase` ausblenden, Namen bei gleicher Position zusammenfassen.
 
 Offen: warum `getMapMarkers` keine Vending Machines liefert (Zeitpunkt oder Änderung bei Facepunch).
