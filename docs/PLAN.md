@@ -83,6 +83,7 @@ Alle als privater Kanal fürs Team (bestehende Zugangslisten).
 - Account-Verwaltung (Rust+-Credentials, Pairing), Server-Liste
 - Info-Kanal (Rust+ `getInfo` + A2S), Events-Kanal (Map-Marker-Diff), Team-Kanal (online/offline/Tod), Teamchat-Brücke
 - Smart Switches/Alarme/Storage Monitors mit Buttons
+- **Team-Aktivitätslog** (`#rust-team` bzw. eigener Verlauf): Tod mit Zeit und Planquadrat (letzte Position aus `getTeamInfo`/`teamChanged`), Killer mit Name und SteamID für gekoppelte Accounts (Tod-Push), Respawn, online/offline mit Sitzungsdauer, Namenswechsel, Leader-Wechsel, Beitritt/Austritt, Teamchat, Gerätewechsel. Nach einem Neustart Lücken aus Facepunchs Verlauf füllen (nur Pushes der gekoppelten Accounts).
 - **Raid-Alarm aufs Handy** (Patrick: Pflicht): Smart-Alarm-Push (FCM) und `entityChanged` → Piscord-Nachricht mit Erwähnung → Web Push der Piscord-PWA. Kontext anhängen: welches Alarm-Gerät, wer aus dem Team online ist, welche getrackten Gegner online sind (BM). Rust+ selbst meldet keine zerstörten Türen oder Wände; die Auslösung kommt aus der Elektrik in der Base (Seismic Sensor bzw. HBHF-Sensor → Smart Alarm).
 - **BM-Modul** (Patrick: Pflicht, „das A und O“): Online-Spielerliste mit echten Namen und Spielzeit, Login/Logout, Namenswechsel, Tracker. Eigener API-Token (Basic-Abo), nur offizielle API.
 - Befehle im Spiel und in Piscord: `pop`, `time`, `wipe`, `events`, `team`, `market`, `players`
