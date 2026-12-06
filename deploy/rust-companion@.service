@@ -1,0 +1,23 @@
+[Unit]
+Description=rust-companion (Rust+ Companion-Bot für Piscord) %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=rust-companion
+Group=rust-companion
+EnvironmentFile=/etc/rust-companion/%i.env
+ExecStart=/usr/bin/node /opt/rust-companion/dist/main.js
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=5
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/rust-companion
+
+[Install]
+WantedBy=multi-user.target
