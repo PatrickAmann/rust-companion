@@ -40,13 +40,13 @@ Rust+ koppelt nicht den Charakter, sondern den **Steam-Account**. Drei Stufen:
 | Ablauf nach ~14 Tagen | nur eine Prüfseite im Web | Erinnerung im Client, Erneuerung per Klick |
 | Zuordnung Chat-Nutzer ↔ SteamID | wer den Befehl abschickt | Piscord-Nutzer, der koppelt; SteamID aus dem Token |
 
-Noch im Spike zu prüfen: Bleibt die Rust+-App auf dem Handy nach der Registrierung des Bots weiter aktiv?
+Im Spike bestätigt (2026-12-06): Die Rust+-App auf dem Handy bekommt weiter alle Pushes; der Bot ist ein zusätzlicher Empfänger. Teamchat-Nachrichten des Bots erscheinen unter dem Namen des gekoppelten Spielers → beim Spiegeln aus Piscord den Absender voranstellen.
 
 ## Phasen
 
 ### Phase 0 – Spikes (vor jeder Architektur)
 
-1. **Rust+-Kopplung über das Relay:** FCM-Registrierung, Pairing-Notification empfangen, Verbindung zu `wss://companion-rust.facepunch.com/socket/<id>`, `getInfo`, `getTeamInfo`, `getMapMarkers`, Teamchat senden. Mit eigenem Steam-Account. **Erledigt 2026-12-06** (`spikes/rustplus/README.md`): Login per Einmal-Code ohne Erweiterung, Push, Pairing, Relay, Info/Zeit/Team/Marker/Geräte funktionieren; Facepunchs Benachrichtigungsverlauf liefert verpasste Alarme und bestehende Kopplungen. Offen: Teamchat senden, Handy-App parallel.
+1. **Rust+-Kopplung über das Relay:** FCM-Registrierung, Pairing-Notification empfangen, Verbindung zu `wss://companion-rust.facepunch.com/socket/<id>`, `getInfo`, `getTeamInfo`, `getMapMarkers`, Teamchat senden. Mit eigenem Steam-Account. **Erledigt 2026-12-06** (`spikes/rustplus/README.md`): Login per Einmal-Code ohne Erweiterung, Push, Pairing, Relay, Info/Zeit/Team/Marker/Geräte funktionieren; Facepunchs Benachrichtigungsverlauf liefert verpasste Alarme und bestehende Kopplungen. Teamchat senden und Handy-App parallel ebenfalls bestätigt.
 2. **Steam Web API messen:** GetPlayerSummaries für 20–50 SteamIDs → wie verlässlich sind `gameid` und `gameserverip` bei Rust? Entscheidet, ob Tracker ohne BM sinnvoll sind.
 3. **Serverauflösung:** GetServerList (`name_match`), Query-Port ermitteln.
 

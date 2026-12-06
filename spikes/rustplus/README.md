@@ -42,4 +42,6 @@ Weitere Funde:
 - **Benachrichtigungsverlauf `POST /api/history/read { AuthToken }`** (`pnpm history`): alle Pushes des Accounts der letzten Tage (hier 21 seit 01.12.) mit vollem `data`-Block, also auch Server- und Geräte-Pairings inkl. `playerToken`, Alarme („Your base is under attack!“), Team-Logins und Tode. Der Bot kann damit verpasste Alarme nachholen und bestehende Kopplungen übernehmen, ohne neu zu koppeln.
 - Weitere Endpunkte der Web-App: `/api/syncData`, `/api/channel/…`, `/api/playerAuth/rustCompanion`, `/api/steamProfile`, `/api/push/unregister`, `/api/auth/invalidate` (nicht untersucht).
 
-Offen: ob die Rust+-App auf dem Handy nach der Registrierung weiter Pushes bekommt; warum `getMapMarkers` keine Vending Machines liefert (Zeitpunkt oder Änderung bei Facepunch).
+- **Handy-App läuft parallel:** Patricks Rust+-App hat die Pairing-Benachrichtigung um 18:42 ebenfalls bekommen. Der Bot ist ein zusätzlicher Empfänger und verdrängt die App nicht.
+
+Offen: warum `getMapMarkers` keine Vending Machines liefert (Zeitpunkt oder Änderung bei Facepunch).
