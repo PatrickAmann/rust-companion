@@ -1,12 +1,13 @@
 ---
 id: RCP-0001
 title: Projektgerüst und Betrieb als Piscord-Bot-Dienst
-status: in-progress
+status: done
 type: feature
 priority: 1
 depends_on: []
 created: 2026-12-06
 started: 2026-12-06
+finished: 2026-12-06
 ---
 
 # RCP-0001: Projektgerüst und Betrieb als Piscord-Bot-Dienst
@@ -78,3 +79,14 @@ Erst mit Rust-companion weitermachen.
 - Einheit: `createApp` mit einem Fake-`ChatPort`.
 - Prozess: `dist/main.js` als Kindprozess (Konfigurationsfehler → Exit 2; SIGTERM → Exit 0 in 5 s; Datenordner wird mit `0700` angelegt).
 - Integration gegen echtes Piscord nur, wenn `RC_TEST_PISCORD_REPO` auf ein Piscord-Checkout zeigt (sonst übersprungen): Server im Testprozess starten, Bot per `runCli(['bot','add',…])`, erster Start mit Code, Neustart ohne Code, `!rust status` → Antwort.
+
+## Umsetzung
+
+**2026-12-06 – abgeschlossen**
+
+- Einheit `RCP-0001-geruest`: Node-22/TS-Projekt (pnpm, vitest, eslint, prettier, better-sqlite3 + Drizzle mit leerem Schema und Migrationen-Ordner), `@piscord/bot` aus `vendor/piscord-bot-0.27.0.tgz` (`scripts/update-piscord-bot.sh`), Dienst `src/main.ts` mit `RC_PISCORD_URL`/`RC_DATA_DIR`/`RC_BOT_CODE`, `ChatPort` + `PiscordChat`, `createApp` mit `!rust status`, systemd-Vorlage `deploy/rust-companion@.service` (gehärtet, `RestartPreventExitStatus=2`) und `deploy/README.md`.
+- Tests: `test/rcp-0001-geruest.test.ts` (Einheit, Fake-ChatPort), `test/rcp-0001-geruest-process.test.ts` (Kindprozess), `test/rcp-0001-geruest-integration.test.ts` (echter Piscord-Server, nur mit `RC_TEST_PISCORD_REPO`). Testdateien nach dem Zusammenführen einmal an Typecheck/Prettier angepasst (Importendungen, Typannotation), Verhalten unverändert.
+- Review (opus): APPROVE ohne must-fix. Integration: eine Fix-Runde, weil eslint im Haupt-Checkout die Agent-Worktrees unter `.claude/` mitprüfte (jetzt ignoriert).
+- Auf `ship/RCP-0001`: `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm build` Exit 0; `RC_TEST_PISCORD_REPO=/home/debian/projects/private/piscord pnpm test` → 17/17 grün (inkl. Integration).
+- Offen aus dem Review (should-fix/nit, für eine der nächsten Specs): (1) kein Test für das Wiederverbinden nach Piscord-Neustart (manuell geprüft); (2) unbrauchbarer `RC_DATA_DIR` endet mit Stacktrace/Exit 1 statt verständlicher Meldung/Exit 2; (3) zwei Log-Formatierer (`main.ts`/`app.ts`) zusammenführen; (4) `pnpm test` baut doppelt, CLAUDE.md-Hinweis dazu ungenau; (5) `deploy/README.md` legt `/etc/rust-companion` nicht an; (6) `RestartSec=5` bei dauerhaftem Fehler; (7) `src/app.test.ts` prüft ein Implementierungsdetail.
+
