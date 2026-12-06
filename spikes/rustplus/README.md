@@ -34,7 +34,7 @@ corepack pnpm query --say "Test"   # zusätzlich Teamchat senden
 | `getTeamInfo` | ✅ Mitglieder mit Name, SteamID, Position, online, lebt, Spawn-/Todeszeit, Leader, Kartennotizen |
 | `getMapMarkers` | ✅ aber nur 2 Spieler-Marker (kein Event, keine Vending Machines zu dem Zeitpunkt) |
 | `getEntityInfo` (2 Smart Alarms) | ✅ Typ Alarm |
-| `sendTeamMessage` | nicht getestet (nur mit Patricks OK) |
+| `sendTeamMessage` | ✅ erscheint im Teamchat **unter dem Namen des gekoppelten Spielers** (.psY), nicht als Bot; das Relay schickt die eigene Nachricht als `teamMessage`-Broadcast zurück |
 
 Weitere Funde:
 
@@ -42,4 +42,4 @@ Weitere Funde:
 - **Benachrichtigungsverlauf `POST /api/history/read { AuthToken }`** (`pnpm history`): alle Pushes des Accounts der letzten Tage (hier 21 seit 01.12.) mit vollem `data`-Block, also auch Server- und Geräte-Pairings inkl. `playerToken`, Alarme („Your base is under attack!“), Team-Logins und Tode. Der Bot kann damit verpasste Alarme nachholen und bestehende Kopplungen übernehmen, ohne neu zu koppeln.
 - Weitere Endpunkte der Web-App: `/api/syncData`, `/api/channel/…`, `/api/playerAuth/rustCompanion`, `/api/steamProfile`, `/api/push/unregister`, `/api/auth/invalidate` (nicht untersucht).
 
-Offen: Teamchat senden; ob die Rust+-App auf dem Handy nach der Registrierung weiter Pushes bekommt; warum `getMapMarkers` keine Vending Machines liefert (Zeitpunkt oder Änderung bei Facepunch).
+Offen: ob die Rust+-App auf dem Handy nach der Registrierung weiter Pushes bekommt; warum `getMapMarkers` keine Vending Machines liefert (Zeitpunkt oder Änderung bei Facepunch).
