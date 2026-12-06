@@ -8,11 +8,14 @@
     "listen": "tsx src/listen.ts",
     "query": "tsx src/query.ts",
     "history": "tsx src/history.ts",
+    "map": "tsx src/map.ts",
+    "map-render": "tsx src/map-render.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@liamcottle/push-receiver": "0.0.4",
     "protobufjs": "^8.8.1",
+    "sharp": "^0.35.6",
     "ws": "^8.23.1"
   },
   "devDependencies": {

@@ -34,6 +34,7 @@ corepack pnpm query --say "Test"   # zusätzlich Teamchat senden
 | `getTeamInfo` | ✅ Mitglieder mit Name, SteamID, Position, online, lebt, Spawn-/Todeszeit, Leader, Kartennotizen |
 | `getMapMarkers` | ✅ aber nur 2 Spieler-Marker (kein Event, keine Vending Machines zu dem Zeitpunkt) |
 | `getEntityInfo` (2 Smart Alarms) | ✅ Typ Alarm |
+| `getMap` (`pnpm map`, `pnpm map-render`) | ✅ JPEG 2875×2875 px (698 KB, 0,74 s) mit 500 px Meeresrand und 64 Monumenten (Typ + Position). Mit `sharp` lassen sich Raster, Monumente und Positionen darüberlegen |
 | `sendTeamMessage` | ✅ erscheint im Teamchat **unter dem Namen des gekoppelten Spielers** (.psY), nicht als Bot; das Relay schickt die eigene Nachricht als `teamMessage`-Broadcast zurück |
 
 Weitere Funde:
@@ -43,5 +44,7 @@ Weitere Funde:
 - Weitere Endpunkte der Web-App: `/api/syncData`, `/api/channel/…`, `/api/playerAuth/rustCompanion`, `/api/steamProfile`, `/api/push/unregister`, `/api/auth/invalidate` (nicht untersucht).
 
 - **Handy-App läuft parallel:** Patricks Rust+-App hat die Pairing-Benachrichtigung um 18:42 ebenfalls bekommen. Der Bot ist ein zusätzlicher Empfänger und verdrängt die App nicht.
+
+- **Karten-Raster:** `map-render` rechnet Planquadrate mit ~146,3 m je Feld (25×25 bei 3750). Gegen die Anzeige im Spiel noch abgleichen (Spike sagt L18, frühere Schätzung L19). Monumente bei (0,0) wie `DungeonBase` ausblenden, Namen bei gleicher Position zusammenfassen.
 
 Offen: warum `getMapMarkers` keine Vending Machines liefert (Zeitpunkt oder Änderung bei Facepunch).
