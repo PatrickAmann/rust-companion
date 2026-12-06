@@ -52,16 +52,31 @@ Noch im Spike zu prüfen: Bleibt die Rust+-App auf dem Handy nach der Registrier
 
 ### Phase 1 – Piscord Bot-API (im Piscord-Repo, eigene Specs)
 
-Piscord hat heute keine Bot-Schnittstelle. Mindestumfang für diesen Bot:
+Piscord hat heute keine Bot-Schnittstelle. Die Erweiterung bleibt **generisch** (nichts Rust-Spezifisches in Piscord) und nutzt, was es schon gibt: Ed25519-Identitäten, das WS-Protokoll, Uploads, Erwähnungen, Web Push, private Kanäle.
 
-- Bot-Accounts mit Token (vom Owner angelegt, eigene Rolle/Rechte, Kennzeichnung „Bot“ in der UI)
-- Gateway-Zugang für Bots (Nachrichten-Events in freigegebenen Kanälen) und REST zum Senden/Bearbeiten/Löschen von Nachrichten
-- Kanäle und Kategorien per API anlegen (RustPlusPlus legt eine eigene Kategorie mit 13 Kanälen an)
-- Reiche Nachrichten: Embeds (Titel, Felder, Farbe, Bild, Thumbnail) und Bild-Uploads (Karte)
-- Interaktion: Buttons (Smart Switch an/aus) und Slash-Befehle mit Optionen
-- Erwähnungen/Benachrichtigungen für Alarme; optional Sprachausgabe im Sprachkanal (RustPlusPlus kann TTS)
+**Grundidee: Ein Bot ist eine Identität wie jede andere.** Er meldet sich mit eigenem Ed25519-Schlüssel über `/ws` an (hello → challenge → auth) und spricht dasselbe Protokoll wie der Client. Kein REST, kein zweites Auth-Verfahren. Neu ist nur, dass der Server die Identität als Bot kennt und Bots ein paar zusätzliche Nachrichtenarten senden dürfen. Dazu ein kleines Node-Paket `@piscord/bot` (im Piscord-Monorepo, auf `packages/shared` aufbauend): Verbindung halten, Schlüssel laden, typisierte Anfragen und Ereignisse.
 
-Spec-Schnitt und Reihenfolge wird im Piscord-Repo mit `/plan` geplant.
+Vorgeschlagener Spec-Schnitt (Reihenfolge = Umsetzungsreihenfolge; IDs vergibt `/plan` im Piscord-Repo):
+
+1. **Bot-Identitäten:** Admin legt unter Einstellungen → Bots einen Bot an (Name, Avatar) und bekommt einen einmaligen Bot-Schlüssel bzw. eine Bot-Einladung; CLI `bot add|list|remove`. `MemberDto.bot`, Abzeichen „BOT“, eigener Abschnitt in der Mitgliederliste, kein Sprachchat, keine Push-Abos. Rechte über die normale Rolle (für die Einrichtung `channel.manage`), Zugang zu privaten Kanälen über die bestehenden Zugangslisten.
+2. **Karten (Embeds) und Live-Bearbeitung:** `MessageDto.cards[]` mit Titel, Text (Markdown), Feldern (Name/Wert, nebeneinander), Bild/Vorschaubild (Upload-ID), Fußzeile, Zeitstempel und einer **Tonfarbe** (`neutral|info|success|warning|danger`, im Client auf die Farbvariablen abgebildet, keine freien Hex-Werte). Nur Bots dürfen Karten senden. Bots bearbeiten eigene Nachrichten ohne „(bearbeitet)“-Hinweis, damit Info-Karten (Server, Team, Geräte) live aktualisiert werden können; eigenes, höheres Ratelimit fürs Bearbeiten.
+3. **Alarm-Nachrichten:** `message.send { priority: 'alarm' }` (nur Bots). Push an alle, die den Kanal sehen und ihn nicht stumm geschaltet haben, unabhängig von Erwähnungen; Web Push mit `Urgency: high`, eigener Alarmton und Desktop-Benachrichtigung, die bleibt, bis man sie wegklickt. Neue Pref je Server: „Alarme auch bei Nicht stören“ (Standard aus, Patrick entscheidet).
+4. **Buttons und Interaktionen:** `MessageDto.components` (Reihen mit Buttons: ID, Beschriftung, Stil, Icon, gesperrt). Klick → `interaction.press { messageId, buttonId }`; der Server prüft Sicht auf den Kanal und reicht `interaction.created { id, user, channelId, messageId, buttonId }` an die Verbindung des Bots. Antwort `interaction.respond { id, text?, ephemeral? }` (kurze Rückmeldung nur für den Klickenden) oder Bearbeiten der Karte.
+5. **Konto-Verknüpfung über ein Login-Fenster (nur Desktop):** Der Bot bittet einen Nutzer um eine Verknüpfung (`link.request { url, capture }`). Der Client zeigt „Bot X möchte dein Konto bei companion-rust.facepunch.com verknüpfen“ und öffnet nach Bestätigung ein eigenes Electron-Fenster (ohne Node, eigene Session). Er fängt das Ergebnis ab (Weiterleitung auf ein Präfix oder eine `postMessage` der Seite) und gibt es nur an diesen Bot (`link.result`). Generisch für jeden Bot; für Rust+ nötig, weil Facepunch nach dem Steam-Login nur an die App zurückgibt (genaue Fangmethode im Spike klären).
+6. **Befehle (Slash):** Bot meldet Befehle an (`bot.commands.set`), der Composer schlägt sie nach `/` vor, Aufruf als `interaction.created { type: 'command', name, options }`. Bis dahin reichen Textbefehle mit `!` im Bot-Kanal (keine Piscord-Änderung nötig).
+7. **Optional: Kanal-Kategorien.** Piscord hat heute eine flache Kanalliste. Der Bot kommt mit 5 Kanälen aus (siehe unten); Kategorien erst, wenn es mehrere Bots oder Server gibt.
+
+Kanäle des Bots (statt der 13 von RustPlusPlus):
+
+| Kanal | Inhalt |
+|---|---|
+| `#rust-info` | Live-Karten: Server (Pop, Queue, Wipe, Uhrzeit), Team (online/offline/tot), Spielerliste (BM) |
+| `#rust-alarme` | Raid-Alarme (Priorität `alarm`), Tod, Gegner online |
+| `#rust-events` | Cargo, Heli, Chinook, Oil Rig, Vending, Login/Logout getrackter Spieler |
+| `#rust-geräte` | eine Karte je Smart Switch/Alarm/Storage Monitor mit Buttons |
+| `#rust-team` | Brücke zum Teamchat im Spiel (beide Richtungen), `!`-Befehle |
+
+Alle als privater Kanal fürs Team (bestehende Zugangslisten).
 
 ### Phase 2 – Bot-Kern (MVP)
 
