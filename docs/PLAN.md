@@ -58,7 +58,7 @@ Piscord hat heute keine Bot-Schnittstelle. Die Erweiterung bleibt **generisch** 
 
 Vorgeschlagener Spec-Schnitt (Reihenfolge = Umsetzungsreihenfolge; IDs vergibt `/plan` im Piscord-Repo):
 
-1. **Bot-Identitäten** (Piscord `PSC-0013`, ready; Node-Paket `@piscord/bot` als `PSC-0014`, ready): Admin legt unter Einstellungen → Bots einen Bot an (Name, Avatar) und bekommt einen einmaligen Bot-Schlüssel bzw. eine Bot-Einladung; CLI `bot add|list|remove`. `MemberDto.bot`, Abzeichen „BOT“, eigener Abschnitt in der Mitgliederliste, kein Sprachchat, keine Push-Abos. Rechte über die normale Rolle (für die Einrichtung `channel.manage`), Zugang zu privaten Kanälen über die bestehenden Zugangslisten.
+1. **Bot-Identitäten** (Piscord `PSC-0013`, umgesetzt 2026-12-06; Node-Paket `@piscord/bot` als `PSC-0014`, ready): Admin legt unter Einstellungen → Bots einen Bot an (Name, Avatar) und bekommt einen einmaligen Bot-Schlüssel bzw. eine Bot-Einladung; CLI `bot add|list|remove`. `MemberDto.bot`, Abzeichen „BOT“, eigener Abschnitt in der Mitgliederliste, kein Sprachchat, keine Push-Abos. Rechte über die normale Rolle (User reicht, siehe Kanäle unten), Zugang zu privaten Kanälen über die bestehenden Zugangslisten.
 2. **Karten (Embeds) und Live-Bearbeitung:** `MessageDto.cards[]` mit Titel, Text (Markdown), Feldern (Name/Wert, nebeneinander), Bild/Vorschaubild (Upload-ID), Fußzeile, Zeitstempel und einer **Tonfarbe** (`neutral|info|success|warning|danger`, im Client auf die Farbvariablen abgebildet, keine freien Hex-Werte). Nur Bots dürfen Karten senden. Bots bearbeiten eigene Nachrichten ohne „(bearbeitet)“-Hinweis, damit Info-Karten (Server, Team, Geräte) live aktualisiert werden können; eigenes, höheres Ratelimit fürs Bearbeiten.
 3. **Alarm-Nachrichten:** `message.send { priority: 'alarm' }` (nur Bots). Push an alle, die den Kanal sehen und ihn nicht stumm geschaltet haben, unabhängig von Erwähnungen; Web Push mit `Urgency: high`, eigener Alarmton und Desktop-Benachrichtigung, die bleibt, bis man sie wegklickt. Neue Pref je Server: „Alarme auch bei Nicht stören“ (Standard aus, Patrick entscheidet).
 4. **Buttons und Interaktionen:** `MessageDto.components` (Reihen mit Buttons: ID, Beschriftung, Stil, Icon, gesperrt). Klick → `interaction.press { messageId, buttonId }`; der Server prüft Sicht auf den Kanal und reicht `interaction.created { id, user, channelId, messageId, buttonId }` an die Verbindung des Bots. Antwort `interaction.respond { id, text?, ephemeral? }` (kurze Rückmeldung nur für den Klickenden) oder Bearbeiten der Karte.
@@ -77,6 +77,8 @@ Kanäle des Bots (statt der 13 von RustPlusPlus):
 | `#rust-team` | Brücke zum Teamchat im Spiel (beide Richtungen), `!`-Befehle |
 
 Alle als privater Kanal fürs Team (bestehende Zugangslisten).
+
+**Kanäle weist ein Admin zu (Patrick, 2026-12-06, Variante B):** Der Bot legt keine Kanäle an und bekommt dafür kein Recht. Ein Admin legt die Kanäle an, nimmt den Bot in ihre Zugangsliste auf und ordnet jeden Kanal per Befehl im Kanal zu (z. B. `!rust setup alarme`); hilfsweise erkennt der Bot seine Kanäle am Namen (`rust-info`, `rust-alarme`, …). Der Bot meldet fehlende Zuordnungen im ersten Kanal, den er sieht. Später möglich: ein Button „Fehlende Kanäle anlegen?“, den ein Admin bestätigt (mit Punkt 4).
 
 ### Phase 2 – Bot-Kern (MVP)
 
