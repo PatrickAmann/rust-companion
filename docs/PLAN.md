@@ -51,7 +51,7 @@ Im Spike bestätigt (2026-12-06): Die Rust+-App auf dem Handy bekommt weiter all
 2. **Steam Web API messen:** GetPlayerSummaries für 20–50 SteamIDs → wie verlässlich sind `gameid` und `gameserverip` bei Rust? Entscheidet, ob Tracker ohne BM sinnvoll sind.
 3. **Serverauflösung:** GetServerList (`name_match`), Query-Port ermitteln.
 
-### Phase 1 – Piscord Bot-API (im Piscord-Repo, eigene Specs)
+### Phase 1 – Piscord Bot-API (im Piscord-Repo, eigene Specs) – Punkte 1 (PSC-0013) und Paket (PSC-0014) erledigt 2026-12-06
 
 Piscord hat heute keine Bot-Schnittstelle. Die Erweiterung bleibt **generisch** (nichts Rust-Spezifisches in Piscord) und nutzt, was es schon gibt: Ed25519-Identitäten, das WS-Protokoll, Uploads, Erwähnungen, Web Push, private Kanäle.
 
@@ -96,6 +96,15 @@ Alle als privater Kanal fürs Team (bestehende Zugangslisten).
 - Tracker über Steam Web API als Ergänzung/Fallback zu BM (falls Phase 0.2 trägt), Server-Änderungslog über A2S
 - Item-Befehle (craft, recycle, decay, upkeep, stack, research)
 - Karte mit Markern als Bild
+
+## Vorgemerkt in Piscord (Patrick, 2026-12-06: später, erst rust-companion)
+
+Folgepunkte aus PSC-0014 (Details in Piscords `docs/specs/PSC-0014-bot-paket.md`, `## Umsetzung`), als eine kleine Piscord-Spec, wenn es soweit ist:
+
+1. Server: ein bereits angemeldeter Bot, der den Code erneut schickt (Absturz vor dem Speichern von `registered`), wird abgelehnt → Code dann ignorieren (ändert PSC-0013).
+2. `@piscord/bot`: gleichzeitiger Erststart zweier Prozesse und fehlendes `fsync` beim Anlegen der Schlüsseldatei.
+3. `@piscord/bot`: zweites `connect()` bei bestehender Verbindung öffnet einen zweiten Socket.
+4. Test mit knapper Zeitmarge (Upload-Zeitgrenze).
 
 ## Offene Fragen an Patrick
 
