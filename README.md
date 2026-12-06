@@ -2,4 +2,8 @@
 
 Rust+-Companion-Bot für [Piscord](https://piscord.de): Team-Infos, In-Game-Events, Smart Devices und Serverdaten aus Rust direkt in Piscord-Kanälen. Inspiriert von [RustPlusPlus](https://github.com/alexemanuelol/rustplusplus), ohne Pflicht-Abhängigkeit von Battlemetrics.
 
-Status: Planung. Siehe `docs/PLAN.md` und `docs/RESEARCH-datenquellen.md`.
+Status: Gerüst (Dienst mit `!rust status`). Siehe `docs/PLAN.md` und `docs/RESEARCH-datenquellen.md`.
+
+## Entwicklung und Betrieb
+
+Node >= 22, pnpm. `pnpm install`, `pnpm build`, `pnpm test`. Der Dienst liest `RC_PISCORD_URL`, `RC_DATA_DIR` und (nur beim ersten Start) `RC_BOT_CODE`; Installation als systemd-Dienst: `deploy/README.md`. `@piscord/bot` liegt als Tarball in `vendor/` (aktualisieren mit `scripts/update-piscord-bot.sh`). Befehle und Layout: `CLAUDE.md`.
