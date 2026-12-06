@@ -62,7 +62,13 @@ describe.skipIf(!repo)('RCP-0001 Integration mit Piscord', () => {
   function service(env: Record<string, string>) {
     const child = spawn(process.execPath, [main], {
       cwd: dir,
-      env: { PATH: process.env.PATH ?? '', HOME: dir, RC_PISCORD_URL: url, RC_DATA_DIR: path.join(dir, 'data'), ...env },
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: dir,
+        RC_PISCORD_URL: url,
+        RC_DATA_DIR: path.join(dir, 'data'),
+        ...env,
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     children.push(child);
