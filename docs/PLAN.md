@@ -9,7 +9,8 @@ Stand: 2026-12-06 – Projekt angelegt, Datenquellen geprüft (`docs/RESEARCH-da
 - **Generisch, keine Serverplugins** (Patrick): Alles muss auf möglichst jedem Vanilla-Server mit aktiviertem Rust+ laufen. Keine Funktion setzt Oxide/uMod-Plugins, RCON oder Absprachen mit Serverbetreibern voraus.
 - **BM-Modul im MVP, aber abschaltbar.** Ohne Token läuft der Rest weiter (Rust+, A2S, optional Steam Web API). BM braucht einen eigenen Token des Betreibers. Es ist die einzige Quelle für echte Online-Namen mit Spielzeit auf Servern mit `censorplayerlist` (z. B. RustForNoobs).
 - **BM nur über die offizielle API**, nie die Website automatisiert abfragen (Bezahlschranke, Nutzungsbedingungen, Cloudflare).
-- **Stack wie Piscord:** Node 22 + TypeScript, pnpm, SQLite (WAL) + Drizzle, zod. Betrieb als systemd-Dienst ohne Docker.
+- **Stack wie Piscord:** Node 22 + TypeScript, pnpm, SQLite (WAL) + Drizzle, zod.
+- **Betrieb (Patrick, 2026-12-06):** eigener Dienst, der sich wie ein Client bei Piscord anmeldet; zuerst als systemd-Dienst auf dem Piscord-Host (z. B. `rust-companion@<instanz>` neben `piscord@<instanz>`, Verbindung über localhost), später zusätzlich als Docker-Container. Nur ausgehende Verbindungen (Piscord, Facepunch-Relay, Google MCS 5228, A2S/UDP, BM/Steam HTTPS), Datenordner mit SQLite. `@piscord/bot` kommt in beiden Fällen als Tarball (`piscord-bot-<Version>.tgz`). Änderungen an `piscord-prod` nur nach Patricks OK, Tests auf `piscord-test`.
 - **Eigener Code, nicht RustPlusPlus kopieren:** RustPlusPlus steht unter GPL-3.0. Übernehmen wir Code, wird unser Projekt GPL. Protokoll-Wissen (Rust+-Protobuf, Relay) und statische Item-Daten sind nutzbar; Lizenz der Item-Daten (RustLabs-Scrape) vorher klären.
 - **Bot-Logik getrennt von der Chat-Plattform:** Adapter-Schicht `ChatAdapter` (Kanäle, Nachrichten, Embeds, Buttons, Slash-Befehle). Erst Piscord, später ggf. weitere.
 
@@ -99,5 +100,4 @@ Alle als privater Kanal fürs Team (bestehende Zugangslisten).
 ## Offene Fragen an Patrick
 
 - Lizenz: eigenes Projekt unter welcher Lizenz? (GPL nur nötig, wenn wir RustPlusPlus-Code übernehmen.)
-- Läuft der Bot pro Piscord-Instanz mit (wie LiveKit, verwaltet über `piscordctl`) oder als eigenständiger Dienst, der sich wie ein normaler Client verbindet?
 - Mehrere Rust-Server/Accounts pro Piscord-Server von Anfang an?
