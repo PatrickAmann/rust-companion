@@ -19,17 +19,25 @@ Rust+-Companion-Bot für Piscord (Vorbild RustPlusPlus). Plan: `docs/PLAN.md` ·
 
 ## Befehle
 
-Stand 2026-12-06: Es gibt noch keinen Anwendungscode. Die Befehle unten sind das Ziel des Projektgerüsts (erste Spec, Typ `chore`) nach Piscord-Vorbild und laufen erst danach. Vorher: `export PATH=$HOME/.local/node22/bin:$HOME/.local/bin:$PATH` (Node 22, pnpm über corepack), einmalig `pnpm install --frozen-lockfile`.
+Vorher: `export PATH=$HOME/.local/node22/bin:$HOME/.local/bin:$PATH` (Node 22, pnpm über corepack), einmalig `pnpm install --frozen-lockfile`. Prozesstests starten `dist/main.js`: vor `vitest` direkt erst `pnpm build` (`pnpm test` baut selbst).
 
-- Gezielter Test (eine Datei oder ein Testname): `pnpm exec vitest run <datei-oder-namensteil>` bzw. `pnpm exec vitest run -t "<name>"` – noch nicht vorhanden
-- Volle Testsuite: `pnpm test` – noch nicht vorhanden
-- Lint/Format ohne Schreibzugriff: `pnpm format:check && pnpm lint && pnpm typecheck` – noch nicht vorhanden
-- Build: `pnpm build` – noch nicht vorhanden
+- Gezielter Test (eine Datei oder ein Testname): `pnpm exec vitest run <datei-oder-namensteil>` bzw. `pnpm exec vitest run -t "<name>"` (~2 s)
+- Volle Testsuite: `pnpm test` (baut vorher; ~10 s, Stand RCP-0001)
+- Lint/Format ohne Schreibzugriff: `pnpm format:check && pnpm lint && pnpm typecheck` (~3 s)
+- Build: `pnpm build` (`tsc` → `dist/`, ~3 s); Start: `pnpm start` (Konfiguration über `RC_*`, siehe `deploy/README.md`)
+- Piscord-Tarball aktualisieren: `scripts/update-piscord-bot.sh <pfad-zum-piscord-repo>`
+- Neue Migration nach Schema-Änderung: `pnpm db:generate`
+- Integrationstest gegen echtes Piscord nur mit `RC_TEST_PISCORD_REPO=<piscord-checkout>`
 
-Heute lauffähig (geprüft 2026-12-06):
+Außerhalb des Gerüsts (geprüft 2026-12-06):
 
-- Rust+-Spike: `cd spikes/rustplus && corepack pnpm typecheck` (lief, ~1 s); Ablauf in `spikes/rustplus/README.md`
-- A2S-Abfrage: `python3 -I tools/a2s_probe.py <ip:queryport>` (lief, wenige Sekunden je Server)
+- Rust+-Spike: `cd spikes/rustplus && corepack pnpm typecheck` (~1 s); Ablauf in `spikes/rustplus/README.md`
+- A2S-Abfrage: `python3 -I tools/a2s_probe.py <ip:queryport>` (wenige Sekunden je Server)
+
+## Repo-Layout
+
+- `src/main.ts` Prozess (Konfiguration, Signale, Exit-Codes) · `src/app.ts` Bot-Logik (`createApp`) · `src/chat.ts` `ChatPort` · `src/piscord-chat.ts` `ChatPort` über `@piscord/bot` · `src/config.ts` Umgebungsvariablen · `src/db/` Drizzle-Schema und `openDb`
+- `drizzle/` Migrationen (eingecheckt) · `vendor/` `@piscord/bot`-Tarball · `deploy/` systemd-Vorlage und Installationsanleitung · `scripts/` Hilfsskripte · `spikes/`, `tools/` Experimente (nicht in Lint/Format/tsc)
 
 ## Specs
 
