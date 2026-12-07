@@ -12,8 +12,8 @@ importers:
         specifier: 0.0.4
         version: 0.0.4
       '@piscord/bot':
-        specifier: file:vendor/piscord-bot-0.28.0.tgz
-        version: file:vendor/piscord-bot-0.28.0.tgz
+        specifier: file:vendor/piscord-bot-0.29.0.tgz
+        version: file:vendor/piscord-bot-0.29.0.tgz
       better-sqlite3:
         specifier: 13.0.3
         version: 13.0.3
@@ -596,9 +596,9 @@ packages:
   '@oxc-project/types@0.160.0':
     resolution: {integrity: sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA==}
 
-  '@piscord/bot@file:vendor/piscord-bot-0.28.0.tgz':
-    resolution: {integrity: sha512-5ogdEbrYpZ2KNRyAeBIue4dUa81BNmB87wH+jSYnP8w98iQsSQ4gFjrK3NJn8VmcgUA4+ovCnO4LXICuStc6WA==, tarball: file:vendor/piscord-bot-0.28.0.tgz}
-    version: 0.28.0
+  '@piscord/bot@file:vendor/piscord-bot-0.29.0.tgz':
+    resolution: {integrity: sha512-Wwe3bI2IOMvMR0FWQiSRGqzrNlsj3MKysFAe2M7qhr7HJJZJZiJ/J+D4kJRenhO1tA+X1cd6xtZ78UF3bAQbtA==, tarball: file:vendor/piscord-bot-0.29.0.tgz}
+    version: 0.29.0
     engines: {node: '>=22'}
 
   '@protobufjs/aspromise@1.1.2':
@@ -2099,7 +2099,7 @@ snapshots:
 
   '@oxc-project/types@0.160.0': {}
 
-  '@piscord/bot@file:vendor/piscord-bot-0.28.0.tgz':
+  '@piscord/bot@file:vendor/piscord-bot-0.29.0.tgz':
     dependencies:
       ws: 8.23.1
       zod: 4.6.7
