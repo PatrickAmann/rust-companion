@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steam-Tracker ohne BM</title>
+<style>
+:root{color-scheme:light dark;
+--surface-0:#f4f5f7;--surface-1:#ffffff;--surface-2:#fafbfc;
+--border:#d9dce1;--border-strong:#b6bbc4;
+--text-primary:#1c1f24;--text-secondary:#5b6270;--text-muted:#8a909c;
+--text-accent:#3451b2;--text-success:#1d7a3e;--text-warning:#9a5b00;--text-danger:#b42318;
+--text-tint-blue:#2b5fb3;--text-tint-orange:#b4540f;
+--bg-accent:#e3e9fb;--bg-neutral:#eceef1;--bg-success:#e2f4e8;--bg-warning:#fdf0d9;
+--bg-tint-blue:#e4eefb;--bg-tint-orange:#fdebdc;
+--fill-accent:#3d5fd6;--fill-control:#eceef1;--fill-danger:#d92d20;--fill-success:#2f9e57;--fill-warning:#e0a020;
+--fill-ghost-selected:#e6e9ee;--on-danger:#ffffff}
+@media (prefers-color-scheme:dark){:root{
+--surface-0:#16181c;--surface-1:#23262c;--surface-2:#1c1f24;
+--border:#343841;--border-strong:#4a4f5a;
+--text-primary:#eceef1;--text-secondary:#a3a9b5;--text-muted:#7a808c;
+--text-accent:#9db2ff;--text-success:#6fd08f;--text-warning:#f0b860;--text-danger:#ff8a80;
+--text-tint-blue:#8fb6f0;--text-tint-orange:#f4a46a;
+--bg-accent:#2a3460;--bg-neutral:#2b2f36;--bg-success:#1e3a28;--bg-warning:#3d2f14;
+--bg-tint-blue:#1f3150;--bg-tint-orange:#3e2a1a;
+--fill-accent:#6b85ff;--fill-control:#2b2f36;--fill-danger:#e5484d;--fill-success:#3fb36a;--fill-warning:#e0a020;
+--fill-ghost-selected:#2e323a;--on-danger:#ffffff}}
+body{margin:0;padding:24px 16px;background:var(--surface-0);color:var(--text-primary);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:960px;margin:0 auto}
+.note{font-size:12px;color:var(--text-secondary);margin:0 0 16px}
+</style>
+</head>
+<body>
+<main>
+<p class="note">Mockup (Entwurf vom 06.12.2026, Daten erfunden) · Quelle: docs/mockups/README.md</p>
+<h2 class="sr-only">Tracker-Karte ohne Battlemetrics: getrackte Spieler mit Steam-Namen, Status aus Steam und dem Hinweis, dass private Profile als unbekannt gelten.</h2>
+<div style="background:var(--bg-neutral);border-radius:12px;padding:14px">
+<div style="border:0.5px solid var(--border);border-left:3px solid var(--fill-warning);background:var(--surface-1);padding:10px 12px;font-size:13px;max-width:460px;margin:0 auto">
+<div style="font-weight:500;display:flex;align-items:center;gap:6px;margin-bottom:8px"><i class="ti ti-radar" aria-hidden="true"></i>Tracker „Nachbarn“ <span style="font-size:11px;padding:1px 6px;border-radius:4px;background:var(--bg-neutral);color:var(--text-secondary)">Steam</span></div>
+<div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px">
+<span>Wavy Jerome</span><span style="color:var(--text-warning)">auf diesem Server · seit 11:42</span>
+<span>slomo <span style="font-size:11px;color:var(--text-secondary)">früher sl0mo</span></span><span style="color:var(--text-warning)">auf diesem Server · seit 17:15</span>
+<span>Blackbird</span><span style="color:var(--text-secondary)">offline seit 4 h</span>
+<span>SYKO</span><span style="color:var(--text-muted)"><i class="ti ti-lock" aria-hidden="true"></i> Profil privat, Status unbekannt</span>
+</div>
+<div style="font-size:11px;color:var(--text-muted);margin-top:8px">Namen immer per SteamID; Status nur bei öffentlichen Spieldetails, Zeiten aus eigener Messung</div>
+</div>
+</div>
+</main>
+</body>
+</html>

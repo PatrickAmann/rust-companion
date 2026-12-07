@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Piscord mit Rust-Bot</title>
+<style>
+:root{color-scheme:light dark;
+--surface-0:#f4f5f7;--surface-1:#ffffff;--surface-2:#fafbfc;
+--border:#d9dce1;--border-strong:#b6bbc4;
+--text-primary:#1c1f24;--text-secondary:#5b6270;--text-muted:#8a909c;
+--text-accent:#3451b2;--text-success:#1d7a3e;--text-warning:#9a5b00;--text-danger:#b42318;
+--text-tint-blue:#2b5fb3;--text-tint-orange:#b4540f;
+--bg-accent:#e3e9fb;--bg-neutral:#eceef1;--bg-success:#e2f4e8;--bg-warning:#fdf0d9;
+--bg-tint-blue:#e4eefb;--bg-tint-orange:#fdebdc;
+--fill-accent:#3d5fd6;--fill-control:#eceef1;--fill-danger:#d92d20;--fill-success:#2f9e57;--fill-warning:#e0a020;
+--fill-ghost-selected:#e6e9ee;--on-danger:#ffffff}
+@media (prefers-color-scheme:dark){:root{
+--surface-0:#16181c;--surface-1:#23262c;--surface-2:#1c1f24;
+--border:#343841;--border-strong:#4a4f5a;
+--text-primary:#eceef1;--text-secondary:#a3a9b5;--text-muted:#7a808c;
+--text-accent:#9db2ff;--text-success:#6fd08f;--text-warning:#f0b860;--text-danger:#ff8a80;
+--text-tint-blue:#8fb6f0;--text-tint-orange:#f4a46a;
+--bg-accent:#2a3460;--bg-neutral:#2b2f36;--bg-success:#1e3a28;--bg-warning:#3d2f14;
+--bg-tint-blue:#1f3150;--bg-tint-orange:#3e2a1a;
+--fill-accent:#6b85ff;--fill-control:#2b2f36;--fill-danger:#e5484d;--fill-success:#3fb36a;--fill-warning:#e0a020;
+--fill-ghost-selected:#2e323a;--on-danger:#ffffff}}
+body{margin:0;padding:24px 16px;background:var(--surface-0);color:var(--text-primary);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:960px;margin:0 auto}
+.note{font-size:12px;color:var(--text-secondary);margin:0 0 16px}
+</style>
+</head>
+<body>
+<main>
+<p class="note">Mockup (Entwurf vom 06.12.2026, Daten erfunden) · Quelle: docs/mockups/README.md</p>
+<style>
+.pw{display:grid;grid-template-columns:150px minmax(0,1fr);border:0.5px solid var(--border);border-radius:12px;overflow:hidden;background:var(--surface-2);font-size:13px}
+.side{background:var(--surface-0);padding:10px 8px;border-right:0.5px solid var(--border)}
+.ch{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:6px;color:var(--text-secondary)}
+.ch.on{background:var(--fill-ghost-selected);color:var(--text-primary)}
+.card{border:0.5px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--surface-1);margin-top:6px}
+.f{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 12px;margin-top:8px}
+.fl{font-size:11px;color:var(--text-secondary)}
+.btn{font-size:12px;padding:4px 10px;border-radius:6px;border:0.5px solid var(--border-strong);background:transparent;color:var(--text-primary)}
+.bot{font-size:11px;background:var(--bg-accent);color:var(--text-accent);padding:1px 5px;border-radius:4px}
+</style>
+<h2 class="sr-only">Mockup: Piscord mit Rust-Bot-Kanälen, einer Raid-Alarm-Karte, einer Server-Info-Karte, einer Spielerliste und einer Smart-Switch-Karte mit Buttons, dazu eine Push-Benachrichtigung auf dem Handy.</h2>
+<div class="pw">
+<div class="side">
+<div style="font-size:11px;color:var(--text-muted);padding:2px 6px 6px">Textkanäle</div>
+<div class="ch"><i class="ti ti-hash" aria-hidden="true"></i>allgemein</div>
+<div class="ch"><i class="ti ti-lock" aria-hidden="true"></i>rust-info</div>
+<div class="ch on"><i class="ti ti-lock" aria-hidden="true"></i>rust-alarme<span style="margin-left:auto;font-size:11px;background:var(--fill-danger);color:var(--on-danger);border-radius:8px;padding:0 5px">1</span></div>
+<div class="ch"><i class="ti ti-lock" aria-hidden="true"></i>rust-events</div>
+<div class="ch"><i class="ti ti-lock" aria-hidden="true"></i>rust-geräte</div>
+<div class="ch"><i class="ti ti-lock" aria-hidden="true"></i>rust-team</div>
+<div style="font-size:11px;color:var(--text-muted);padding:10px 6px 6px">Sprachkanäle</div>
+<div class="ch"><i class="ti ti-volume" aria-hidden="true"></i>Raid-Abwehr</div>
+</div>
+<div style="padding:12px 14px">
+<div style="display:flex;align-items:center;gap:8px"><div style="width:28px;height:28px;border-radius:50%;background:var(--bg-tint-orange);color:var(--text-tint-orange);display:flex;align-items:center;justify-content:center"><i class="ti ti-robot" aria-hidden="true"></i></div><span style="font-weight:500">Rust Companion</span><span class="bot">BOT</span><span style="font-size:11px;color:var(--text-muted)">heute 03:12</span></div>
+<div class="card" style="border-left:3px solid var(--fill-danger);border-radius:0">
+<div style="display:flex;align-items:center;gap:6px;font-weight:500;color:var(--text-danger)"><i class="ti ti-alarm" aria-hidden="true"></i>Raid-Alarm: Seismic Sensor Kern</div>
+<div style="margin-top:4px;color:var(--text-secondary)">Smart Alarm „Kern“ hat ausgelöst. <span style="color:var(--text-accent)">@Team</span></div>
+<div class="f"><div><div class="fl">Team online</div>1 von 2 (Patrick)</div><div><div class="fl">Getrackte Gegner online</div>3 von 4 (Clan „SYKO“)</div><div><div class="fl">Base</div>Planquadrat K14</div></div>
+<div style="display:flex;gap:6px;margin-top:10px"><button class="btn"><i class="ti ti-bolt" aria-hidden="true"></i> Turrets an</button><button class="btn"><i class="ti ti-users" aria-hidden="true"></i> Wer ist online?</button><button class="btn"><i class="ti ti-check" aria-hidden="true"></i> Gesehen</button></div>
+</div>
+<div style="height:14px"></div>
+<div style="font-size:11px;color:var(--text-muted)">in #rust-info, live aktualisiert vor 20 s</div>
+<div class="card" style="border-left:3px solid var(--fill-accent);border-radius:0">
+<div style="font-weight:500">RustForNoobs.com | Solo/Duo | Monthly EU</div>
+<div class="f"><div><div class="fl">Spieler</div>80 / 150 · Queue 0</div><div><div class="fl">Wipe</div>vor 2 Tagen (03.12.)</div><div><div class="fl">Uhrzeit im Spiel</div>21:40 · Nacht in 6 min</div><div><div class="fl">Karte</div>3750 · Seed 7950</div><div><div class="fl">FPS</div>114</div><div><div class="fl">Events</div>Cargo unterwegs</div></div>
+</div>
+<div class="card" style="border-left:3px solid var(--fill-accent);border-radius:0">
+<div style="font-weight:500">Online-Spieler (Battlemetrics)</div>
+<div style="margin-top:6px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px"><span>Wavy Jerome <span style="font-size:11px;color:var(--text-warning)">getrackt</span></span><span style="color:var(--text-secondary)">7 h 18 min</span><span>Breem</span><span style="color:var(--text-secondary)">4 h 02 min</span><span>slomo <span style="font-size:11px;color:var(--text-warning)">getrackt</span></span><span style="color:var(--text-secondary)">1 h 45 min</span><span style="color:var(--text-muted)">… 77 weitere</span><span></span></div>
+</div>
+<div class="card" style="border-left:3px solid var(--fill-success);border-radius:0">
+<div style="display:flex;align-items:center;justify-content:space-between"><span style="font-weight:500"><i class="ti ti-plug" aria-hidden="true"></i> Smart Switch „Turrets“</span><span style="font-size:11px;background:var(--bg-success);color:var(--text-success);padding:1px 6px;border-radius:4px">An</span></div>
+<div style="display:flex;gap:6px;margin-top:8px"><button class="btn">Ausschalten</button><button class="btn">Umbenennen</button></div>
+</div>
+</div>
+</div>
+<div style="margin-top:14px;background:var(--bg-neutral);border-radius:12px;padding:12px;display:flex;justify-content:center">
+<div style="width:300px;background:var(--surface-2);border:0.5px solid var(--border);border-radius:12px;padding:10px 12px;display:flex;gap:10px">
+<div style="width:30px;height:30px;border-radius:8px;background:var(--bg-tint-blue);color:var(--text-tint-blue);display:flex;align-items:center;justify-content:center;flex:none"><i class="ti ti-bell" aria-hidden="true"></i></div>
+<div style="min-width:0"><div style="font-size:12px;color:var(--text-secondary)">Piscord · hubbabubba · jetzt</div><div style="font-weight:500">Raid-Alarm: Seismic Sensor Kern</div><div style="font-size:12px;color:var(--text-secondary)">3 getrackte Gegner online · K14</div></div>
+</div>
+</div>
+</main>
+</body>
+</html>

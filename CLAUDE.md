@@ -1,6 +1,6 @@
 # CLAUDE.md – rust-companion
 
-Rust+-Companion-Bot für Piscord (Vorbild RustPlusPlus). Plan: `docs/PLAN.md` · Datenquellen: `docs/RESEARCH-datenquellen.md`.
+Rust+-Companion-Bot für Piscord (Vorbild RustPlusPlus). Plan: `docs/PLAN.md` · Datenquellen: `docs/RESEARCH-datenquellen.md` · Zielbild: `docs/mockups/` (Specs haben Vorrang).
 
 ## Arbeitsregeln
 
