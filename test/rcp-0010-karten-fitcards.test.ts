@@ -98,3 +98,82 @@ describe('RCP-0010-karten fitCards', () => {
     expect(cards).toEqual(copy);
   });
 });
+
+/** Piscords zod-Regeln (protocol.ts): text/footer mind. 1 Zeichen, Feldname/-wert und Titel nach trim nicht leer */
+function valid(cards: Card[]): boolean {
+  return cards.every(
+    (c) =>
+      c.title.trim().length > 0 &&
+      (c.text === undefined || c.text.length >= 1) &&
+      (c.footer === undefined || c.footer.length >= 1) &&
+      (c.fields ?? []).every((f) => f.name.trim().length > 0 && f.value.trim().length > 0),
+  );
+}
+
+describe('RCP-0010-karten fitCards liefert nur Gültiges (AK „damit der Alarm nie verloren geht“)', () => {
+  it('[AK gültig] Gesamtgrenze 12 000: an und um die Grenze bleibt jede Karte gültig', () => {
+    for (let n = 3970; n <= 4010; n++) {
+      const cards: Card[] = [
+        { title: 'A', text: x(4000) },
+        { title: 'B', text: x(4000) },
+        { title: 'C', text: x(n), footer: 'F', fields: [{ name: 'N', value: 'V' }] },
+        { title: 'D', text: 'd', footer: 'F', fields: [{ name: 'N', value: 'V' }] },
+      ];
+      const out = fitCards(cards);
+      expect(valid(out), `n=${n}`).toBe(true);
+      expect(total(out), `n=${n}`).toBeLessThanOrEqual(12_000);
+    }
+  });
+
+  it('[AK gültig] Budget mitten in den Feldern aufgebraucht: kein leeres Feld, kein leerer Text/Footer', () => {
+    for (let vlen = 1; vlen <= 40; vlen++) {
+      for (const textLen of [3990, 4000]) {
+        const fields = Array.from({ length: 25 }, (_, i) => ({ name: `n${i}`, value: x(vlen * 25) }));
+        const cards: Card[] = [
+          { title: x(256), text: x(textLen), fields, footer: 'Fuß' },
+          { title: 'Zwei', text: x(textLen), fields, footer: 'Fuß' },
+          { title: 'Drei', text: x(textLen), fields, footer: 'Fuß' },
+        ];
+        const out = fitCards(cards);
+        expect(valid(out), `vlen=${vlen} text=${textLen}`).toBe(true);
+        expect(total(out)).toBeLessThanOrEqual(12_000);
+      }
+    }
+  });
+
+  it('[AK gültig] Budget bei Titeln aufgebraucht: kein leerer Titel', () => {
+    for (let n = 1150; n <= 1250; n += 5) {
+      const cards: Card[] = Array.from({ length: 10 }, (_, i) => ({
+        title: `Titel ${i}`,
+        text: x(n),
+        footer: 'F',
+      }));
+      const out = fitCards(cards);
+      expect(valid(out), `n=${n}`).toBe(true);
+      expect(total(out)).toBeLessThanOrEqual(12_000);
+    }
+  });
+});
+
+describe('RCP-0010-karten fitCards Surrogatpaare', () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const cases: [string, number, (v: string) => Card, (c: Card) => string][] = [
+    ['Titel', 256, (v) => ({ title: v }), (c) => c.title],
+    ['Text', 4000, (v) => ({ title: 't', text: v }), (c) => c.text!],
+    ['Feldname', 256, (v) => ({ title: 't', fields: [{ name: v, value: 'w' }] }), (c) => c.fields![0]!.name],
+    ['Feldwert', 1024, (v) => ({ title: 't', fields: [{ name: 'n', value: v }] }), (c) => c.fields![0]!.value],
+    ['Fußzeile', 256, (v) => ({ title: 't', footer: v }), (c) => c.footer!],
+  ];
+  for (const [label, max, build, pick] of cases) {
+    for (const offset of [2, 1, 0]) {
+      it(`[AK Grenzen] ${label}: 😀 ab Index max-${offset} wird nicht zerschnitten, Länge ≤ max, Ende „…“`, () => {
+        const value = x(max - offset) + '😀' + x(50);
+        const [c] = fitCards([build(value)]);
+        const out = pick(c!);
+        expect(lone.test(out)).toBe(false);
+        expect(out.length).toBeLessThanOrEqual(max);
+        expect(out.endsWith('…')).toBe(true);
+      });
+    }
+  }
+});
