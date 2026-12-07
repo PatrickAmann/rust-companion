@@ -14,6 +14,7 @@ const TICK_INTERVAL_MS = 10 * 60_000;
 const BM_POLL_INTERVAL_MS = 60_000;
 const INFO_INTERVAL_MS = 60_000;
 const TEAM_INTERVAL_MS = 15_000;
+const EVENTS_INTERVAL_MS = 15_000;
 
 let config;
 try {
@@ -69,6 +70,9 @@ const infoTimer = setInterval(() => void infoTick(), INFO_INTERVAL_MS);
 const teamTick = () => app.teamTick().catch((e: unknown) => log('team', `Aktualisierung fehlgeschlagen: ${String(e)}`));
 const teamTimer = setInterval(() => void teamTick(), TEAM_INTERVAL_MS);
 
+const eventsTick = () => app.eventsTick().catch((e: unknown) => log('events', `Abfrage fehlgeschlagen: ${String(e)}`));
+const eventsTimer = setInterval(() => void eventsTick(), EVENTS_INTERVAL_MS);
+
 let stopping = false;
 async function shutdown(code: number): Promise<never> {
   stopping = true;
@@ -76,6 +80,7 @@ async function shutdown(code: number): Promise<never> {
   clearInterval(bmTimer);
   clearInterval(infoTimer);
   clearInterval(teamTimer);
+  clearInterval(eventsTimer);
   try {
     await app.stop();
     db.$client.close();
