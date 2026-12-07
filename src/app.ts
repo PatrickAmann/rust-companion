@@ -329,7 +329,7 @@ export function createApp(opts: AppOptions): App {
       const missing = CHANNEL_ROLES.filter((r) => !assigned.has(r) && !channelByName(r, channels));
       if (missing.length > 0) {
         notices.push(
-          `Kanäle fehlen für: ${missing.join(', ')}. Lege Kanäle an und ordne sie mit \`!rust setup <rolle>\` zu (oder nenne sie \`rust-<rolle>\`).`,
+          `Kanal fehlt für: ${missing.join(', ')}. Lege Kanäle an und ordne sie mit \`!rust setup <rolle>\` zu (oder nenne sie \`rust-<rolle>\`).`,
         );
       }
     }
