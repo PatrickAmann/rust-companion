@@ -103,6 +103,7 @@ export function createApp(opts: AppOptions): App {
     memberName: (fingerprint) => chat.memberName(fingerprint),
     formatDuration,
     onConnected: () => {
+      team.connected();
       void infoTick().catch(failed('Info-Karte'));
       void teamTick().catch(failed('Team'));
     },

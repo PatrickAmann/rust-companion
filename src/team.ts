@@ -46,6 +46,8 @@ export interface Team {
   tick(): Promise<void>;
   /** Verarbeitet einen Broadcast der Verbindung zum aktiven Server (nur `teamChanged`) */
   broadcast(b: Record<string, unknown>): void;
+  /** Neue Verbindung: die gemerkte Kartengröße gilt nicht mehr (Wipe) */
+  connected(): void;
 }
 
 /** Planquadrat wie auf der Karte im Spiel („K14“); `undefined` außerhalb der Karte */
@@ -142,9 +144,9 @@ export function createTeam(opts: {
         }
       } else m.since = old.since;
       if ((old.alive && !m.alive) || m.deathTime > old.deathTime) {
-        const useOld = (m.x === 0 && m.y === 0) || m.alive;
+        const pos = (m.x === 0 && m.y === 0) || m.alive ? old : m;
         const size = await mapSize(prev.relayId);
-        const grid = size === undefined ? undefined : gridLabel(useOld ? old.x : m.x, useOld ? old.y : m.y, size);
+        const grid = size === undefined || (pos.x === 0 && pos.y === 0) ? undefined : gridLabel(pos.x, pos.y, size);
         lines.push(line(`${name(m.name)} ist gestorben (${grid ?? 'Position unbekannt'})`));
       }
       if ((!old.alive && m.alive) || (m.alive && m.spawnTime > old.spawnTime)) {
@@ -161,7 +163,7 @@ export function createTeam(opts: {
     const parsed = parse(raw);
     if (!parsed) return;
     const at = now();
-    const prev = snap?.relayId === relayId ? snap : undefined;
+    const prev = snap;
     const lines = prev ? await events(prev, parsed.members, parsed.leader, at) : [];
     snap = { relayId, at, leader: parsed.leader, members: parsed.members };
     const channelId = channelFor('team');
@@ -249,21 +251,27 @@ export function createTeam(opts: {
     lastEditAt = now();
   }
 
+  /** Ein Wechsel des aktiven Servers verwirft den Stand, auch beim Zurückwechseln */
+  const dropForeign = (relayId: string) => {
+    if (snap && snap.relayId !== relayId) snap = undefined;
+  };
+
   async function run(): Promise<void> {
     const server = servers.active();
     if (!server) return;
+    dropForeign(server.relayId);
     let why: string | undefined;
     if (servers.connected()) {
+      let teamInfo: unknown;
       try {
-        const res = await servers.request({ getTeamInfo: {} });
-        // Der Server kann während der Abfrage gewechselt haben: dann kommt der nächste Tick
-        if (servers.active()?.relayId !== server.relayId) return;
-        if (res.teamInfo) await process(server.relayId, res.teamInfo);
-        else why = 'Server antwortet nicht';
+        teamInfo = (await servers.request({ getTeamInfo: {} })).teamInfo;
       } catch (e) {
         log('team', `getTeamInfo fehlgeschlagen: ${String(e)}`);
-        why = 'Server antwortet nicht';
       }
+      // Der Server kann während der Abfrage gewechselt haben: dann kommt der nächste Tick
+      if (servers.active()?.relayId !== server.relayId) return;
+      if (teamInfo) await process(server.relayId, teamInfo);
+      else why = 'Server antwortet nicht';
     } else {
       why =
         servers
@@ -276,6 +284,7 @@ export function createTeam(opts: {
   }
 
   return {
+    connected: () => mapSizes.clear(),
     tick() {
       const result = queue.then(run);
       queue = result.catch(() => {});
@@ -283,12 +292,14 @@ export function createTeam(opts: {
     },
     broadcast(b) {
       const teamInfo = (b.teamChanged as { teamInfo?: unknown } | undefined)?.teamInfo;
-      if (!teamInfo) return;
+      const relayId = servers.active()?.relayId;
+      if (!teamInfo || !relayId) return;
       queue = queue
         .then(async () => {
-          const server = servers.active();
-          if (!server) return;
-          await process(server.relayId, teamInfo);
+          // Gehört zu dem Server, der beim Eintreffen aktiv war
+          if (servers.active()?.relayId !== relayId) return;
+          dropForeign(relayId);
+          await process(relayId, teamInfo);
           await updateCard(undefined);
         })
         .catch((e: unknown) => log('team', `Broadcast fehlgeschlagen: ${String(e)}`));
