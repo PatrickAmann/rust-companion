@@ -141,7 +141,7 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
       ctx.lineTo(px, py + r * 1.3);
       ctx.lineTo(px - r * 1.3, py);
       ctx.closePath();
-    } else ctx.rect(px - r, py - r * 0.75, 2 * r, r * 1.5);
+    } else ctx.rect(px - r * 1.2, py - r, 2.4 * r, 2 * r);
     ctx.fill();
     ctx.stroke();
     label(ctx, name, px + r * 1.6, py, nameSize, color);
