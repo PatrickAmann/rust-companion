@@ -19,6 +19,7 @@ import { createTeamChat } from './teamchat.js';
 import {
   CODE_PATTERN,
   codeFromInput,
+  neutral,
   printable,
   RustPlusError,
   type PushNotification,
@@ -527,7 +528,8 @@ export function createApp(opts: AppOptions): App {
       bm: opts.bm !== undefined,
       channels: CHANNEL_ROLES.map((role) => {
         const id = channelFor(role);
-        return { role, name: channels.find((c) => c.id === id)?.name };
+        const name = channels.find((c) => c.id === id)?.name;
+        return { role, name: name === undefined ? undefined : neutral(name, 64) };
       }),
     };
     return cardModes(chat).cards ? replyCards(m.channelId, helpCards(help)) : reply(m.channelId, helpText(help));

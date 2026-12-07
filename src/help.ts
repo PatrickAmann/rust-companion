@@ -22,7 +22,7 @@ const WRITES: Record<ChannelRole, string> = {
 function groups(opts: HelpOptions): { title: string; lines: string[] }[] {
   const battlemetrics = opts.bm
     ? [
-        cmd('!rust bm [<id|url>]', 'Battlemetrics-Server anzeigen, mit Angabe zuordnen', true),
+        cmd('!rust bm [<id|url>]', 'Battlemetrics-Zuordnung anzeigen; mit Angabe setzen', true),
         cmd('!rust players', 'Spieler des Servers laut Battlemetrics'),
         cmd('!rust track <nr|url> [<Gruppe>]', 'Spieler tracken'),
         cmd('!rust untrack <nr|url>|<Gruppe> alle', 'Tracking beenden'),
