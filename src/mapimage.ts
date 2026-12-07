@@ -80,9 +80,10 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
 
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#1b3a4b';
-  ctx.fillRect(0, 0, W, H);
-  ctx.drawImage(await loadImage(Buffer.from(input.jpg)), cropX, cropY, cropW, cropH, 0, 0, W, H);
+  const src = await loadImage(Buffer.from(input.jpg));
+  // Bereiche außerhalb des Quellbilds: Meeresfarbe aus der Ecke des Quellbilds
+  ctx.drawImage(src, 0, 0, 1, 1, 0, 0, W, H);
+  ctx.drawImage(src, cropX, cropY, cropW, cropH, 0, 0, W, H);
 
   const cellPx = cell * kx;
   const gridSize = Math.max(12, 0.4 * cellPx);
@@ -92,10 +93,12 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
   ctx.strokeStyle = 'rgba(255,255,255,0.35)';
   ctx.beginPath();
   for (let k = 0; k <= n; k++) {
-    ctx.moveTo(toX(k * cell), toY(0));
-    ctx.lineTo(toX(k * cell), toY(input.mapSize));
-    ctx.moveTo(toX(0), toY(k * cell));
-    ctx.lineTo(toX(input.mapSize), toY(k * cell));
+    const lx = Math.round(toX(k * cell)) + 0.5;
+    const ly = Math.round(toY(k * cell)) + 0.5;
+    ctx.moveTo(lx, toY(0));
+    ctx.lineTo(lx, toY(input.mapSize));
+    ctx.moveTo(toX(0), ly);
+    ctx.lineTo(toX(input.mapSize), ly);
   }
   ctx.stroke();
   ctx.textBaseline = 'middle';
@@ -116,7 +119,7 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
 
   // Marker
   const r = Math.max(9, 0.12 * cellPx);
-  const nameSize = Math.max(12, 0.2 * cellPx);
+  const nameSize = Math.max(14, 0.3 * cellPx);
   ctx.textAlign = 'left';
   for (const m of input.markers) {
     const { label: name, color } = MARKER_STYLE[m.kind];
@@ -138,7 +141,7 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
       ctx.lineTo(px, py + r * 1.3);
       ctx.lineTo(px - r * 1.3, py);
       ctx.closePath();
-    } else ctx.rect(px - r * 0.7, py - r * 0.7, r * 1.4, r * 1.4);
+    } else ctx.rect(px - r, py - r * 0.75, 2 * r, r * 1.5);
     ctx.fill();
     ctx.stroke();
     label(ctx, name, px + r * 1.6, py, nameSize, color);
@@ -170,7 +173,7 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
     }
     const text = printable(t.name, 32);
     ctx.font = `${nameSize}px "${FONT}"`;
-    const box = { x: px + r * 1.6, y: py - r * 1.6, w: ctx.measureText(text).width, h: nameSize * 1.2 };
+    const box = { x: px + r * 1.6, y: py - r * 1.6, w: ctx.measureText(text).width, h: nameSize * 1.3 };
     while (used.some((u) => box.x < u.x + u.w && u.x < box.x + box.w && box.y < u.y + u.h && u.y < box.y + box.h))
       box.y += box.h;
     used.push(box);

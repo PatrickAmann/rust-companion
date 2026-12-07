@@ -234,7 +234,7 @@ describe('RCP-0019-karte renderMap', () => {
     const ref = await decode(await renderMap(base({ jpg: big, width: W, height: H, oceanMargin: 300 })));
     expect(Math.max(ref.w, ref.h)).toBeLessThanOrEqual(2048);
     expect(ref.w).toBeGreaterThan(2000);
-    expect(ref.h / ref.w).toBeCloseTo((2000 - 600) / (3000 - 600), 1);
+    expect(ref.h / ref.w).toBeCloseTo((2000 - 600) / (3000 - 600), 2);
     const img = await decode(
       await renderMap(
         base({
@@ -253,14 +253,11 @@ describe('RCP-0019-karte renderMap', () => {
   });
 
   it('[AK Größe] Bild genau 2048 px wird nicht verkleinert', async () => {
-    // Raster plus Rand ist genau 2048 px lang: 2048 / (mapSize + 2 pad) Pixel je Meter in der Quelle
-    const src = Math.round(2048 + 2 * MARGIN);
-    const side = MAPSIZE + 2 * PAD;
-    const sc = 2048 / side;
-    const width = Math.round(MAPSIZE * sc + 2 * MARGIN);
-    const img = await decode(await renderMap(base({ jpg: solidJpeg(width, width), width, height: width })));
-    expect(src).toBeGreaterThan(0);
-    expect(img.w).toBeLessThanOrEqual(2048);
-    expect(img.w).toBeGreaterThanOrEqual(2046);
+    // cropW = (3600 + 2 * 0,8 * 3600 / 24) * 2000-2*40 / 3600 = 2048 px
+    const img = await decode(
+      await renderMap(base({ jpg: solidJpeg(2000, 2000), width: 2000, height: 2000, oceanMargin: 40, mapSize: 3600 })),
+    );
+    expect(img.w).toBe(2048);
+    expect(img.h).toBe(2048);
   });
 });
