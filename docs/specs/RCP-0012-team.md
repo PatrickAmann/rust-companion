@@ -1,12 +1,13 @@
 ---
 id: RCP-0012
 title: Team – Live-Karte und Ereignisse
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: [RCP-0010]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0012: Team – Live-Karte und Ereignisse
@@ -121,3 +122,23 @@ Zielbild: `docs/mockups/`.
   - `gridLabel` mit Rändern und Spalten über Z;
   - Neutralisierung der Namen.
 - Live (Orchestrator): Karte im Kanal `info` und Ereignisse im Kanal `team` auf piscord-test; Planquadrat gegen die Karte im Spiel prüfen.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0012-team`:
+  - `src/team.ts` (neu): Teamstand, Ereignisse im Kanal `team`, Karte „Team“ im Kanal `info`, `gridLabel`.
+  - `src/servers.ts`: Option `onBroadcast`.
+  - `src/app.ts`: `App.teamTick`, Aufrufe nach `connected` und `!rust server use`, `Team.connected()` (Kartengröße neu holen), `Team.switched()` (Serverwechsel sofort erfassen).
+  - `src/main.ts`: Takt 15 s.
+- Tests:
+  - Tester: `test/rcp-0012-team.test.ts` (58).
+  - Implementierer: `test/rcp-0011-info.test.ts` (Fake-Chat ignoriert die Team-Karte im selben Kanal) und `test/rcp-0005-alarm.test.ts` (Zählung der `getTeamInfo`-Anfragen relativ) angepasst; laut Review legitim.
+  - Der Tester sah im Worktree zuerst die Schnittstelle nicht (Worktree auf dem gepushten Stand) und hat nachgezogen.
+- Review (opus):
+  - Runde 1: REQUEST_CHANGES. Die 24 roten Tests lagen an fünf Testfehlern (Filter der Karte, Handshake-`getInfo`, Position bei Tod und Respawn, Testdaten, Edits der Server-Karte). Echte Fehler: Zurückwechseln A → B → A meldete Ereignisse nach; ein wartender Broadcast landete beim neuen Server. Dazu (0, 0) als Position und `mapSize` über Wipes. Klarstellungen in der Spec.
+  - Gegenprobe: alle vier neuen Klarstellungs-Tests rot auf dem Stand vor dem Fix.
+  - Runde 2: APPROVE. Der should-fix (Serverwechsel synchron erfassen) ist umgesetzt, Zwischenprüfung grün.
+  - Offen (nit): `mapSize` als einzelner Wert statt Map je Server.
+- Auf `ship/RCP-0012`: Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 691/691 grün.
