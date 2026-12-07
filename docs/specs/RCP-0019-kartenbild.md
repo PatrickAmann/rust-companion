@@ -1,11 +1,12 @@
 ---
 id: RCP-0019
 title: Kartenbild mit Raster, Team und Events
-status: ready
+status: in-progress
 type: feature
 priority: 2
 depends_on: []
 created: 2026-12-07
+started: 2026-12-07
 ---
 
 # RCP-0019: Kartenbild mit Raster, Team und Events
@@ -38,3 +39,42 @@ Wo finde ich: Die Karte, die Playerliste und die anderen Features?
 - Rust+ `getMap` liefert `jpgImage`, `width`/`height`, `oceanMargin` und `monuments` (`proto/rustplus.proto`); Marker aus `getMapMarkers`, Team aus `getTeamInfo`. Live gemessen 2026-12-07 (RustForNoobs): Bild 2875 × 2875, `oceanMargin` 500, `mapSize` 3750.
 - `@piscord/bot`: `bot.upload(channelId, { name, mime, data })` liefert eine Anhang-ID für `message.send { attachments }`; Karten können ein Bild aus einem Upload zeigen (PSC-0015). Ob Bots Anhänge beim Bearbeiten ersetzen können und wie alte Uploads aufgeräumt werden, klärt die Umsetzung (sonst neu senden und die alte Nachricht löschen).
 - Das Zeichnen auf das Bild braucht eine Bildbibliothek; die Wahl (Abhängigkeit, Lizenz, native Teile im Release-Tarball) ist eine Architekturentscheidung der Umsetzung und wird vorher mit Patrick geklärt.
+
+## Schnittstelle RCP-0019-karte
+
+**Entscheidungen (2026-12-07):** Bildbibliothek `@napi-rs/canvas` (MIT, fertige Binärdatei für Linux x64, mit Patrick abgestimmt), exakt gepinnt auf `1.2.1`. Schrift `assets/fonts/DejaVuSans-Bold.ttf` mit Lizenztext `assets/fonts/LICENSE-DejaVu.txt` (aus Debian `fonts-dejavu-core`), registriert über `GlobalFonts`. Piscord-Befund: `message.edit` kann keine Anhänge ändern; ein Kartenbild in einer Karte muss ein Anhang derselben Nachricht sein (`CardDto.image`). Das Löschen einer Nachricht löscht ihre Dateien (`deleteForMessage`).
+
+**Chat (`src/chat.ts`, `src/piscord-chat.ts`)**
+
+- Neu: `ChatPort.upload(channelId: number, file: { name: string; mime: string; data: Uint8Array }): Promise<string>` (über `bot.upload`, liefert die Anhang-ID).
+- `send(…, extra?: { …; attachments?: string[] })`; `Card.image?: string` (Anhang-ID derselben Nachricht).
+
+**Bild (`src/mapimage.ts`, neu)**
+
+- `renderMap(input: { jpg: Uint8Array; width: number; height: number; oceanMargin: number; mapSize: number; team: { name: string; x: number; y: number; online: boolean; alive: boolean }[]; markers: { kind: 'cargo' | 'heli' | 'chinook' | 'crate'; x: number; y: number }[] }): Promise<Uint8Array>` – JPEG, Qualität 80, längste Seite höchstens 2048 px (verkleinert, wenn das Rust+-Bild größer ist).
+- Weltkoordinaten → Bild: `px = oceanMargin' + x · (W − 2·oceanMargin') / mapSize`, `py = H − (oceanMargin' + y · (H − 2·oceanMargin') / mapSize)`, `W`/`H`/`oceanMargin'` nach der Verkleinerung.
+- Raster: dieselben Zellen wie `gridLabel` (RCP-0012), dünne Linien, Beschriftung `<Buchstabe><Zahl>` oben links in jeder Zelle.
+- Team: Punkt mit Namen (`printable(name, 32)`); online gefüllt, offline hohl; tot mit Kreuz.
+- Marker: eigenes Symbol mit kurzer Beschriftung (`Cargo`, `Heli`, `Chinook`, `Kiste`). Kisten nur an Oil Rigs (wie RCP-0014, ≤ 200 m).
+
+**Karten-Modul (`src/map.ts`, neu; `App.mapTick(): Promise<void>`)**
+
+- Daten je Verbindung gemerkt (wie RCP-0014, `connectionId`): `getMap` (Bild, Monumente), `getInfo` (`mapSize`); je Bild frisch `getTeamInfo` und `getMapMarkers`.
+- `!rust karte` (alle, Kanal oder DM): ohne Verbindung `Keine Karte: <Grund>` (Zeile `Rust+: …` aus `statusLines()`), bei Fehler `Keine Karte: Server antwortet nicht`. Sonst Bild hochladen und eine Nachricht im selben Kanal senden.
+- Kanal `info`: `main.ts` ruft `mapTick` alle 5 min, die App zusätzlich nach `connected` und Serverwechsel. Gemerkt in `rust_state`, Schlüssel `mapMessage`, JSON `{ channelId, messageId, relayId, cards }`.
+  - Verbunden: Bild hochladen, neue Nachricht senden, dann die gemerkte alte löschen (`NOT_FOUND`/`FORBIDDEN` gelten als gelöscht) und die neue merken.
+  - Ohne Verbindung: kein neues Bild; die gemerkte Nachricht wird bearbeitet (Karte mit demselben `image` und Feld `Rust+: <Grund>`, `tone: 'warning'`; ohne Karten Text mit Grund). Gibt es noch keine, passiert nichts.
+  - Ohne Kanal `info` nichts.
+- Nachricht mit Karten: eine Karte `title` `Karte: <Servername>`, `image` = Anhang-ID, `footer` `Stand HH:MM` (Zeitzone der App), `tone: 'info'`; die Anhang-ID steht auch in `attachments`. Ohne Karten: Text `Karte: <Servername> · Stand HH:MM` mit dem Bild als Anhang.
+- Dateiname `karte-<HHMM>.jpg`, MIME `image/jpeg`.
+
+**Release (`scripts/build-release.sh`)**
+
+- `assets/` kommt mit in den Tarball; von `@napi-rs/canvas` bleibt nur das Paket für `linux-x64-gnu`. Der Smoke-Test im Skript lädt `@napi-rs/canvas` einmal.
+
+**Tests**
+
+- `renderMap` mit kleinem synthetischem JPEG: Ergebnis ist ein gültiges JPEG mit erwarteter Größe; an der Position eines Team-Mitglieds bzw. Markers unterscheidet sich die Farbe vom Hintergrund; Verkleinerung über 2048 px.
+- Modul mit Fake-Relay (`getMap` mit kleinem JPEG, `getInfo`, `getTeamInfo`, `getMapMarkers`) und Fake-Chat mit `upload`: `!rust karte` (Kanal, DM, ohne Verbindung, Fehler), Info-Kanal (neu senden + alte löschen, ohne Verbindung bearbeiten, Neustart mit gemerkter Nachricht, ohne Kanal), Karte und Text.
+- `PiscordChat` gegen echtes Piscord (nur mit `RC_TEST_PISCORD_REPO`): `upload` + `send` mit Anhang und Karte mit `image`.
+- Release: `scripts/build-release.sh` baut, der Tarball enthält die Schrift und lädt `@napi-rs/canvas`.
