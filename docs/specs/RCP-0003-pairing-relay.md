@@ -1,11 +1,12 @@
 ---
 id: RCP-0003
 title: Server- und Geräte-Pairing, Verbindung über das Relay
-status: ready
+status: in-progress
 type: feature
 priority: 1
 depends_on: [RCP-0002]
 created: 2026-12-06
+started: 2026-12-07
 ---
 
 # RCP-0003: Server- und Geräte-Pairing, Verbindung über das Relay
@@ -38,3 +39,36 @@ Erst mit Rust-companion weitermachen.
 - Im Spike geprüft (`spikes/rustplus/README.md`): Pairing-Push enthält keine IP/Port mehr, nur Relay-ID (`id`), Name, `playerId`, `playerToken`, bei Geräten `entityId`, `entityType`, `entityName`; Pairing-Push kam mit 1–2 min Verzögerung.
 - Relay: `wss://companion-rust.facepunch.com/socket/<id>?v=<ms>`, Subprotokolle `rustplus.auth.v1` + Base64url(Rust+-Token), Origin `https://app.playrust.com`; Protobuf wie `rustplus.proto` (rustplus.js, MIT), aber alle `required`-Felder als optional lesen.
 - Verlauf: `POST /api/history/read { AuthToken }` liefert die Pushes der letzten Tage mit vollem `data`-Block inkl. `playerToken`.
+
+## Schnittstelle RCP-0003-relay
+
+**Rust+-Ports (`src/rustplus/ports.ts`, erweitert; echte Umsetzung in `src/rustplus/facepunch.ts` bzw. `src/rustplus/relay.ts`, im Test Fakes)**
+
+- `RustPlusAuth.history(token: string): Promise<HistoryEntry[]>` mit `HistoryEntry = { id: string; at: number; title: string; message: string; body: Record<string, unknown> }` – Facepunchs Benachrichtigungsverlauf (`POST /api/history/read { AuthToken }`), `body` = geparstes `data`, `at` in ms. Fehler als `RustPlusError('UNAVAILABLE')`.
+- `RustPlusRelay.connect(opts: { serverId: string; token: string; playerId: string; playerToken: string }, events: { status(s: 'connecting' | 'connected' | 'closed', reason?: string): void; broadcast(b: Record<string, unknown>): void }): RelayConnection` mit `RelayConnection = { request(body: Record<string, unknown>): Promise<Record<string, unknown>>; close(): void }`. `request` schickt ein `AppRequest` (mit `seq`, `playerId`, `playerToken` ergänzt) und liefert das `AppResponse`-Objekt; eine Fehlerantwort oder keine Antwort in 10 s → `RustPlusError('UNAVAILABLE')`. Kein eigenes Wiederverbinden im Port (`status('closed', reason)`).
+- Echte Umsetzung: `wss://companion-rust.facepunch.com/socket/<serverId>?v=<ms>`, Subprotokolle `rustplus.auth.v1` + Base64url(Token), Origin `https://app.playrust.com`; Protobuf `rustplus.proto` (aus rustplus.js, MIT, mit Herkunftsvermerk), alle `required` als `optional` lesen.
+
+**Pushes und Verlauf (App)**
+
+- Push mit `channel` `pairing` und `body.type` `server` → Server (Relay-ID `body.id`, Name) und Spieler-Token (`body.playerId`, `body.playerToken`) für diesen Account speichern; DM an das Mitglied mit „gekoppelt“ und dem Servernamen. Gibt es noch keinen aktiven Server, wird dieser aktiv.
+- Push mit `body.type` `entity` → Gerät (Server, `entityId`, Typ aus `entityType`: 1 Smart Switch, 2 Smart Alarm, 3 Storage Monitor, sonst „Gerät“; Name aus `entityName`) speichern; DM mit „gekoppelt“, Gerätetyp, Name und Server.
+- Nach erfolgreicher Account-Kopplung und beim Start: `history(token)` je aktiver Kopplung; Einträge mit `body.type` `server`/`entity` wie Pushes übernehmen, aber ohne DM. Tabellen für Server, Spieler-Token je Account und Server, Geräte; Zustand „aktiver Server“ und „Haupt-Account“.
+
+**Befehle**
+
+- `!rust server` (jeder): nummerierte Liste der Server, der aktive mit „(aktiv)“; keine → „keine Server“.
+- `!rust server use <Nummer>` (Admin/Moderator, Rolle über `memberRole`): aktiven Server wechseln, Antwort mit „aktiv“ und Servername; andere → „nur Admins und Moderatoren“; unbekannte Nummer → „unbekannt“.
+- `!rust main @Mitglied` (Admin/Moderator): Erwähnung im Inhalt als `<@fingerprint>`; Haupt-Account setzen, wenn das Mitglied eine aktive Kopplung mit Spieler-Token für den aktiven Server hat, Antwort mit „Haupt-Account“; sonst Antwort mit „keine Kopplung“.
+- `!rust status` ergänzt um Zeilen `Server: <Name>`, `Spieler: <players>/<maxPlayers>`, `Haupt-Account: <Piscord-Name>`, `verbunden seit <dauer>` – oder `Rust+: <Grund>` mit einem von: „kein Server gekoppelt“, „keine gültige Kopplung für diesen Server“, „nicht verbunden: <reason>“.
+
+**Verbindung**
+
+- Haupt-Account = gesetzter Haupt-Account, falls er eine aktive Kopplung mit Spieler-Token für den aktiven Server hat; sonst der am frühesten gekoppelte aktive Account mit Spieler-Token für diesen Server.
+- Die App verbindet sich mit dem aktiven Server über `RustPlusRelay`, holt nach `connected` einmal `getInfo` (für `!rust status`) und verbindet nach `closed` neu mit wachsender Pause (5 s, 15 s, 60 s, dann alle 60 s); Wechsel von aktivem Server oder Haupt-Account, Ablauf/Entkoppeln des Haupt-Accounts → alte Verbindung schließen, neu auswählen.
+- Server, Spieler-Token, Geräte, aktiver Server und Haupt-Account bleiben über Neustarts erhalten.
+
+**Tests**
+
+- Einheit mit Fakes (`RustPlusAuth` inkl. `history`, `RustPlusPush` mit auslösbaren Pushes, `RustPlusRelay` mit steuerbaren Status/Antworten), steuerbarer Uhr, echter SQLite.
+- Relay-Protokoll ohne Netz: Kodieren eines `AppRequest` und Dekodieren eines `AppMessage` (u. a. `AppInfo` ohne `queuedPlayers`).
+- Live (nach dem Merge, Orchestrator): Verbindung zum RustForNoobs-Server mit dem Spike-Token und dem Spieler-Token aus Facepunchs Verlauf.
