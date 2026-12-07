@@ -58,8 +58,9 @@ const CARD = {
   tone: 'danger' as const,
 };
 
-async function connected(caps: string[] | undefined = ['cards', 'alarms']) {
-  state.caps = caps;
+// caps = null: Welcome kommt ohne das Feld `capabilities` an (älteres Piscord).
+async function connected(caps: string[] | null = ['cards', 'alarms']) {
+  state.caps = caps ?? undefined;
   const chat = new PiscordChat({ url: 'ws://invalid.example/ws', keyFile: '/nonexistent/key' }) as unknown as Chat;
   await chat.connect();
   return chat;
@@ -77,7 +78,7 @@ describe('RCP-0010-karten PiscordChat', () => {
   });
 
   it('[AK Piscord-Fähigkeiten] ohne Fähigkeiten im Welcome (älteres Piscord): leere Menge', async () => {
-    const chat = await connected(undefined);
+    const chat = await connected(null);
     expect(chat.capabilities?.().size ?? 0).toBe(0);
   });
 
