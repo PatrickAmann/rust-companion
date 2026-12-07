@@ -11,12 +11,18 @@ const MAX_FOOTER = 256;
 const MAX_TOTAL = 12_000;
 
 /** Sendet der Bot Karten, Alarm-Nachrichten bzw. Buttons? Ohne `capabilities` am Port: nein. */
-export function cardModes(chat: ChatPort): { cards: boolean; alarms: boolean; buttons: boolean } {
+export function cardModes(chat: ChatPort): {
+  cards: boolean;
+  alarms: boolean;
+  buttons: boolean;
+  buttonInputs: boolean;
+} {
   const caps = chat.capabilities?.();
   return {
     cards: caps?.has('cards') ?? false,
     alarms: caps?.has('alarms') ?? false,
     buttons: caps?.has('buttons') ?? false,
+    buttonInputs: caps?.has('buttonInputs') ?? false,
   };
 }
 

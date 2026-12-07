@@ -5,12 +5,12 @@ import type { Button, Card, CardField, ChatPort, Interaction } from './chat.js';
 import type { Db } from './db/index.js';
 import { devices } from './db/schema.js';
 import type { Log } from './log.js';
-import { neutral } from './rustplus/ports.js';
+import { neutral, printable } from './rustplus/ports.js';
 import type { ServerLink } from './servers.js';
 
 const SWITCH_WAIT_MS = 8_000;
 const POLL_MS = 100;
-const BUTTON_ID = /^geraet:(\d+):(an|aus|name)$/;
+const BUTTON_ID = /^geraet:(\d+):(an|aus|name|entfernen)$/;
 
 type Row = typeof devices.$inferSelect;
 
@@ -72,8 +72,9 @@ export function createDevices(opts: {
   now: () => number;
   timeZone: string;
   log: Log;
+  isStaff: (fingerprint: string) => boolean;
 }): Devices {
-  const { db, chat, servers, channelFor, formatDuration, now, timeZone, log } = opts;
+  const { db, chat, servers, channelFor, formatDuration, now, timeZone, log, isStaff } = opts;
   const dateParts = new Intl.DateTimeFormat('de-DE', {
     timeZone,
     day: '2-digit',
@@ -180,8 +181,25 @@ export function createDevices(opts: {
           row1.push({ id: id('aus'), label: 'Ausschalten', style: 'danger', icon: 'power' });
         }
       }
-      row1.push({ id: id('name'), label: 'Umbenennen', icon: 'edit' });
-      buttons = [blocked ? row1.map((b) => ({ ...b, disabled: true as const })) : row1];
+      if (blocked) for (const [k, b] of row1.entries()) row1[k] = { ...b, disabled: true };
+      if (modes.buttonInputs) {
+        row1.push(
+          {
+            id: id('name'),
+            label: 'Umbenennen',
+            icon: 'edit',
+            input: { label: 'Neuer Name', maxLength: 50, value: Array.from(title).slice(0, 50).join('') },
+          },
+          {
+            id: id('entfernen'),
+            label: 'Entfernen',
+            style: 'danger',
+            icon: 'trash',
+            confirm: { text: `${title} wirklich entfernen?`, label: 'Entfernen' },
+          },
+        );
+      }
+      buttons = row1.length > 0 ? [row1] : undefined;
     }
 
     const display = `${modes.cards ? 'cards' : 'text'}${modes.buttons ? '+buttons' : ''}`;
@@ -326,7 +344,7 @@ export function createDevices(opts: {
     await chat.respond?.(i.id, text).catch(failed('Antwort'));
   }
 
-  return {
+  const self: Devices = {
     tick() {
       return enqueue(run);
     },
@@ -365,15 +383,26 @@ export function createDevices(opts: {
     async press(i) {
       const m = BUTTON_ID.exec(i.buttonId);
       if (!m) return;
-      const [, entityId, action] = m as unknown as [string, string, 'an' | 'aus' | 'name'];
+      const [, entityId, action] = m as unknown as [string, string, 'an' | 'aus' | 'name' | 'entfernen'];
       const relayId = servers.active()?.relayId;
       const found = relayId === undefined ? undefined : current(relayId, entityId);
       // nur die aktuelle Karte des Geräts zählt
       if (!relayId || !found || found.row.messageId !== i.messageId || i.channelId !== channelFor()) {
         return answer(i, 'Gerät unbekannt.');
       }
-      if (action === 'name') {
-        return answer(i, `Umbenennen mit !rust geraet ${found.number} name <Name> (Admins und Moderatoren).`);
+      if (action === 'name' || action === 'entfernen') {
+        if (!isStaff(i.user)) {
+          return answer(i, 'Geräte umbenennen und entfernen dürfen nur Admins und Moderatoren.');
+        }
+        const n = found.number;
+        if (action === 'entfernen') {
+          const removed = await self.remove(n);
+          return answer(i, removed ? `Gerät ${n} (${removed.name}) entfernt` : 'Gerät unbekannt.');
+        }
+        const alias = printable(i.value ?? '', 50);
+        if (!alias) return answer(i, 'Name fehlt.');
+        const renamed = await self.rename(n, alias);
+        return answer(i, renamed ? `Gerät ${n} heißt jetzt ${renamed.name}` : 'Gerät unbekannt.');
       }
       if (!servers.connected()) return answer(i, `Nicht geschaltet: ${reason()}`);
       const value = action === 'an';
@@ -424,4 +453,5 @@ export function createDevices(opts: {
       });
     },
   };
+  return self;
 }

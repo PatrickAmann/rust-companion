@@ -430,7 +430,6 @@ const cardOf = (env: Env, n: number) => msgOf(env, n).cards![0]!;
 const fieldsOf = (c: Card) => Object.fromEntries((c.fields ?? []).map((f) => [f.name, f.value]));
 const rowOf = (m: Msg) => m.buttons?.[0] ?? [];
 const ids = (m: Msg) => rowOf(m).map((b) => b.id);
-const NAME_BTN = (id: number): Button => ({ id: `geraet:${id}:name`, label: 'Umbenennen', icon: 'edit' });
 
 async function respondText(env: Env, iid: string) {
   await vi.waitFor(() => expect(env.chat.responses.has(iid)).toBe(true));
@@ -491,7 +490,6 @@ describe('RCP-0015-geraete Karten', () => {
     expect(c.tone).toBe('neutral');
     expect(rowOf(msgOf(env, 1))).toEqual([
       { id: `geraet:${SW}:an`, label: 'Einschalten', style: 'primary', icon: 'power' },
-      NAME_BTN(SW),
     ]);
   });
 
@@ -505,7 +503,6 @@ describe('RCP-0015-geraete Karten', () => {
     expect(c.tone).toBe('success');
     expect(rowOf(msgOf(env, 1))).toEqual([
       { id: `geraet:${SW}:aus`, label: 'Ausschalten', style: 'danger', icon: 'power' },
-      NAME_BTN(SW),
     ]);
   });
 
@@ -515,7 +512,7 @@ describe('RCP-0015-geraete Karten', () => {
     env.relay.timeouts.add(String(SW));
     await addDevices(env, [DEVS[0]!], SRV1, {});
     expect(fieldsOf(cardOf(env, 1))).toMatchObject({ Zustand: 'unbekannt' });
-    expect(ids(msgOf(env, 1))).toEqual([`geraet:${SW}:an`, `geraet:${SW}:aus`, `geraet:${SW}:name`]);
+    expect(ids(msgOf(env, 1))).toEqual([`geraet:${SW}:an`, `geraet:${SW}:aus`]);
   });
 
   it('[AK Smart Alarm] bereit, noch nie ausgelöst, nur Umbenennen', async () => {
@@ -523,7 +520,7 @@ describe('RCP-0015-geraete Karten', () => {
     const c = cardOf(env, 2);
     expect(fieldsOf(c)).toEqual({ Typ: 'Smart Alarm', Zustand: 'bereit', 'Zuletzt ausgelöst': 'noch nie' });
     expect(c.tone).toBe('neutral');
-    expect(rowOf(msgOf(env, 2))).toEqual([NAME_BTN(AL)]);
+    expect(msgOf(env, 2).buttons).toBeUndefined();
   });
 
   it('[AK Smart Alarm] value true: ausgelöst, tone danger', async () => {
@@ -542,7 +539,7 @@ describe('RCP-0015-geraete Karten', () => {
       Inhalt: '1.234 Gegenstände',
     });
     expect(c.tone).toBe('neutral');
-    expect(rowOf(msgOf(env, 3))).toEqual([NAME_BTN(ST)]);
+    expect(msgOf(env, 3).buttons).toBeUndefined();
   });
 
   it('[AK Storage Monitor] Werkzeugschrank mit Schutz: Schutz: noch <Dauer>', async () => {
@@ -760,10 +757,10 @@ describe('RCP-0015-geraete Schalten', () => {
     await tick;
   });
 
-  it('[AK Umbenennen] Button Umbenennen antwortet mit dem Hinweis auf den Befehl', async () => {
-    const env = await ready({ caps: CARDS_BTN });
+  it('[AK Umbenennen] Button Umbenennen antwortet nicht mehr mit dem Hinweis auf den Befehl (RCP-0016)', async () => {
+    const env = await ready({ caps: [...CARDS_BTN, 'buttonInputs'] });
     expect(await pressText(env, 2, `geraet:${AL}:name`)).toBe(
-      'Umbenennen mit !rust geraet 2 name <Name> (Admins und Moderatoren).',
+      'Geräte umbenennen und entfernen dürfen nur Admins und Moderatoren.',
     );
   });
 
