@@ -815,3 +815,87 @@ describe('RCP-0016-buttons Schalten und Befehle bleiben', () => {
     expect(await say(env, '!rust geraet 1 entfernen', ADMIN)).toBe('Gerät 1 (Tür) entfernt');
   });
 });
+
+describe('RCP-0016-buttons Fix-Runde (Klarstellungen nach dem Review)', () => {
+  async function hang(env: Env) {
+    let release!: () => void;
+    env.relay.holdInfo = new Promise<void>((r) => (release = r));
+    const tick = env.app.devicesTick();
+    await settle();
+    return async () => {
+      env.relay.holdInfo = null;
+      release();
+      await tick;
+    };
+  }
+
+  it('[Klarstellung] Entfernen wird ohne Warten auf hängenden Tick beantwortet', async () => {
+    const env = await ready({ caps: CARDS_IN });
+    const msgId = msgOf(env, 1).id;
+    const done = await hang(env);
+    const iid = env.chat.press(ADMIN, msgId, `geraet:${SW}:entfernen`);
+    expect(await respondText(env, iid)).toBe('Gerät 1 (Tor) entfernt');
+    expect(rows(env.file)).toHaveLength(2);
+    await done();
+  });
+
+  it('[Klarstellung] Doppeldruck Entfernen bei hängendem Tick: zweiter Druck Gerät unbekannt., nachgerücktes Gerät bleibt', async () => {
+    const env = await ready({ caps: CARDS_IN });
+    const msgId = msgOf(env, 1).id;
+    const done = await hang(env);
+    const first = env.chat.press(ADMIN, msgId, `geraet:${SW}:entfernen`);
+    const second = env.chat.press(ADMIN, msgId, `geraet:${SW}:entfernen`);
+    await vi.waitFor(() => expect(env.chat.responses.has(first) && env.chat.responses.has(second)).toBe(true));
+    expect([env.chat.responses.get(first), env.chat.responses.get(second)]).toEqual([
+      'Gerät 1 (Tor) entfernt',
+      'Gerät unbekannt.',
+    ]);
+    const left = rows(env.file);
+    expect(left.map((r) => String(r.entity_id))).toEqual([String(AL), String(ST)]);
+    await done();
+  });
+
+  it('[Klarstellung] Umbenennen und Entfernen treffen das gedrückte Gerät, wenn sich Nummern ändern', async () => {
+    const env = await ready({ caps: CARDS_IN });
+    const swMsg = msgOf(env, 1).id;
+    const alMsg = msgOf(env, 2).id;
+    const stMsg = msgOf(env, 3).id;
+    const done = await hang(env);
+    const rm = env.chat.press(ADMIN, swMsg, `geraet:${SW}:entfernen`);
+    expect(await respondText(env, rm)).toBe('Gerät 1 (Tor) entfernt');
+    // Raid-Alarm ist jetzt Nummer 1, Lager Nummer 2
+    const rn = env.chat.press(ADMIN, alMsg, `geraet:${AL}:name`, GER, 'Keller');
+    expect(await respondText(env, rn)).toBe('Gerät 1 heißt jetzt Keller');
+    const rm2 = env.chat.press(ADMIN, stMsg, `geraet:${ST}:entfernen`);
+    expect(await respondText(env, rm2)).toBe('Gerät 2 (Lager) entfernt');
+    const left = rows(env.file);
+    expect(left).toHaveLength(1);
+    expect(left[0]).toMatchObject({ alias: 'Keller' });
+    await done();
+  });
+
+  it('[Klarstellung] Neutralisierung: <@ im Alias wird in Rückmeldung und confirm.text entschärft, Vorbelegung nicht', async () => {
+    const env = await ready({ caps: CARDS_IN });
+    const reply = await rename(env, 1, SW, 'Hi <@abc>');
+    expect(reply).toContain('<​@');
+    expect(reply).not.toContain('<@');
+    const entf = () => rowOf(msgOf(env, 1)).find((b) => b.id.endsWith(':entfernen'))!;
+    await vi.waitFor(() => expect(entf().confirm!.text).toContain('<​@'));
+    expect(entf().confirm!.text).not.toContain('<@abc');
+    const input = rowOf(msgOf(env, 1)).find((b) => b.id.endsWith(':name'))!.input!;
+    expect(input.value).toBe('Hi <@abc>');
+    // unverändertes Abschicken ergibt denselben Namen
+    await rename(env, 1, SW, input.value);
+    expect(rows(env.file)[0]!.alias).toBe('Hi <@abc>');
+  });
+
+  it('[Klarstellung] Emoji im Kopplungsnamen: Vorbelegung höchstens 50 UTF-16-Einheiten, kein einzelnes Surrogat am Ende', async () => {
+    const name = '🔥'.repeat(30);
+    const env = await ready({ caps: CARDS_IN }, [{ id: ST, type: 3, name }]);
+    const v = rowOf(msgOf(env, 1)).find((b) => b.id.endsWith(':name'))!.input!.value!;
+    expect(v.length).toBeLessThanOrEqual(50);
+    expect(v.length).toBeGreaterThan(0);
+    expect(/[\ud800-\udbff]$/.test(v)).toBe(false);
+    expect(name.startsWith(v)).toBe(true);
+  });
+});
