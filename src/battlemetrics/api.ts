@@ -59,11 +59,22 @@ export class BattlemetricsApi implements Battlemetrics {
   ) {}
 
   private async get(path: string): Promise<Document> {
+    // setTimeout statt AbortSignal.timeout: nur so greifen Fake-Timer in Tests; der Timer deckt auch das Lesen des Bodys
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
+    try {
+      return await this.request(path, abort.signal);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async request(path: string, signal: AbortSignal): Promise<Document> {
     let res: Response;
     try {
       res = await this.fetchImpl(`${BASE_URL}${path}`, {
         headers: { Authorization: `Bearer ${this.token}`, Accept: 'application/json' },
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        signal,
       });
     } catch (e) {
       const what = e instanceof Error ? e.name : 'Fehler';
