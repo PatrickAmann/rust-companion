@@ -114,7 +114,8 @@ export class BattlemetricsApi implements Battlemetrics {
 
   async searchServers(name: string): Promise<BmServer[]> {
     const doc = await this.get(`/servers?filter[search]=${encodeURIComponent(name)}&filter[game]=rust&page[size]=10`);
-    return (Array.isArray(doc.data) ? doc.data : []).map(toServer);
+    if (!Array.isArray(doc.data)) throw new BattlemetricsError('UNAVAILABLE', 'Unerwartete Antwort');
+    return doc.data.map(toServer);
   }
 
   async server(id: string): Promise<{ server: BmServer; players: BmOnlinePlayer[] }> {
