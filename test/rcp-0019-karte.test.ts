@@ -2,6 +2,7 @@
 // Fake-Chat mit `upload`/`delete`, Fake-Relay mit getInfo/getMap/getTeamInfo/getMapMarkers, steuerbare Uhr, echte SQLite,
 // echtes `renderMap` für den Vergleich der hochgeladenen Bytes (Aufbau wie rcp-0014-events und rcp-0011-info).
 import { createCanvas } from '@napi-rs/canvas';
+import Database from 'better-sqlite3';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -101,12 +102,28 @@ class FakeChat {
   }
   async connect() {}
   async close() {}
+  /** Upload wirft */
+  failUpload = false;
+  /** Senden von Nachrichten mit Anhang wirft */
+  failSendAttachment = false;
+  uploadDelay = 0;
+  inFlight = 0;
+  maxInFlight = 0;
   async upload(channelId: number, file: { name: string; mime: string; data: Uint8Array }) {
-    const id = `att-${this.id}-${++this.up}`;
-    this.uploads.push({ channelId, ...file, id });
-    return id;
+    this.inFlight++;
+    this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+    try {
+      if (this.uploadDelay) await sleep(this.uploadDelay);
+      if (this.failUpload) throw new Error('upload kaputt');
+      const id = `att-${this.id}-${++this.up}`;
+      this.uploads.push({ channelId, ...file, id });
+      return id;
+    } finally {
+      this.inFlight--;
+    }
   }
   async send(channelId: number, content: string, extra?: Extra) {
+    if (this.failSendAttachment && (extra?.attachments?.length ?? 0) > 0) throw new Error('send kaputt');
     const id = this.id++;
     this.sent.push({ id, channelId, content, ...(extra ? { extra } : {}) });
     this.log.push(`send:${id}`);
@@ -784,5 +801,225 @@ describe('RCP-0019-karte Kanal info', () => {
     await tick(env);
     expect(mapMsgs(env, CH).length).toBeGreaterThanOrEqual(1);
     expect(env.chat.uploads.some((u) => u.channelId === CH)).toBe(true);
+  });
+});
+
+/** Tick, der Fehler schlucken darf (der Aufrufer prüft nur die Nachwirkungen) */
+const tickQuiet = async (env: Env) => {
+  await env.app.mapTick().catch(() => {});
+  await settle();
+};
+
+describe('RCP-0019-karte Klarstellungen: Fehlerpfade im Kanal info', () => {
+  it.each(['failMap', 'failTeam'] as const)(
+    '[Klarstellung Tick-Fehler] %s wirft: kein Upload, keine neue Nachricht, nichts gelöscht, alte bleibt gemerkt',
+    async (which) => {
+      const env = await boot({ caps: CARDS });
+      await pairing(env);
+      const first = await firstMap(env);
+      const uploads = env.chat.uploads.length;
+      env.relay[which] = true;
+      env.time.t += 5 * 60 * SEC;
+      await tickQuiet(env);
+      expect(env.chat.uploads).toHaveLength(uploads);
+      expect(mapMsgs(env, INFO).map((m) => m.id)).toEqual([first.id]);
+      expect(env.chat.deleteCalls).toEqual([]);
+      // der nächste gelungene Tick ersetzt genau die alte Nachricht
+      env.relay[which] = false;
+      env.time.t += 5 * 60 * SEC;
+      await tickQuiet(env);
+      expect(mapMsgs(env, INFO)).toHaveLength(1);
+      expect(env.chat.deleteCalls).toEqual([first.id]);
+    },
+  );
+
+  it('[Klarstellung Tick-Fehler] getMap wirft schon beim ersten Mal: kein Upload, keine Nachricht', async () => {
+    const env = await boot({ caps: CARDS });
+    env.relay.failMap = true;
+    await pairing(env);
+    await tickQuiet(env);
+    expect(env.chat.uploads).toEqual([]);
+    expect(mapMsgs(env, INFO)).toEqual([]);
+  });
+
+  it('[Klarstellung Tick-Fehler] Upload wirft: keine doppelte Nachricht, die alte bleibt', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    const first = await firstMap(env);
+    env.chat.failUpload = true;
+    env.time.t += 5 * 60 * SEC;
+    await tickQuiet(env);
+    expect(mapMsgs(env, INFO).map((m) => m.id)).toEqual([first.id]);
+    expect(env.chat.deleteCalls).toEqual([]);
+    env.chat.failUpload = false;
+    env.time.t += 5 * 60 * SEC;
+    await tickQuiet(env);
+    expect(mapMsgs(env, INFO)).toHaveLength(1);
+    expect(mapMsgs(env, INFO)[0]!.id).not.toBe(first.id);
+  });
+
+  it('[Klarstellung Tick-Fehler] Senden wirft: keine doppelte Nachricht, die alte bleibt und wird nicht gelöscht', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    const first = await firstMap(env);
+    env.chat.failSendAttachment = true;
+    env.time.t += 5 * 60 * SEC;
+    await tickQuiet(env);
+    expect(mapMsgs(env, INFO).map((m) => m.id)).toEqual([first.id]);
+    expect(env.chat.deleteCalls).toEqual([]);
+    env.chat.failSendAttachment = false;
+    env.time.t += 5 * 60 * SEC;
+    await tickQuiet(env);
+    expect(mapMsgs(env, INFO)).toHaveLength(1);
+    expect(mapMsgs(env, INFO)[0]!.id).not.toBe(first.id);
+  });
+
+  it('[Klarstellung Löschen] anderer Fehlercode (RATE_LIMITED) beim Löschen: nächster Tick löscht erneut, am Ende genau ein Kartenbild', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    const first = await firstMap(env);
+    env.chat.deleteErrors.set(first.id, 'RATE_LIMITED');
+    env.time.t += 5 * 60 * SEC;
+    await tickQuiet(env);
+    expect(env.chat.deleteCalls.filter((id) => id === first.id).length).toBeGreaterThanOrEqual(1);
+    env.chat.deleteErrors.delete(first.id);
+    env.time.t += 5 * 60 * SEC;
+    await tickQuiet(env);
+    const now = mapMsgs(env, INFO);
+    expect(now).toHaveLength(1);
+    expect(now[0]!.id).not.toBe(first.id);
+  });
+
+  it('[Klarstellung Löschen] mehrere Ticks mit scheiterndem Löschen: nach Erfolg bleibt genau ein Kartenbild', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    const first = await firstMap(env);
+    env.chat.deleteErrors.set(first.id, 'RATE_LIMITED');
+    for (let i = 0; i < 2; i++) {
+      env.time.t += 5 * 60 * SEC;
+      await tickQuiet(env);
+    }
+    env.chat.deleteErrors.delete(first.id);
+    env.time.t += 5 * 60 * SEC;
+    await tickQuiet(env);
+    expect(mapMsgs(env, INFO)).toHaveLength(1);
+    expect(env.chat.deleteCalls.filter((id) => id === first.id).length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('RCP-0019-karte Klarstellungen: Warteschlange, Kanal info, ohne Server', () => {
+  it('[Klarstellung Warteschlange] `!rust karte` und Tick nacheinander: immer nur ein Upload gleichzeitig, alle Bilder kommen an', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await firstMap(env);
+    const before = env.chat.uploads.length;
+    env.chat.uploadDelay = 80;
+    env.chat.say('!rust karte', ALICE, false, CH);
+    env.chat.say('!rust karte', BOB, false, CH);
+    await env.app.mapTick();
+    await vi.waitFor(() => expect(env.chat.uploads.length - before).toBe(3), { timeout: 5000 });
+    await settle();
+    expect(env.chat.maxInFlight).toBe(1);
+    expect(withAttachment(env, CH)).toHaveLength(2);
+    expect(mapMsgs(env, INFO)).toHaveLength(1);
+  });
+
+  it('[Klarstellung Warteschlange] zwei gleichzeitige Ticks: nur ein Bild gleichzeitig, am Ende genau ein Kartenbild im Kanal info', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await firstMap(env);
+    env.chat.uploadDelay = 60;
+    await Promise.all([env.app.mapTick(), env.app.mapTick()]);
+    await settle();
+    expect(env.chat.maxInFlight).toBe(1);
+    expect(mapMsgs(env, INFO)).toHaveLength(1);
+  });
+
+  it('[Klarstellung Kanal info] `!rust karte` im Kanal info erneuert das Bild dort: danach genau eins, kein zweites', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    const first = await firstMap(env);
+    env.chat.say('!rust karte', ALICE, false, INFO);
+    await vi.waitFor(() => expect(mapMsgs(env, INFO).some((m) => m.id !== first.id)).toBe(true));
+    await settle();
+    expect(mapMsgs(env, INFO)).toHaveLength(1);
+    expect(env.chat.deleteCalls).toContain(first.id);
+    expect(withAttachment(env, INFO)).toHaveLength(1);
+  });
+
+  /** Neustart ohne aktiven Server (Zeile `activeServer` aus rust_state entfernt), gemerkte Karte bleibt */
+  async function restartWithoutActive(env: Env) {
+    await env.app.stop();
+    const raw = new Database(env.file);
+    raw.prepare("DELETE FROM rust_state WHERE key = 'activeServer'").run();
+    raw.close();
+    const chat2 = new FakeChat(5000);
+    chat2.sent = structuredClone(env.chat.sent);
+    const env2 = await boot({ caps: CARDS, file: env.file, chat: chat2, noAutoConnect: true });
+    await settle();
+    return env2;
+  }
+
+  it('[Klarstellung ohne Server] ohne aktiven Server wird die gemerkte Nachricht mit dem Grund bearbeitet', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    const first = await firstMap(env);
+    const env2 = await restartWithoutActive(env);
+    await tickQuiet(env2);
+    expect(env2.chat.uploads).toEqual([]);
+    const edit = env2.chat.edits.filter((e) => e.messageId === first.id).at(-1)!;
+    expect(edit).toBeDefined();
+    const card = cardOf(edit);
+    expect(card.tone).toBe('warning');
+    expect(card.image).toBe(cardOf(first).image);
+    expect(fieldMap(card)['Rust+']).toContain('kein Server gekoppelt');
+  });
+
+  it('[Klarstellung ohne Server] ohne aktiven Server und ohne gemerkte Nachricht passiert nichts', async () => {
+    const env = await boot({ caps: CARDS, noAutoConnect: true });
+    await tickQuiet(env);
+    expect(env.chat.sent.filter((s) => textOf(s).includes('Karte: '))).toEqual([]);
+    expect(env.chat.uploads).toEqual([]);
+    expect(env.chat.edits).toEqual([]);
+  });
+
+  it('[Klarstellung ohne Verbindung] zwei Ticks mit gleichem Grund: nur ein Bearbeiten', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    const first = await firstMap(env);
+    await disconnect(env, 'server offline');
+    const count = () => env.chat.edits.filter((e) => e.messageId === first.id).length;
+    env.time.t += 5 * 60 * SEC;
+    await tick(env);
+    const after1 = count();
+    expect(after1).toBeGreaterThanOrEqual(1);
+    env.time.t += 5 * 60 * SEC;
+    await tick(env);
+    expect(count()).toBe(after1);
+  });
+
+  it('[Klarstellung Upload-Fehler] `!rust karte`: Upload wirft: „Keine Karte: Hochladen fehlgeschlagen“', async () => {
+    const env = await boot({ caps: CARDS, noInfoChannel: true });
+    await pairing(env);
+    env.chat.failUpload = true;
+    env.chat.say('!rust karte', ALICE, false, CH);
+    await vi.waitFor(() => expect(env.chat.msgs(CH).length).toBeGreaterThan(0));
+    expect(env.chat.msgs(CH).at(-1)!.content).toBe('Keine Karte: Hochladen fehlgeschlagen');
+  });
+
+  it('[Klarstellung Upload-Fehler] `!rust karte`: Senden wirft: „Keine Karte: Hochladen fehlgeschlagen“', async () => {
+    const env = await boot({ noInfoChannel: true });
+    await pairing(env);
+    env.chat.failSendAttachment = true;
+    env.chat.say('!rust karte', ALICE, false, CH);
+    await vi.waitFor(() => expect(env.chat.msgs(CH).length).toBeGreaterThan(0));
+    expect(env.chat.msgs(CH).at(-1)!.content).toBe('Keine Karte: Hochladen fehlgeschlagen');
+  });
+
+  it('[Klarstellung Hilfe] `!rust help` nennt `!rust karte`', async () => {
+    const env = await boot({ noInfoChannel: true });
+    env.chat.say('!rust help', ALICE, false, CH);
+    await vi.waitFor(() => expect(env.chat.msgs(CH).length).toBeGreaterThan(0));
+    expect(env.chat.msgs(CH).map(textOf).join('\n')).toContain('!rust karte');
   });
 });
