@@ -233,10 +233,13 @@ export function createApp(opts: AppOptions): App {
       const current = ownerOf(login.steamId);
       if (current && current.fingerprint !== m.author) return { conflict: true as const };
       const previous = db.select().from(accounts).where(eq(accounts.fingerprint, m.author)).get();
+      const renewal = previous?.steamId === login.steamId;
+      if (renewal) row.linkedAt = previous.linkedAt;
       db.transaction((tx) => {
         tx.delete(accounts).where(eq(accounts.fingerprint, m.author)).run();
         tx.insert(accounts).values(row).run();
-        tx.delete(serverPlayers).where(eq(serverPlayers.fingerprint, m.author)).run();
+        // Eine Erneuerung desselben Steam-Accounts behält Spieler-Token und Kopplungszeitpunkt
+        if (!renewal) tx.delete(serverPlayers).where(eq(serverPlayers.fingerprint, m.author)).run();
       });
       servers.reselect();
       stopListen(m.author);

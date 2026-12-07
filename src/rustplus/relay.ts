@@ -4,11 +4,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import protobuf from 'protobufjs';
 import WebSocket from 'ws';
-import { RustPlusError, type RelayConnection, type RustPlusRelay } from './ports.js';
+import { printable, RustPlusError, type RelayConnection, type RustPlusRelay } from './ports.js';
 
 const RELAY = 'wss://companion-rust.facepunch.com/socket';
 const ORIGIN = 'https://app.playrust.com';
 const REQUEST_TIMEOUT_MS = 10_000;
+const PING_MS = 30_000;
+const PONG_MS = 10_000;
 
 // src/rustplus/relay.ts und dist/rustplus/relay.js liegen gleich tief: ../../proto
 const protoFile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../proto/rustplus.proto');
@@ -33,6 +35,9 @@ export function decodeMessage(data: Uint8Array): {
 const base64url = (s: string) => Buffer.from(s, 'utf8').toString('base64url');
 
 export class FacepunchRelay implements RustPlusRelay {
+  /** Parameter nur für Tests ohne Netz (lokaler Server, kurze Keepalive-Zeiten) */
+  constructor(private readonly options: { baseUrl?: string; pingMs?: number; pongMs?: number } = {}) {}
+
   connect(
     opts: { serverId: string; token: string; playerId: string; playerToken: string },
     events: {
@@ -40,7 +45,7 @@ export class FacepunchRelay implements RustPlusRelay {
       broadcast(b: Record<string, unknown>): void;
     },
   ): RelayConnection {
-    const url = `${RELAY}/${encodeURIComponent(opts.serverId)}?v=${Date.now()}`;
+    const url = `${this.options.baseUrl ?? RELAY}/${encodeURIComponent(opts.serverId)}?v=${Date.now()}`;
     const ws = new WebSocket(url, ['rustplus.auth.v1', base64url(opts.token)], { origin: ORIGIN });
     const pending = new Map<
       number,
@@ -49,6 +54,12 @@ export class FacepunchRelay implements RustPlusRelay {
     let seq = 0;
     let closed = false;
     let lastError: string | undefined;
+    let pingTimer: NodeJS.Timeout | undefined;
+    let pongTimer: NodeJS.Timeout | undefined;
+    const stopKeepalive = () => {
+      clearInterval(pingTimer);
+      clearTimeout(pongTimer);
+    };
 
     const rejectAll = () => {
       for (const p of pending.values()) {
@@ -60,12 +71,25 @@ export class FacepunchRelay implements RustPlusRelay {
     const finish = (reason: string) => {
       if (closed) return;
       closed = true;
+      stopKeepalive();
       rejectAll();
-      events.status('closed', reason);
+      events.status('closed', printable(reason, 80));
     };
 
     events.status('connecting');
-    ws.on('open', () => events.status('connected'));
+    ws.on('open', () => {
+      // Ein stilles Ende der Verbindung (kein Pong) erkennen, sonst bliebe sie ewig „verbunden“
+      pingTimer = setInterval(() => {
+        ws.ping();
+        clearTimeout(pongTimer);
+        pongTimer = setTimeout(() => {
+          lastError = 'keine Antwort';
+          ws.terminate();
+        }, this.options.pongMs ?? PONG_MS);
+      }, this.options.pingMs ?? PING_MS);
+      events.status('connected');
+    });
+    ws.on('pong', () => clearTimeout(pongTimer));
     ws.on('message', (data, isBinary) => {
       if (!isBinary) return;
       let message;
@@ -128,6 +152,7 @@ export class FacepunchRelay implements RustPlusRelay {
       close() {
         // Absichtliches Schließen: keine Statusmeldung mehr
         closed = true;
+        stopKeepalive();
         rejectAll();
         ws.terminate();
       },

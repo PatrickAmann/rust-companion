@@ -3,7 +3,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import type { Db } from './db/index.js';
 import { accounts, devices, rustState, serverPlayers, servers } from './db/schema.js';
 import type { Log } from './log.js';
-import type { RelayConnection, RustPlusAuth, RustPlusRelay } from './rustplus/ports.js';
+import { printable, type RelayConnection, type RustPlusAuth, type RustPlusRelay } from './rustplus/ports.js';
 
 const RECONNECT_DELAYS_MS = [5_000, 15_000, 60_000];
 const DEVICE_TYPES: Record<number, string> = { 1: 'Smart Switch', 2: 'Smart Alarm', 3: 'Storage Monitor' };
@@ -43,6 +43,7 @@ export function createServerLink(opts: {
 }): ServerLink {
   const { db, auth, relay, now, log, memberName, formatDuration } = opts;
 
+  let stopped = false;
   let generation = 0;
   let currentKey: string | undefined;
   let conn: RelayConnection | undefined;
@@ -102,8 +103,9 @@ export function createServerLink(opts: {
 
   function open(target: Target): void {
     const gen = generation;
-    const onClosed = (why: string) => {
+    const onClosed = (raw: string) => {
       if (gen !== generation) return;
+      const why = printable(raw, 80) || 'getrennt';
       conn?.close();
       conn = undefined;
       connectedAt = undefined;
@@ -126,7 +128,6 @@ export function createServerLink(opts: {
             if (gen !== generation) return;
             if (s === 'closed') return onClosed(why ?? 'getrennt');
             if (s === 'connecting') return;
-            attempt = 0;
             connectedAt = now();
             log('rustplus', `Verbunden mit ${target.relayId}`);
             // erst nach der Rückkehr von `relay.connect`, denn erst dann steht `conn`
@@ -134,12 +135,16 @@ export function createServerLink(opts: {
               .then(() => conn?.request({ getInfo: {} }))
               .then(
                 (res) => {
+                  if (gen !== generation) return;
                   const info = res?.info as { players?: unknown; maxPlayers?: unknown } | undefined;
-                  if (gen === generation && info) {
-                    players = { players: Number(info.players ?? 0), maxPlayers: Number(info.maxPlayers ?? 0) };
-                  }
+                  if (!info) return onClosed('Server antwortet nicht');
+                  attempt = 0;
+                  players = { players: Number(info.players ?? 0), maxPlayers: Number(info.maxPlayers ?? 0) };
                 },
-                (e: unknown) => log('rustplus', `getInfo fehlgeschlagen: ${String(e)}`),
+                (e: unknown) => {
+                  log('rustplus', `getInfo fehlgeschlagen: ${String(e)}`);
+                  onClosed('Server antwortet nicht');
+                },
               );
           },
           broadcast() {},
@@ -151,6 +156,7 @@ export function createServerLink(opts: {
   }
 
   function reselect(force = false): void {
+    if (stopped) return;
     const target = pickTarget();
     const key =
       target && JSON.stringify([target.relayId, target.fingerprint, target.playerId, target.playerToken, target.token]);
@@ -168,7 +174,7 @@ export function createServerLink(opts: {
     const row = db.select().from(accounts).where(eq(accounts.fingerprint, account.fingerprint)).get();
     if (!row || row.steamId !== account.steamId) return undefined;
     if (body.type === 'server') {
-      const name = typeof body.name === 'string' && body.name ? body.name : relayId;
+      const name = (typeof body.name === 'string' && printable(body.name, 100)) || relayId;
       const playerId = String(body.playerId ?? '');
       const playerToken = String(body.playerToken ?? '');
       if (!/^\d+$/.test(playerId) || !/^-?\d+$/.test(playerToken)) return undefined;
@@ -192,7 +198,7 @@ export function createServerLink(opts: {
       const entityId = String(body.entityId ?? '');
       if (!/^\d+$/.test(entityId)) return undefined;
       const type = DEVICE_TYPES[Number(body.entityType)] ?? 'Gerät';
-      const name = typeof body.entityName === 'string' && body.entityName ? body.entityName : type;
+      const name = (typeof body.entityName === 'string' && printable(body.entityName, 100)) || type;
       db.insert(devices)
         .values({ relayId, entityId, type, name })
         .onConflictDoUpdate({ target: [devices.relayId, devices.entityId], set: { type, name } })
@@ -201,7 +207,7 @@ export function createServerLink(opts: {
         kind: 'device',
         type,
         name,
-        server: serverName(relayId) ?? (typeof body.name === 'string' ? body.name : relayId),
+        server: serverName(relayId) ?? (typeof body.name === 'string' ? printable(body.name, 100) : relayId),
       };
     }
     return undefined;
@@ -258,6 +264,7 @@ export function createServerLink(opts: {
       return lines;
     },
     stop() {
+      stopped = true;
       teardown();
       currentKey = undefined;
     },

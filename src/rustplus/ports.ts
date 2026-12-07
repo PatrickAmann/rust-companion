@@ -84,3 +84,11 @@ export function codeFromInput(input: string): string {
   }
   return trimmed;
 }
+
+/** Text für Anzeige und Speicherung: eine druckbare Zeile, höchstens `max` Zeichen */
+export function printable(text: string, max: number): string {
+  return text
+    .replace(/[\p{C}\s]+/gu, ' ')
+    .trim()
+    .slice(0, max);
+}

@@ -134,7 +134,8 @@ export class FacepunchAuth implements RustPlusAuth {
   async history(token: string): Promise<HistoryEntry[]> {
     const data = await postJson(`${API}/api/history/read`, { AuthToken: token }, FACEPUNCH_HEADERS);
     if (!Array.isArray(data)) throw new RustPlusError('UNAVAILABLE', 'history/read: unerwartete Antwort');
-    return data.map((raw: Record<string, unknown>) => {
+    const objects = data.filter((e): e is Record<string, unknown> => !!e && typeof e === 'object' && !Array.isArray(e));
+    return objects.map((raw) => {
       let body: Record<string, unknown> = {};
       try {
         const parsed: unknown = JSON.parse(String(raw.data ?? ''));

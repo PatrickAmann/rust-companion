@@ -1,6 +1,8 @@
 import protobuf from 'protobufjs';
-import { describe, expect, it } from 'vitest';
-import { decodeMessage, encodeRequest } from './relay.js';
+import { describe, expect, it, vi } from 'vitest';
+import type { AddressInfo } from 'node:net';
+import { WebSocketServer } from 'ws';
+import { decodeMessage, encodeRequest, FacepunchRelay } from './relay.js';
 
 describe('Relay-Protokoll', () => {
   it('kodiert einen AppRequest mit seq, playerId, playerToken und getInfo', () => {
@@ -37,3 +39,37 @@ function encodeResponse(m: { response: { seq: number; info: { name: string; play
   const response = new protobuf.Writer().uint32(8).uint32(m.response.seq).uint32(50).bytes(info.finish());
   return new protobuf.Writer().uint32(10).bytes(response.finish()).finish();
 }
+
+describe('Relay-Keepalive', () => {
+  const opts = { serverId: 's', token: 't', playerId: '1', playerToken: '2' };
+  async function serve(autoPong: boolean) {
+    const wss = new WebSocketServer({ port: 0, autoPong });
+    await new Promise((r) => wss.once('listening', r));
+    return { wss, baseUrl: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}` };
+  }
+  const events = (log: string[]) => ({
+    status: (s: string, reason?: string) => log.push(reason ? `${s}:${reason}` : s),
+    broadcast: () => {},
+  });
+
+  it('schließt mit "keine Antwort", wenn das Pong ausbleibt', async () => {
+    const { wss, baseUrl } = await serve(false);
+    const log: string[] = [];
+    new FacepunchRelay({ baseUrl, pingMs: 20, pongMs: 20 }).connect(opts, events(log));
+    await vi.waitFor(() => expect(log).toContain('closed:keine Antwort'), { timeout: 2000 });
+    wss.close();
+  });
+
+  it('bleibt offen, solange Pongs kommen, und close() beendet alle Timer ohne Statusmeldung', async () => {
+    const { wss, baseUrl } = await serve(true);
+    const log: string[] = [];
+    const conn = new FacepunchRelay({ baseUrl, pingMs: 20, pongMs: 20 }).connect(opts, events(log));
+    await vi.waitFor(() => expect(log).toContain('connected'));
+    await new Promise((r) => setTimeout(r, 120));
+    expect(log).toEqual(['connecting', 'connected']);
+    conn.close();
+    await new Promise((r) => setTimeout(r, 120));
+    expect(log).toEqual(['connecting', 'connected']);
+    wss.close();
+  });
+});
