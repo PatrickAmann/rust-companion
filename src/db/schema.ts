@@ -18,3 +18,9 @@ export const accounts = sqliteTable('accounts', {
   pushIds: text('push_ids', { mode: 'json' }).$type<string[]>().notNull().default([]),
   reminded: integer('reminded', { mode: 'boolean' }).notNull().default(false),
 });
+
+/** Ausdrückliche Kanalzuordnung je Rolle (Rolle -> Piscord-Kanal-ID); höchstens ein Kanal je Rolle. */
+export const channelRoles = sqliteTable('channel_roles', {
+  role: text('role').primaryKey(),
+  channelId: integer('channel_id').notNull(),
+});
