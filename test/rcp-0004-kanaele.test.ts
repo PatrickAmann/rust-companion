@@ -417,3 +417,80 @@ describe('RCP-0004 Persistenz', () => {
     expect(line(r, 'events')).toContain('#ereignisse');
   });
 });
+
+describe('RCP-0004 Präzisierungen', () => {
+  const voiceRust = (id: number, role: string): ChatChannel => ({ id, name: `rust-${role}`, kind: 'voice' });
+
+  it.each([
+    ['Sprachkanal zuerst', (v: ChatChannel, t: ChatChannel) => [VOICE, v, GENERAL, t]],
+    ['Textkanal zuerst', (v: ChatChannel, t: ChatChannel) => [VOICE, GENERAL, t, v]],
+  ])(
+    '[AK Namens-Ersatz] gleicher Name rust-team als Text- und Sprachkanal: Textkanal gewinnt (%s)',
+    async (_n, order) => {
+      const env = await boot(undefined, (c) => {
+        c.list = order(voiceRust(31, 'team'), rustCh(32, 'team'));
+      });
+      expect(env.app.channelFor('team')).toBe(32);
+    },
+  );
+
+  it('[AK Namens-Ersatz] nur ein Sprachkanal rust-team: dieser wird genutzt', async () => {
+    const env = await boot(undefined, (c) => {
+      c.list = [GENERAL, voiceRust(31, 'team')];
+    });
+    expect(env.app.channelFor('team')).toBe(31);
+  });
+
+  it('[AK Zuordnung] Setup in einem Kanal, der nicht in channels() steht: keine Zuordnung', async () => {
+    const env = await boot();
+    const ghost = 777;
+    env.chat.say('!rust setup alarme', ADMIN, ghost);
+    await sleep(50);
+    expect(env.app.channelFor('alarme')).toBeUndefined();
+    expect(env.app.channelFor('alarme')).not.toBe(ghost);
+    const again = await boot(env.file);
+    expect(again.app.channelFor('alarme')).toBeUndefined();
+  });
+
+  it('[AK Verschwinden] ein gelöschter Kanal mit zwei Rollen: genau eine Hinweis-Nachricht mit beiden Rollen', async () => {
+    const env = await boot(undefined, (c) => {
+      c.list = [
+        VOICE,
+        GENERAL,
+        ALARM,
+        ...ROLES.filter((r) => r !== 'info' && r !== 'alarme').map((r, i) => rustCh(50 + i, r)),
+      ];
+    });
+    await cmd(env, '!rust setup alarme info');
+    env.chat.fireChannels(); // erstes Welcome: nichts fehlt mehr
+    await sleep(50);
+    const before = env.chat.sent.length;
+    env.chat.fireChannels(env.chat.list.filter((c) => c.id !== ALARM.id));
+    await sleep(80);
+    const added = env.chat.sent.slice(before);
+    expect(added).toHaveLength(1);
+    expect(added[0]!.channelId).toBe(GENERAL.id);
+    expect(added[0]!.content).toContain('alarme');
+    expect(added[0]!.content).toContain('info');
+  });
+
+  it('[AK Verschwinden/Hinweis] beim Start schon verschwundene Zuordnung: Rolle nicht zusätzlich im "fehlt"-Hinweis, höchstens eine Nachricht', async () => {
+    const first = await boot();
+    await cmd(first, '!rust setup alarme');
+    // Neustart: Kanal ALARM ist weg
+    const env = await boot(first.file, (c) => {
+      c.list = [VOICE, GENERAL, EVENTS];
+    });
+    env.chat.fireChannels();
+    await sleep(80);
+    expect(env.chat.sent.length).toBeLessThanOrEqual(1);
+    expect(env.chat.sent.length).toBe(1);
+    const msg = env.chat.sent[0]!;
+    expect(msg.channelId).toBe(GENERAL.id);
+    expect(msg.content).toContain('alarme');
+    // die übrigen Rollen fehlen ebenfalls, dürfen aber nur in derselben Nachricht stehen: eine Nachricht je Prüfung
+    expect(env.chat.sent.filter((s) => /fehlt/.test(s.content) && s.content.includes('alarme'))).toHaveLength(
+      env.chat.sent.filter((s) => s.content.includes('!rust setup alarme')).length,
+    );
+  });
+});
