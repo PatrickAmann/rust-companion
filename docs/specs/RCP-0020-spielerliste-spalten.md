@@ -1,12 +1,13 @@
 ---
 id: RCP-0020
 title: Spielerliste in Spalten, höchstens 50 Spieler
-status: in-progress
+status: done
 type: feature
 priority: 1
 depends_on: [RCP-0018]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0020: Spielerliste in Spalten, höchstens 50 Spieler
@@ -44,3 +45,12 @@ Bitte die Spielerliste mehrzeilig machen und auf ggf. 50 Spieler begrenzen.
 **Tests**
 
 - Anpassung der RCP-0018-Tests an die gewollte Änderung (Felder statt Text, Grenze 50) ohne Abschwächung; neu: Spaltenzahl bei 1, 17, 18, 35, 50, 118 Spielern, Reihenfolge über die Spalten, Platzbereiche, 1024-Grenze einer Spalte, „… und n weitere“, Textmodus mit 50.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0020-spalten`: nur `src/players.ts` (höchstens 50 Spieler, bis zu 3 Spalten als Kartenfelder mit Platzbereich, 1024-Grenze je Spalte, Rest als `… und n weitere`; Text mit höchstens 50 Zeilen).
+- Tests: Tester `test/rcp-0020-spalten.test.ts`; `test/rcp-0018-spieler.test.ts` an die gewollte Änderung angepasst (Felder statt Text, Grenze 50), laut Review nicht abgeschwächt.
+- Review (opus): Code ohne Befund; REQUEST_CHANGES nur wegen `CLAUDE.md` (Satz zur Spielerliste stand auch bei Team und Geräte). Behoben samt nit. Abweichung: Das kleine Delta (zwei Doku-Zeilen, eine Variable) hat der Orchestrator selbst gegengeprüft statt eines zweiten Reviews.
+- Auf `ship/RCP-0020`: Format, Lint und Typecheck Exit 0; `pnpm test` 1044/1044 grün (1 übersprungen: Release-Test ohne `RC_TEST_RELEASE`).
