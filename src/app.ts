@@ -260,7 +260,9 @@ export function createApp(opts: AppOptions): App {
 
   function channelFor(role: ChannelRole): number | undefined {
     const row = db.select().from(channelRoles).where(eq(channelRoles.role, role)).get();
-    return row?.channelId ?? channelByName(role, chat.channels())?.id;
+    const channels = chat.channels();
+    if (row && (!welcomed || channels.some((c) => c.id === row.channelId))) return row.channelId;
+    return channelByName(role, channels)?.id;
   }
 
   async function handleSetup(m: ChatMessage): Promise<void> {
@@ -291,30 +293,38 @@ export function createApp(opts: AppOptions): App {
     if (roles.length !== words.length) {
       return reply(m.channelId, `unbekannte Rolle. Gültige Rollen: ${CHANNEL_ROLES.join(', ')}`);
     }
-    await global(() => {
+    const saved = await global(() => {
+      if (!chat.channels().some((c) => c.id === m.channelId)) return false;
       for (const role of roles) {
         db.insert(channelRoles)
           .values({ role, channelId: m.channelId })
           .onConflictDoUpdate({ target: channelRoles.role, set: { channelId: m.channelId } })
           .run();
       }
+      return true;
     });
+    if (!saved) return reply(m.channelId, 'Dieser Kanal ist für den Bot nicht sichtbar, nichts zugeordnet.');
     log('app', `Kanal ${m.channelId} zugeordnet: ${roles.join(', ')}`);
     await reply(m.channelId, `Kanal zugeordnet: ${[...new Set(roles)].join(', ')}`);
   }
 
   /** Läuft in der globalen Warteschlange: verschwundene Zuordnungen löschen, beim ersten Mal fehlende Rollen melden. */
   let firstChannelCheck = true;
+  let welcomed = false;
   function checkChannels(): string[] {
     const channels = chat.channels();
-    const notices: string[] = [];
+    const gone: string[] = [];
     const rows = db.select().from(channelRoles).all();
     for (const row of rows) {
       if (channels.some((c) => c.id === row.channelId)) continue;
       db.delete(channelRoles).where(eq(channelRoles.role, row.role)).run();
       log('app', `Kanal ${row.channelId} für ${row.role} nicht mehr sichtbar, Zuordnung gelöscht`);
+      gone.push(row.role);
+    }
+    const notices: string[] = [];
+    if (gone.length > 0) {
       notices.push(
-        `Der Kanal für \`${row.role}\` ist weg. Ordne einen neuen zu mit \`!rust setup ${row.role}\` in dem Kanal.`,
+        `Der Kanal für ${gone.map((r) => `\`${r}\``).join(', ')} ist weg. Ordne einen neuen zu mit \`!rust setup ${gone.join(' ')}\` in dem Kanal.`,
       );
     }
     if (firstChannelCheck) {
@@ -326,7 +336,7 @@ export function createApp(opts: AppOptions): App {
           .all()
           .map((r) => r.role),
       );
-      const missing = CHANNEL_ROLES.filter((r) => !assigned.has(r) && !channelByName(r, channels));
+      const missing = CHANNEL_ROLES.filter((r) => !assigned.has(r) && !gone.includes(r) && !channelByName(r, channels));
       if (missing.length > 0) {
         notices.push(
           `Kanal fehlt für: ${missing.join(', ')}. Lege Kanäle an und ordne sie mit \`!rust setup <rolle>\` zu (oder nenne sie \`rust-<rolle>\`).`,
@@ -372,6 +382,7 @@ export function createApp(opts: AppOptions): App {
 
   chat.onChannels(() => {
     if (closing) return;
+    welcomed = true;
     global(checkChannels)
       .then(async (notices) => {
         const target = chat.channels().find((c) => c.kind === 'text');

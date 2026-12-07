@@ -7,4 +7,5 @@ export const isChannelRole = (s: string): s is ChannelRole => (CHANNEL_ROLES as 
 
 /** Kanal mit dem Ersatznamen `rust-<rolle>` unter den sichtbaren Kanälen */
 export const channelByName = (role: ChannelRole, channels: ChatChannel[]): ChatChannel | undefined =>
+  channels.find((c) => c.name === `rust-${role}` && c.kind === 'text') ??
   channels.find((c) => c.name === `rust-${role}`);

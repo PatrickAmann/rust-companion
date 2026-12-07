@@ -38,7 +38,7 @@ Außerhalb des Gerüsts (geprüft 2026-12-06):
 
 ## Repo-Layout
 
-- `src/main.ts` Prozess (Konfiguration, Signale, Exit-Codes) · `src/app.ts` Bot-Logik (`createApp`) · `src/chat.ts` `ChatPort` · `src/channels.ts` Kanalrollen · `src/piscord-chat.ts` `ChatPort` über `@piscord/bot` · `src/config.ts` Umgebungsvariablen · `src/log.ts` Log-Zeilen (`log(area, text)`) · `src/db/` Drizzle-Schema (`accounts`) und `openDb` · `src/rustplus/` Ports (`ports.ts`) und echte Umsetzung gegen Facepunch/FCM/Expo (`facepunch.ts`)
+- `src/main.ts` Prozess (Konfiguration, Signale, Exit-Codes) · `src/app.ts` Bot-Logik (`createApp`) · `src/chat.ts` `ChatPort` · `src/channels.ts` Kanalrollen · `src/piscord-chat.ts` `ChatPort` über `@piscord/bot` · `src/config.ts` Umgebungsvariablen · `src/log.ts` Log-Zeilen (`log(area, text)`) · `src/db/` Drizzle-Schema (`accounts`, `channel_roles`) und `openDb` · `src/rustplus/` Ports (`ports.ts`) und echte Umsetzung gegen Facepunch/FCM/Expo (`facepunch.ts`)
 - `drizzle/` Migrationen (eingecheckt) · `vendor/` `@piscord/bot`-Tarball · `deploy/` systemd-Vorlage und Installationsanleitung · `scripts/` Hilfsskripte · `spikes/`, `tools/` Experimente (nicht in Lint/Format/tsc)
 
 ## Specs
