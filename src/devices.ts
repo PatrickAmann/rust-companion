@@ -60,6 +60,7 @@ const num = (v: unknown): number => {
 const grouped = new Intl.NumberFormat('de-DE');
 
 const codeOf = (e: unknown) => (e as { code?: unknown } | null)?.code;
+/** Die Nachricht ist weg; `FORBIDDEN` gilt auch beim Löschen (z. B. fremder Karten) als gelöscht */
 const isGone = (e: unknown) => codeOf(e) === 'NOT_FOUND' || codeOf(e) === 'FORBIDDEN';
 
 export function createDevices(opts: {
@@ -216,6 +217,8 @@ export function createDevices(opts: {
   async function sync(row: Row, number: number, channelId: number): Promise<void> {
     const key = keyOf(row);
     const out = render(row, number, channelId);
+    /** alte Nachricht, die nach dem Neusenden noch steht (anderer Kanal oder Modus) */
+    let stale: number | undefined;
     if (row.messageId !== null && row.channelId === channelId && row.display === out.display) {
       if (sent.get(key) === out.key) return;
       try {
@@ -226,7 +229,7 @@ export function createDevices(opts: {
         if (!isGone(e)) throw e;
         log('devices', `Nachricht fehlt, sende neu: ${String(e)}`);
       }
-    }
+    } else if (row.messageId !== null) stale = row.messageId;
     const messageId = await chat.send(channelId, out.content, out.extra);
     const still = db
       .select()
@@ -243,6 +246,11 @@ export function createDevices(opts: {
       .where(and(eq(devices.relayId, row.relayId), eq(devices.entityId, row.entityId)))
       .run();
     sent.set(key, out.key);
+    if (stale !== undefined) {
+      await chat.delete(stale).catch((e: unknown) => {
+        if (!isGone(e)) failed('Löschen der alten Karte')(e);
+      });
+    }
   }
 
   /** Aktuelle Zeile und Nummer; `undefined`, wenn das Gerät nicht mehr zum aktiven Server gehört */
@@ -360,9 +368,12 @@ export function createDevices(opts: {
       const [, entityId, action] = m as unknown as [string, string, 'an' | 'aus' | 'name'];
       const relayId = servers.active()?.relayId;
       const found = relayId === undefined ? undefined : current(relayId, entityId);
-      if (!relayId || !found) return answer(i, 'Gerät unbekannt.');
+      // nur die aktuelle Karte des Geräts zählt
+      if (!relayId || !found || found.row.messageId !== i.messageId || i.channelId !== channelFor()) {
+        return answer(i, 'Gerät unbekannt.');
+      }
       if (action === 'name') {
-        return answer(i, 'Umbenennen mit !rust geraet <Nummer> name <Name> (Admins und Moderatoren).');
+        return answer(i, `Umbenennen mit !rust geraet ${found.number} name <Name> (Admins und Moderatoren).`);
       }
       if (!servers.connected()) return answer(i, `Nicht geschaltet: ${reason()}`);
       const value = action === 'an';

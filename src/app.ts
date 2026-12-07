@@ -467,12 +467,12 @@ export function createApp(opts: AppOptions): App {
   }
 
   async function handleDevice(m: ChatMessage): Promise<void> {
-    const args = DEVICE_ARGS.exec(m.content.trim());
-    if (!args)
-      return reply(m.channelId, 'Aufruf: `!rust geraet <Nummer> name <Name>` oder `!rust geraet <Nummer> entfernen`');
     if (!isStaff(m.author)) {
       return reply(m.channelId, 'Geräte umbenennen und entfernen dürfen nur Admins und Moderatoren.');
     }
+    const args = DEVICE_ARGS.exec(m.content.trim());
+    if (!args)
+      return reply(m.channelId, 'Aufruf: `!rust geraet <Nummer> name <Name>` oder `!rust geraet <Nummer> entfernen`');
     const n = Number(args[1]);
     const unknown = 'Gerät unbekannt. Die Nummern stehen in `!rust geraete`.';
     if (args[2]!.toLowerCase() === 'entfernen') {
