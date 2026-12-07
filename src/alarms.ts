@@ -23,13 +23,15 @@ interface Counted {
   last: number;
   /** abgeschlossen, sobald die erste Nachricht gesendet (oder gescheitert) ist */
   sent: Promise<Sent>;
+  /** Ergänzungen laufen nacheinander */
+  edits: Promise<void>;
 }
 
 export interface Alarms {
   /** Alarm-Push eines Accounts */
   onPush(account: Account, p: PushNotification): void;
-  /** Test-Alarm für den Server; liefert den Kanal, in den er ging (`undefined`: per DM) */
-  test(relayId: string, serverName: string): Promise<number | undefined>;
+  /** Test-Alarm für den Server; `channelId`: Kanal, in den er ging (`undefined`: per DM), `delivered`: Zahl der Nachrichten */
+  test(relayId: string, serverName: string): Promise<{ channelId?: number; delivered: number }>;
   /** Hält Alarm-Pushes zurück, bis `reportMissed` sie gegen die verpassten Einträge abgleicht (Fenster ab jetzt) */
   holdPushes(): void;
   /** Meldet Alarme aus dem Verlauf nach `since` (ms; `undefined`: nichts) als verpasst und gibt gehaltene Pushes frei */
@@ -59,18 +61,24 @@ export function createAlarms(opts: {
     hourCycle: 'h23',
   });
   const hhmm = (ms: number) => timeFormat.format(ms);
+  /** Fremdtext: eine druckbare Zeile ohne wirksame Erwähnung (`<@…>`) */
+  const safe = (text: string, max: number) => printable(text, max).replaceAll('<@', '<\u200b@');
   const failed = (what: string) => (e: unknown) => log('alarm', `${what} fehlgeschlagen: ${String(e)}`);
 
   const counted = new Map<string, Counted>();
   let missed: { key: string; at: number }[] = [];
   let missedAt = 0;
   let held: (() => void)[] | undefined;
+  let aliveStarted = false;
+  let aliveStopped = false;
   let aliveTimer: NodeJS.Timeout | undefined;
 
   const serverName = (relayId: string, fallback: unknown) =>
-    (db.select().from(serversTable).where(eq(serversTable.relayId, relayId)).get()?.name ??
-      (typeof fallback === 'string' ? printable(fallback, 100) : '')) ||
-    relayId;
+    safe(
+      db.select().from(serversTable).where(eq(serversTable.relayId, relayId)).get()?.name ??
+        (typeof fallback === 'string' ? fallback : ''),
+      100,
+    ) || safe(relayId, 100);
 
   const writeAlive = () => {
     const value = String(now());
@@ -101,7 +109,7 @@ export function createAlarms(opts: {
         .filter((a) => holders.has(a.fingerprint) || a.fingerprint === extra)
         .map((a) => a.fingerprint);
     }
-    const names = team?.filter((m) => m.online).map((m) => m.name) ?? [];
+    const names = team?.filter((m) => m.online).map((m) => safe(m.name, 50)) ?? [];
     return { fingerprints, online: team ? (names.length ? names.join(', ') : 'niemand') : 'unbekannt' };
   }
 
@@ -109,6 +117,7 @@ export function createAlarms(opts: {
   async function deliver(content: string, dmTo: string[]): Promise<{ sent: Sent; channelId?: number }> {
     const channelId = channelFor();
     if (channelId !== undefined) return { sent: [{ messageId: await chat.send(channelId, content) }], channelId };
+    if (dmTo.length === 0) log('alarm', 'Kein Kanal `alarme` und niemand zu erwähnen: Alarm nicht zugestellt');
     const sent: Sent = [];
     for (const fp of dmTo) {
       try {
@@ -139,14 +148,20 @@ export function createAlarms(opts: {
   function release(): void {
     const queued = held ?? [];
     held = undefined;
-    for (const run of queued) run();
+    for (const run of queued) {
+      try {
+        run();
+      } catch (e) {
+        failed('Alarm')(e);
+      }
+    }
   }
 
   function handlePush(account: Account, p: PushNotification, t: number): void {
     const relayId = typeof p.body.id === 'string' ? p.body.id : '';
     if (!relayId) return log('alarm', 'Alarm-Push ohne Server-ID ignoriert');
-    const title = printable(p.title, 100);
-    const text = printable(p.message, 300);
+    const title = safe(p.title, 100);
+    const text = safe(p.message, 300);
     if (t - missedAt <= MISSED_DUPLICATE_MS && missed.some((m) => m.key === JSON.stringify([relayId, title, text]))) {
       return;
     }
@@ -156,20 +171,27 @@ export function createAlarms(opts: {
     if (prev && t - prev.last <= AMEND_MS) {
       prev.count += 1;
       prev.last = t;
-      amend(prev).catch(failed('Ergänzung'));
+      prev.edits = prev.edits.then(() => amend(prev)).catch(failed('Ergänzung'));
       return;
     }
     const name = serverName(relayId, p.body.name);
-    const entry: Counted = { content: '', count: 1, last: t, sent: Promise.resolve([]) };
+    for (const [k, c] of counted) if (t - c.last > AMEND_MS) counted.delete(k);
+    const entry: Counted = { content: '', count: 1, last: t, sent: Promise.resolve([]), edits: Promise.resolve() };
     counted.set(key, entry);
     entry.sent = (async () => {
       const { fingerprints, online } = await mentions(relayId, account.fingerprint);
       entry.content = body(`Raid-Alarm: ${title} auf ${name}`, text, t, fingerprints, online);
       return (await deliver(entry.content, fingerprints)).sent;
-    })().catch((e: unknown) => {
-      failed('Alarmnachricht')(e);
-      return [];
-    });
+    })()
+      .catch((e: unknown) => {
+        failed('Alarmnachricht')(e);
+        return [];
+      })
+      .then((sent) => {
+        // nichts zugestellt: die nächste Auslösung soll es erneut versuchen
+        if (sent.length === 0 && counted.get(key) === entry) counted.delete(key);
+        return sent;
+      });
   }
 
   return {
@@ -193,7 +215,8 @@ export function createAlarms(opts: {
         fingerprints,
         online,
       );
-      return (await deliver(content, fingerprints)).channelId;
+      const { sent, channelId } = await deliver(content, fingerprints);
+      return { channelId, delivered: sent.length };
     },
 
     async reportMissed(since, histories) {
@@ -206,8 +229,8 @@ export function createAlarms(opts: {
               account,
               at: e.at,
               relayId: e.body.id as string,
-              title: printable(e.title, 100),
-              text: printable(e.message, 300),
+              title: safe(e.title, 100),
+              text: safe(e.message, 300),
               name: e.body.name,
             })),
         )
@@ -237,6 +260,8 @@ export function createAlarms(opts: {
     },
 
     startAlive() {
+      if (aliveStopped) return;
+      aliveStarted = true;
       writeAlive();
       aliveTimer = setInterval(() => {
         try {
@@ -249,8 +274,10 @@ export function createAlarms(opts: {
     },
 
     stopAlive() {
+      aliveStopped = true;
       clearInterval(aliveTimer);
-      writeAlive();
+      // ohne gestartete Marke (Fehlstart, Verlauf noch nicht gemeldet, Pushes noch gehalten) bleibt die alte stehen
+      if (aliveStarted) writeAlive();
     },
   };
 }

@@ -341,7 +341,8 @@ export function createApp(opts: AppOptions): App {
     if (!isStaff(m.author)) return reply(m.channelId, 'Den Test-Alarm dürfen nur Admins und Moderatoren auslösen.');
     const server = servers.active();
     if (!server) return reply(m.channelId, 'kein Server gekoppelt');
-    const channelId = await alarms.test(server.relayId, server.name);
+    const { channelId, delivered } = await alarms.test(server.relayId, server.name);
+    if (delivered === 0) return reply(m.channelId, 'niemand zu erreichen: kein Kanal `alarme` und kein Teammitglied');
     if (channelId !== m.channelId) await reply(m.channelId, 'Test-Alarm gesendet');
   }
 
@@ -527,7 +528,6 @@ export function createApp(opts: AppOptions): App {
       startedAt = now();
       await chat.connect();
       const since = alarms.lastAlive();
-      alarms.startAlive();
       alarms.holdPushes();
       const active = db
         .select()
@@ -540,7 +540,11 @@ export function createApp(opts: AppOptions): App {
       const histories = await Promise.all(
         active.map(async (account) => ({ account, entries: await servers.importHistory(account) })),
       );
-      void alarms.reportMissed(since, histories).catch(failed('Meldung verpasster Alarme'));
+      // Lebendmarke erst nach der Meldung: ein Absturz davor verliert keine verpassten Alarme
+      void alarms
+        .reportMissed(since, histories)
+        .catch(failed('Meldung verpasster Alarme'))
+        .finally(() => alarms.startAlive());
       await global(tick).catch(failed('Prüfung der Kopplungen'));
     },
     async stop() {

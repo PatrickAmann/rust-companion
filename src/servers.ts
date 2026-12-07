@@ -71,6 +71,8 @@ export function createServerLink(opts: {
   let connectedAt: number | undefined;
   let players: { players: number; maxPlayers: number } | undefined;
   let reason = 'verbindet';
+  /** offene Kurzzeitverbindungen der Team-Abfrage */
+  const temps = new Set<RelayConnection>();
 
   const getState = (key: string) => db.select().from(rustState).where(eq(rustState.key, key)).get()?.value;
   const setState = (key: string, value: string) =>
@@ -120,6 +122,7 @@ export function createServerLink(opts: {
     let temp: RelayConnection | undefined;
     const deadline = new Promise<undefined>((resolve) => {
       poll = setInterval(() => now() - started >= TEAM_WAIT_MS && resolve(undefined), TEAM_POLL_MS);
+      poll.unref();
     });
     const ask = async (c: () => RelayConnection | undefined): Promise<TeamMember[] | undefined> => {
       const res = await c()?.request({ getTeamInfo: {} });
@@ -152,6 +155,7 @@ export function createServerLink(opts: {
             broadcast() {},
           },
         );
+        temps.add(temp);
       });
     })();
     try {
@@ -162,6 +166,7 @@ export function createServerLink(opts: {
     } finally {
       clearInterval(poll);
       temp?.close();
+      if (temp) temps.delete(temp);
       query.catch(() => {});
     }
   }
@@ -350,6 +355,8 @@ export function createServerLink(opts: {
     },
     stop() {
       stopped = true;
+      for (const c of temps) c.close();
+      temps.clear();
       teardown();
       currentKey = undefined;
     },
