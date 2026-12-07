@@ -1,6 +1,7 @@
 // Raid-Alarm: Alarm-Pushes und verpasste Alarme als Nachricht an Kanal `alarme` oder per DM.
 import { eq } from 'drizzle-orm';
-import type { ChatPort } from './chat.js';
+import { cardModes, fitCards, lineField } from './cards.js';
+import type { Card, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
 import { accounts, rustState, serverPlayers, servers as serversTable } from './db/schema.js';
 import type { Log } from './log.js';
@@ -15,11 +16,23 @@ const ALIVE_KEY = 'aliveAt';
 const ALIVE_INTERVAL_MS = 60_000;
 
 type Account = typeof accounts.$inferSelect;
-type Sent = { messageId: number }[];
+type Sent = { messageId: number; dm: boolean }[];
+
+/** Nachricht in beiden Darstellungen; `card` nur, wenn der Piscord-Server Karten kann */
+interface Message {
+  text: string;
+  /** Erwähnungen, Nachrichtentext neben der Karte */
+  mention: string;
+  card?: Card;
+  /** Alarm-Priorität (nur im Kanal, nur mit Fähigkeit `alarms`) */
+  alarm?: boolean;
+}
+
+const contentOf = (m: Message, dm: boolean) => (m.card ? (dm ? '' : m.mention) : m.text);
 
 interface Counted {
   /** baut die Nachricht mit den Gegner-Angaben für den Zeitpunkt `at` */
-  build: (at: number) => string;
+  build: (at: number) => Message;
   count: number;
   last: number;
   /** abgeschlossen, sobald die erste Nachricht gesendet (oder gescheitert) ist */
@@ -115,14 +128,22 @@ export function createAlarms(opts: {
   }
 
   /** Sendet in den Kanal `alarme`, sonst je Mitglied per DM */
-  async function deliver(content: string, dmTo: string[]): Promise<{ sent: Sent; channelId?: number }> {
+  async function deliver(message: Message, dmTo: string[]): Promise<{ sent: Sent; channelId?: number }> {
     const channelId = channelFor();
-    if (channelId !== undefined) return { sent: [{ messageId: await chat.send(channelId, content) }], channelId };
+    const cards = message.card && { cards: fitCards([message.card]) };
+    if (channelId !== undefined) {
+      const extra = { ...cards, ...(message.alarm && { alarm: true }) };
+      const content = contentOf(message, false);
+      const id = await (cards || message.alarm ? chat.send(channelId, content, extra) : chat.send(channelId, content));
+      return { sent: [{ messageId: id, dm: false }], channelId };
+    }
     if (dmTo.length === 0) log('alarm', 'Kein Kanal `alarme` und niemand zu erwähnen: Alarm nicht zugestellt');
     const sent: Sent = [];
     for (const fp of dmTo) {
       try {
-        sent.push({ messageId: await chat.send(await chat.openDm(fp), content) });
+        const dm = await chat.openDm(fp);
+        const content = contentOf(message, true);
+        sent.push({ messageId: await (cards ? chat.send(dm, content, cards) : chat.send(dm, content)), dm: true });
       } catch (e) {
         failed(`DM an ${fp}`)(e);
       }
@@ -157,10 +178,54 @@ export function createAlarms(opts: {
     ].join('\n');
   }
 
+  /** Raid-Alarm als Text oder Karte; `head` ist der Titel im Text, `cardTitle` der der Karte */
+  function raid(o: {
+    head: string;
+    cardTitle: string;
+    text: string;
+    shownAt: number;
+    fingerprints: string[];
+    online: string;
+    enemy: string[];
+    tone: 'danger' | 'info';
+  }): Message {
+    const modes = cardModes(chat);
+    const mention = o.fingerprints.map((f) => `<@${f}>`).join(' ');
+    const text = body(o.head, o.text, o.shownAt, o.fingerprints, o.online, o.enemy);
+    if (!modes.cards) return { text, mention, alarm: modes.alarms };
+    const card: Card = {
+      title: o.cardTitle,
+      text: o.text,
+      tone: o.tone,
+      timestamp: o.shownAt,
+      fields: [
+        { name: 'Uhrzeit', value: hhmm(o.shownAt) },
+        { name: 'Online im Spiel', value: o.online },
+        ...o.enemy.map((line) => lineField(line, true)),
+      ],
+    };
+    return { text, mention, card, alarm: modes.alarms };
+  }
+
   async function amend(c: Counted): Promise<void> {
     const sent = await c.sent;
-    const content = `${c.build(c.last)}\nAusgelöst: ${c.count}×, zuletzt ${hhmm(c.last)}`;
-    await Promise.all(sent.map((s) => chat.edit(s.messageId, content).catch(failed('Ergänzung'))));
+    const built = c.build(c.last);
+    const count = `${c.count}×, zuletzt ${hhmm(c.last)}`;
+    const message: Message = built.card
+      ? {
+          ...built,
+          card: { ...built.card, fields: [...(built.card.fields ?? []), { name: 'Ausgelöst', value: count }] },
+        }
+      : { ...built, text: `${built.text}\nAusgelöst: ${count}` };
+    const cards = message.card && { cards: fitCards([message.card]) };
+    await Promise.all(
+      sent.map((s) => {
+        const content = contentOf(message, s.dm);
+        return (cards ? chat.edit(s.messageId, content, cards) : chat.edit(s.messageId, content)).catch(
+          failed('Ergänzung'),
+        );
+      }),
+    );
   }
 
   /** Gibt gehaltene Pushes frei */
@@ -196,12 +261,27 @@ export function createAlarms(opts: {
     const name = serverName(relayId, p.body.name);
     for (const [k, c] of counted) if (t - c.last > AMEND_MS) counted.delete(k);
     // build ist nur Platzhalter: amend liest es erst nach `await c.sent`, wo es gesetzt ist
-    const entry: Counted = { build: () => '', count: 1, last: t, sent: Promise.resolve([]), edits: Promise.resolve() };
+    const entry: Counted = {
+      build: () => ({ text: '', mention: '' }),
+      count: 1,
+      last: t,
+      sent: Promise.resolve([]),
+      edits: Promise.resolve(),
+    };
     counted.set(key, entry);
     entry.sent = (async () => {
       const { fingerprints, online } = await mentions(relayId, account.fingerprint);
       entry.build = (at) =>
-        body(`Raid-Alarm: ${title} auf ${name}`, text, t, fingerprints, online, enemyLines(relayId, at));
+        raid({
+          head: `Raid-Alarm: ${title} auf ${name}`,
+          cardTitle: `Raid-Alarm: ${title} auf ${name}`,
+          text,
+          shownAt: t,
+          fingerprints,
+          online,
+          enemy: enemyLines(relayId, at),
+          tone: 'danger',
+        });
       return (await deliver(entry.build(t), fingerprints)).sent;
     })()
       .catch((e: unknown) => {
@@ -233,15 +313,19 @@ export function createAlarms(opts: {
 
     async test(relayId, name) {
       const { fingerprints, online } = await mentions(relayId);
-      const content = body(
-        `TEST – Raid-Alarm: Test auf ${neutral(name, 100)}`,
-        'Das ist ein Test, kein Angriff.',
-        now(),
+      const server = neutral(name, 100);
+      const at = now();
+      const message = raid({
+        head: `TEST – Raid-Alarm: Test auf ${server}`,
+        cardTitle: `TEST – Raid-Alarm auf ${server}`,
+        text: 'Das ist ein Test, kein Angriff.',
+        shownAt: at,
         fingerprints,
         online,
-        enemyLines(relayId, now()),
-      );
-      const { sent, channelId } = await deliver(content, fingerprints);
+        enemy: enemyLines(relayId, at),
+        tone: 'info',
+      });
+      const { sent, channelId } = await deliver(message, fingerprints);
       return { channelId, delivered: sent.length };
     },
 
@@ -277,7 +361,11 @@ export function createAlarms(opts: {
         .map((e) => `${hhmm(e.at)} ${e.title} auf ${serverName(e.relayId, e.name)}: ${e.text}`);
       if (kept.length > MISSED_LIMIT) lines.push(`… und ${kept.length - MISSED_LIMIT} weitere`);
       const members = [...new Set(all.map((e) => e.account.fingerprint))];
-      await deliver(['Verpasste Alarme (Bot lief nicht):', ...lines].join('\n'), members);
+      const text = ['Verpasste Alarme (Bot lief nicht):', ...lines].join('\n');
+      const card: Card | undefined = cardModes(chat).cards
+        ? { title: 'Verpasste Alarme (Bot lief nicht)', text: lines.join('\n'), tone: 'warning' }
+        : undefined;
+      await deliver({ text, mention: '', ...(card && { card }) }, members);
     },
 
     lastAlive() {

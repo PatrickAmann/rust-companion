@@ -48,6 +48,8 @@ export interface ServerLink {
   reselect(): void;
   /** Zeilen für `!rust status` */
   statusLines(): string[];
+  /** Besteht die Verbindung zum aktiven Server? */
+  connected(): boolean;
   stop(): void;
 }
 
@@ -341,6 +343,7 @@ export function createServerLink(opts: {
       reselect();
     },
     reselect: () => reselect(),
+    connected: () => connectedAt !== undefined && activeServer() !== undefined && pickTarget() !== undefined,
     statusLines() {
       const server = activeServer();
       if (!server) return ['Rust+: kein Server gekoppelt'];

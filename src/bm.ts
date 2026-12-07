@@ -2,7 +2,7 @@
 import { asc, eq } from 'drizzle-orm';
 import { parseBmPlayerRef, parseBmServerRef } from './battlemetrics/api.js';
 import { BattlemetricsError, type Battlemetrics, type BmOnlinePlayer } from './battlemetrics/ports.js';
-import type { ChatPort } from './chat.js';
+import type { Card, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
 import { bmServers, bmTracked } from './db/schema.js';
 import type { Log } from './log.js';
@@ -14,6 +14,7 @@ const UNAVAILABLE_MAX_MS = 15 * 60_000;
 const STALE_MS = 5 * 60_000;
 const RECENT_LOGIN_MS = 30 * 60_000;
 const PLAYER_LINES = 40;
+const MAX_CARDS = 10;
 const MATCHES_SHOWN = 5;
 /** Reine Ziffern darunter sind Listennummern, darüber BM-Spieler-IDs */
 const MAX_LIST_NUMBER = 100_000;
@@ -52,9 +53,13 @@ export interface BmModule {
   /** Befehle: liefern den Antworttext. `args` ist der Text hinter dem Befehlswort. */
   bm(author: string, args: string): Promise<string>;
   players(): string;
+  /** `players` als Karte; `undefined`, wo die Antwort ein Text ohne Liste ist */
+  playersCard(): Card | undefined;
   track(args: string): Promise<string>;
   untrack(args: string): string;
   tracked(): string;
+  /** `tracked` als Karten (eine je Gruppe); `undefined`, wo die Antwort ein Text ohne Liste ist */
+  trackedCards(): Card[] | undefined;
   /** Gegner-Zeilen für Raid-Alarme (RCP-0009); liest nur den letzten Stand, fragt nichts ab */
   alarmLines(relayId: string, at: number, hhmm: (ms: number) => string): string[];
 }
@@ -285,6 +290,49 @@ export function createBm(opts: {
   const duration = (p: { since: number; known: boolean }) =>
     `${p.known ? '' : 'mind. '}${formatDuration(now() - p.since)}`;
 
+  /** Zeilen für `players` und `playersCard`; `undefined` ohne Liste */
+  function playerList(): { title: string; lines: string[]; more?: string; stale: string[] } | undefined {
+    const s = data();
+    if (!bm || !s) return undefined;
+    const groups = new Map<string, string[]>();
+    for (const r of trackedRows()) groups.set(r.bmPlayerId, [...(groups.get(r.bmPlayerId) ?? []), r.groupName]);
+    const lines = s.players.slice(0, PLAYER_LINES).map((p, i) => {
+      const g = groups.get(p.id);
+      return `${i + 1}. ${p.name} – ${duration(p)}${g ? ` (getrackt: ${[...new Set(g)].join(', ')})` : ''}`;
+    });
+    const more = s.players.length > PLAYER_LINES ? `… ${s.players.length - PLAYER_LINES} weitere` : undefined;
+    return {
+      title: `Online (Battlemetrics): ${s.players.length} auf ${s.serverName}`,
+      lines,
+      more,
+      stale: staleNote(s),
+    };
+  }
+
+  /** Gruppen für `tracked` und `trackedCards` mit fortlaufender Nummerierung; `undefined` ohne Spieler */
+  function trackedGroups(): { name: string; online: number; total: number; lines: string[] }[] | undefined {
+    const rows = trackedRows();
+    if (rows.length === 0) return undefined;
+    const online = new Map(data()?.players.map((p) => [p.id, p]));
+    let n = 0;
+    return [...new Set(rows.map((r) => r.groupKey))].map((key) => {
+      const members = rows.filter((r) => r.groupKey === key);
+      const lines = members.map((r) => {
+        n += 1;
+        const p = online.get(r.bmPlayerId);
+        if (p) return `${n}. ${p.name} – online seit ${duration(p)}`;
+        if (r.lastSeen === null) return `${n}. ${r.name} – offline`;
+        return `${n}. ${r.name} – offline seit ${formatDuration(now() - r.lastSeen)}`;
+      });
+      return {
+        name: members[0]!.groupName,
+        online: members.filter((r) => online.has(r.bmPlayerId)).length,
+        total: members.length,
+        lines,
+      };
+    });
+  }
+
   /** Wählt genau eine Zeile aus Treffern oder liefert die Antwort für keinen/mehrere */
   function pickOne<T>(hits: T[], describe: (t: T) => string): { one: T } | { text: string } {
     if (hits.length === 1) return { one: hits[0]! };
@@ -340,16 +388,20 @@ export function createBm(opts: {
 
     players() {
       if (!bm) return NOT_CONFIGURED;
-      const s = data();
-      if (!s) return reason();
-      const groups = new Map<string, string[]>();
-      for (const r of trackedRows()) groups.set(r.bmPlayerId, [...(groups.get(r.bmPlayerId) ?? []), r.groupName]);
-      const lines = s.players.slice(0, PLAYER_LINES).map((p, i) => {
-        const g = groups.get(p.id);
-        return `${i + 1}. ${p.name} – ${duration(p)}${g ? ` (getrackt: ${[...new Set(g)].join(', ')})` : ''}`;
-      });
-      if (s.players.length > PLAYER_LINES) lines.push(`… ${s.players.length - PLAYER_LINES} weitere`);
-      return [`Online (Battlemetrics): ${s.players.length} auf ${s.serverName}`, ...lines, ...staleNote(s)].join('\n');
+      const list = playerList();
+      if (!list) return reason();
+      return [list.title, ...list.lines, ...(list.more ? [list.more] : []), ...list.stale].join('\n');
+    },
+
+    playersCard() {
+      const list = playerList();
+      if (!list) return undefined;
+      const footer = [...(list.more ? [list.more] : []), ...list.stale].join(' · ');
+      return {
+        title: list.title,
+        ...(list.lines.length > 0 && { text: list.lines.join('\n') }),
+        ...(footer && { footer }),
+      };
     },
 
     async track(args) {
@@ -440,25 +492,30 @@ export function createBm(opts: {
 
     tracked() {
       if (!bm) return NOT_CONFIGURED;
-      const rows = trackedRows();
-      if (rows.length === 0) return 'keine Spieler getrackt';
+      const groups = trackedGroups();
+      if (!groups) return 'keine Spieler getrackt';
       const s = data();
-      const online = new Map(s?.players.map((p) => [p.id, p]));
       const out: string[] = s ? [] : [`Battlemetrics: ${reason()}`];
-      let n = 0;
-      for (const key of [...new Set(rows.map((r) => r.groupKey))]) {
-        const members = rows.filter((r) => r.groupKey === key);
-        const count = members.filter((r) => online.has(r.bmPlayerId)).length;
-        out.push(`Tracker „${members[0]!.groupName}“: ${count} von ${members.length} online`);
-        for (const r of members) {
-          n += 1;
-          const p = online.get(r.bmPlayerId);
-          if (p) out.push(`${n}. ${p.name} – online seit ${duration(p)}`);
-          else if (r.lastSeen === null) out.push(`${n}. ${r.name} – offline`);
-          else out.push(`${n}. ${r.name} – offline seit ${formatDuration(now() - r.lastSeen)}`);
-        }
-      }
+      for (const g of groups) out.push(`Tracker „${g.name}“: ${g.online} von ${g.total} online`, ...g.lines);
       return [...out, ...(s ? staleNote(s) : [])].join('\n');
+    },
+
+    trackedCards() {
+      if (!bm) return undefined;
+      const groups = trackedGroups();
+      if (!groups) return undefined;
+      const s = data();
+      const notes = s ? staleNote(s) : [`Battlemetrics: ${reason()}`];
+      const cards: Card[] = groups.slice(0, MAX_CARDS).map((g) => ({
+        title: `Tracker „${g.name}“: ${g.online} von ${g.total} online`,
+        text: g.lines.join('\n'),
+        tone: g.online > 0 ? 'warning' : 'neutral',
+      }));
+      if (groups.length > MAX_CARDS) {
+        cards[MAX_CARDS - 1] = { title: `… und ${groups.length - MAX_CARDS + 1} weitere Gruppen`, tone: 'neutral' };
+      }
+      if (notes.length > 0) cards[0]!.footer = notes.join(' · ');
+      return cards;
     },
 
     alarmLines(relayId, at, hhmm) {
