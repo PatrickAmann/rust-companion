@@ -20,34 +20,50 @@ export function cardModes(chat: ChatPort): { cards: boolean; alarms: boolean } {
 function cut(text: string, max: number): string {
   if (text.length <= max) return text;
   if (max <= 0) return '';
-  let head = text.slice(0, max - 1);
-  // kein halbes Surrogatpaar am Ende
-  if (/[\uD800-\uDBFF]$/.test(head)) head = head.slice(0, -1);
+  // nur ganze Graphem-Cluster (keine halben Surrogatpaare, Emoji-Folgen oder Akzente)
+  let head = '';
+  for (const { segment } of new Intl.Segmenter().segment(text)) {
+    if (head.length + segment.length > max - 1) break;
+    head += segment;
+  }
   return `${head}…`;
 }
 
-/** Kürzt Karten auf die Grenzen von Piscord (Anzahl, Felder, Längen, Gesamtlänge); Überzähliges entfällt. */
+/** Kürzt Karten auf die Grenzen von Piscord (Anzahl, Felder, Längen, Gesamtlänge); Überzähliges und Leeres entfällt. */
 export function fitCards(cards: Card[]): Card[] {
   let left = MAX_TOTAL;
-  const take = (text: string, max: number): string => {
-    const out = cut(text, Math.min(max, left));
-    left -= out.length;
-    return out;
+  /** gekürzter Wert oder `undefined`, wenn er leer wäre (Piscord verlangt Inhalt); verbraucht kein Budget */
+  const fit = (text: string, max: number, budget = left): string | undefined => {
+    const out = cut(text, Math.min(max, budget));
+    return out.trim() ? out : undefined;
   };
   const result: Card[] = [];
   for (const card of cards.slice(0, MAX_CARDS)) {
-    if (left <= 0) break;
-    const fitted: Card = { ...card, title: take(card.title, MAX_TITLE) };
-    if (card.text !== undefined) fitted.text = take(card.text, MAX_TEXT);
-    if (card.fields) {
-      const fields: CardField[] = [];
-      for (const f of card.fields.slice(0, MAX_FIELDS)) {
-        if (left <= 0) break;
-        fields.push({ ...f, name: take(f.name, MAX_NAME), value: take(f.value, MAX_VALUE) });
-      }
-      fitted.fields = fields;
+    const title = fit(card.title, MAX_TITLE);
+    if (title === undefined) break;
+    left -= title.length;
+    const { text, fields, footer, ...rest } = card;
+    const fitted: Card = { ...rest, title };
+    const fittedText = text === undefined ? undefined : fit(text, MAX_TEXT);
+    if (fittedText !== undefined) {
+      fitted.text = fittedText;
+      left -= fittedText.length;
     }
-    if (card.footer !== undefined) fitted.footer = take(card.footer, MAX_FOOTER);
+    if (fields) {
+      fitted.fields = [];
+      for (const f of fields.slice(0, MAX_FIELDS)) {
+        const name = fit(f.name, MAX_NAME);
+        const value = name === undefined ? undefined : fit(f.value, MAX_VALUE, left - name.length);
+        if (name === undefined || value === undefined) continue;
+        fitted.fields.push({ ...f, name, value });
+        left -= name.length + value.length;
+      }
+    }
+    const fittedFooter = footer === undefined ? undefined : fit(footer, MAX_FOOTER);
+    if (fittedFooter !== undefined) {
+      fitted.footer = fittedFooter;
+      left -= fittedFooter.length;
+    }
     result.push(fitted);
   }
   return result;

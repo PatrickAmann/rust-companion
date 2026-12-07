@@ -16,7 +16,8 @@ const ALIVE_KEY = 'aliveAt';
 const ALIVE_INTERVAL_MS = 60_000;
 
 type Account = typeof accounts.$inferSelect;
-type Sent = { messageId: number; dm: boolean }[];
+/** `card`: als Karte gesendet (sonst als Text), die Ergänzung folgt demselben Modus */
+type Sent = { messageId: number; dm: boolean; card: boolean }[];
 
 /** Nachricht in beiden Darstellungen; `card` nur, wenn der Piscord-Server Karten kann */
 interface Message {
@@ -26,6 +27,8 @@ interface Message {
   card?: Card;
   /** Alarm-Priorität (nur im Kanal, nur mit Fähigkeit `alarms`) */
   alarm?: boolean;
+  /** Lehnt der Server die Karte ab (BAD_REQUEST), geht der Text */
+  textFallback?: true;
 }
 
 const contentOf = (m: Message, dm: boolean) => (m.card ? (dm ? '' : m.mention) : m.text);
@@ -123,27 +126,46 @@ export function createAlarms(opts: {
         .filter((a) => holders.has(a.fingerprint) || a.fingerprint === extra)
         .map((a) => a.fingerprint);
     }
-    const names = team?.filter((m) => m.online).map((m) => neutral(m.name, 50)) ?? [];
-    return { fingerprints, online: team ? (names.length ? names.join(', ') : 'niemand') : 'unbekannt' };
+    const onlineMembers = team?.filter((m) => m.online) ?? [];
+    const names = onlineMembers.map((m) => neutral(m.name, 50)).filter(Boolean);
+    const online = !team
+      ? 'unbekannt'
+      : names.length
+        ? names.join(', ')
+        : onlineMembers.length
+          ? 'unbekannt'
+          : 'niemand';
+    return { fingerprints, online };
+  }
+
+  /** Sendet eine Nachricht; Alarme fallen auf Text zurück, wenn der Server die Karte ablehnt */
+  async function post(channelId: number, message: Message, dm: boolean): Promise<Sent[number]> {
+    const extra = {
+      ...(message.card && { cards: fitCards([message.card]) }),
+      ...(!dm && message.alarm && { alarm: true as const }),
+    };
+    const send = (m: Message, x: typeof extra) =>
+      Object.keys(x).length ? chat.send(channelId, contentOf(m, dm), x) : chat.send(channelId, contentOf(m, dm));
+    try {
+      return { messageId: await send(message, extra), dm, card: message.card !== undefined };
+    } catch (e) {
+      if (!message.card || !message.textFallback || (e as { code?: unknown } | null)?.code !== 'BAD_REQUEST') throw e;
+      log('alarm', `Karte abgelehnt (${String(e)}): Alarm als Text gesendet`);
+      const plain: Message = { text: message.text, mention: message.mention };
+      const { alarm } = extra;
+      return { messageId: await send(plain, alarm ? { alarm } : {}), dm, card: false };
+    }
   }
 
   /** Sendet in den Kanal `alarme`, sonst je Mitglied per DM */
   async function deliver(message: Message, dmTo: string[]): Promise<{ sent: Sent; channelId?: number }> {
     const channelId = channelFor();
-    const cards = message.card && { cards: fitCards([message.card]) };
-    if (channelId !== undefined) {
-      const extra = { ...cards, ...(message.alarm && { alarm: true }) };
-      const content = contentOf(message, false);
-      const id = await (cards || message.alarm ? chat.send(channelId, content, extra) : chat.send(channelId, content));
-      return { sent: [{ messageId: id, dm: false }], channelId };
-    }
+    if (channelId !== undefined) return { sent: [await post(channelId, message, false)], channelId };
     if (dmTo.length === 0) log('alarm', 'Kein Kanal `alarme` und niemand zu erwähnen: Alarm nicht zugestellt');
     const sent: Sent = [];
     for (const fp of dmTo) {
       try {
-        const dm = await chat.openDm(fp);
-        const content = contentOf(message, true);
-        sent.push({ messageId: await (cards ? chat.send(dm, content, cards) : chat.send(dm, content)), dm: true });
+        sent.push(await post(await chat.openDm(fp), message, true));
       } catch (e) {
         failed(`DM an ${fp}`)(e);
       }
@@ -195,7 +217,7 @@ export function createAlarms(opts: {
     if (!modes.cards) return { text, mention, alarm: modes.alarms };
     const card: Card = {
       title: o.cardTitle,
-      text: o.text,
+      ...(o.text && { text: o.text }),
       tone: o.tone,
       timestamp: o.shownAt,
       fields: [
@@ -204,22 +226,22 @@ export function createAlarms(opts: {
         ...o.enemy.map((line) => lineField(line, true)),
       ],
     };
-    return { text, mention, card, alarm: modes.alarms };
+    return { text, mention, card, alarm: modes.alarms, textFallback: true };
   }
 
   async function amend(c: Counted): Promise<void> {
     const sent = await c.sent;
     const built = c.build(c.last);
     const count = `${c.count}×, zuletzt ${hhmm(c.last)}`;
-    const message: Message = built.card
-      ? {
-          ...built,
-          card: { ...built.card, fields: [...(built.card.fields ?? []), { name: 'Ausgelöst', value: count }] },
-        }
-      : { ...built, text: `${built.text}\nAusgelöst: ${count}` };
-    const cards = message.card && { cards: fitCards([message.card]) };
+    const asText: Message = { text: `${built.text}\nAusgelöst: ${count}`, mention: built.mention };
+    const asCard: Message | undefined = built.card && {
+      ...built,
+      card: { ...built.card, fields: [...(built.card.fields ?? []), { name: 'Ausgelöst', value: count }] },
+    };
     await Promise.all(
       sent.map((s) => {
+        const message = s.card && asCard ? asCard : asText;
+        const cards = message.card && { cards: fitCards([message.card]) };
         const content = contentOf(message, s.dm);
         return (cards ? chat.edit(s.messageId, content, cards) : chat.edit(s.messageId, content)).catch(
           failed('Ergänzung'),
