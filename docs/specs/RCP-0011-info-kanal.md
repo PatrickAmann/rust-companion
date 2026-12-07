@@ -96,6 +96,15 @@ Zielbild: `docs/mockups/`.
 - **Ohne Karten:** derselbe Inhalt als Text, erste Zeile `Server: <Name>`, danach je Feld `<Name>: <Wert>`, zuletzt die Fußzeile.
 - Werte aus Rust+ und A2S laufen durch `neutral()`.
 
+
+**Klarstellungen nach dem Review (2026-12-07)**
+
+- `Letzter Stand HH:MM` nennt die Zeit des gezeigten Stands, nicht die des Ticks. Gibt es noch keinen Stand, lautet die Fußzeile `Letzter Stand: keiner`.
+- Eine neue Nachricht wird nur gesendet, wenn die gemerkte fehlt. Das ist der Fall bei einem Piscord-Fehler `NOT_FOUND` oder `FORBIDDEN` beim Bearbeiten, wenn der Kanal ein anderer ist, oder wenn die Darstellung wechselt (Karte ↔ Text; der Modus wird in `infoMessage` als `cards: boolean` gemerkt). Andere Fehler beim Bearbeiten (z. B. Zeitüberschreitung, Rate-Limit) brechen den Tick ab. Der nächste Tick bearbeitet erneut.
+- Grenzen von Tag und Nacht: Genau bei `sunrise` gilt Tag („Nacht in …“ bis `sunset`), genau bei `sunset` Nacht („Tag in …“ bis `sunrise`).
+- `Wipe … (vor <dauer>)` wird bei jedem Aufbau der Karte aus der gespeicherten `wipeTime` neu berechnet, auch ohne Verbindung.
+- A2S nimmt nur Antworten von der abgefragten Adresse an. Komprimierte Split-Antworten werden mit einem Fehler abgelehnt; die Zeile `Leistung` entfällt dann.
+
 **Tests**
 
 - Einheit mit Fake-Relay (Antworten für `getInfo`/`getTime`), Fake-`A2s`, Fake-`Battlemetrics`, Fake-Chat mit und ohne `cards`, steuerbarer Uhr und echter SQLite. Abzudecken:
