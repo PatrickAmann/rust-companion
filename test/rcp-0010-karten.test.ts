@@ -82,6 +82,8 @@ class FakeChat {
   edits: Edit[] = [];
   /** nur gesetzt, wenn der Test `capabilities` anbietet; fehlt sie, gilt die Menge als leer */
   capabilities?: () => ReadonlySet<string>;
+  /** simuliert Piscord, das Karten ablehnt (zod): send mit cards wirft { code: 'BAD_REQUEST' } */
+  rejectCards = false;
   channelList: { id: number; name: string; kind: 'text' | 'voice' }[] = [
     { id: CH, name: 'allgemein', kind: 'text' },
     { id: ALARM, name: 'rust-alarme', kind: 'text' },
@@ -100,6 +102,7 @@ class FakeChat {
   async connect() {}
   async close() {}
   async send(channelId: number, content: string, extra?: Extra) {
+    if (this.rejectCards && extra?.cards) throw Object.assign(new Error('BAD_REQUEST'), { code: 'BAD_REQUEST' });
     const id = this.id++;
     this.sent.push({ id, channelId, content, ...(extra ? { extra } : {}) });
     return id;
@@ -288,6 +291,8 @@ interface BootOpts {
   noChannel?: boolean;
   /** Fähigkeiten des Piscord-Servers; ohne Angabe hat der Fake keine Methode `capabilities` */
   caps?: string[];
+  rejectCards?: boolean;
+  logs?: string[];
 }
 async function boot(o: BootOpts = {}) {
   const time = { t: o.t ?? T0 };
@@ -298,6 +303,7 @@ async function boot(o: BootOpts = {}) {
     const caps = new Set(o.caps);
     chat.capabilities = () => caps;
   }
+  chat.rejectCards = o.rejectCards ?? false;
   if (o.noChannel) chat.channelList = chat.channelList.filter((c) => c.id !== ALARM);
   const push = new FakePush();
   const relay = new FakeRelay();
@@ -308,7 +314,9 @@ async function boot(o: BootOpts = {}) {
     chat,
     version: '1.0.0',
     now: () => time.t,
-    log: () => {},
+    log: (line: string) => {
+      o.logs?.push(line);
+    },
     db: openDb(file),
     auth,
     push,
@@ -1035,6 +1043,134 @@ describe('RCP-0010-karten Rückfälle (Text Zeichen für Zeichen wie bisher)', (
     await vi.waitFor(() => expect(pick(ALICE)).toHaveLength(1));
     expect(lines(pick(ALICE)[0]!)[0]).toBe('Raid-Alarm: Alarm auf RustForNoobs');
     expect(lines(pick(ALICE)[0]!)[1]).toBe(`${ALARM_TEXT} (11:00)`);
+  });
+});
+
+/** Piscords zod-Regeln: text/footer mind. 1 Zeichen, Feldname/-wert und Titel nach trim nicht leer */
+function valid(cards: Card[] | undefined): boolean {
+  return (
+    !!cards &&
+    cards.every(
+      (c) =>
+        c.title.trim().length > 0 &&
+        (c.text === undefined || c.text.length >= 1) &&
+        (c.footer === undefined || c.footer.length >= 1) &&
+        (c.fields ?? []).every((f) => f.name.trim().length > 0 && f.value.trim().length > 0),
+    )
+  );
+}
+
+describe('RCP-0010-karten Review: gültige Karten (AK „damit der Alarm nie verloren geht“)', () => {
+  for (const message of ['', '\u0001\u0002\u0003', '   ']) {
+    it(`[AK gültig] Raid-Alarm mit Alarmtext ${JSON.stringify(message)} kommt als gültige Karte, kein leeres text`, async () => {
+      const env = await boot({ caps: CARDS, noBm: true });
+      await pairing(env);
+      alarm(env, ALICE, { message });
+      await waitMsgs(env, ALARM, 1);
+      const msg = env.chat.msgs(ALARM)[0]!;
+      expect(msg.extra?.cards).toHaveLength(1);
+      expect(valid(msg.extra!.cards)).toBe(true);
+      expect(msg.extra?.alarm).toBe(true);
+    });
+  }
+
+  it('[AK gültig] „Online im Spiel“: Name wird durch die Neutralisierung leer, die Karte bleibt gültig', async () => {
+    const env = await boot({ caps: CARDS, noBm: true });
+    await pairing(env);
+    env.relay.teams['relay-1'] = [
+      { steamId: STEAM[ALICE]!, name: '<@', isOnline: true },
+      { steamId: STEAM[BOB]!, name: 'SteamBob' },
+    ];
+    alarm(env, ALICE);
+    await waitMsgs(env, ALARM, 1);
+    const msg = env.chat.msgs(ALARM)[0]!;
+    expect(msg.extra?.cards).toHaveLength(1);
+    expect(valid(msg.extra!.cards)).toBe(true);
+  });
+
+  it('[AK gültig] Name nur aus Steuerzeichen nach <@: Test-Alarm bleibt gültig', async () => {
+    const env = await boot({ caps: CARDS, noBm: true });
+    await pairing(env);
+    env.relay.teams['relay-1'] = [{ steamId: STEAM[ALICE]!, name: '<@\u0001', isOnline: true }];
+    env.chat.say('!rust alarm test', ADMIN);
+    await waitMsgs(env, ALARM, 1);
+    expect(valid(env.chat.msgs(ALARM)[0]!.extra?.cards)).toBe(true);
+  });
+});
+
+describe('RCP-0010-karten Review: Rückfall bei abgelehnten Karten (BAD_REQUEST)', () => {
+  const contents = (c: FakeChat, ch: number) => c.msgs(ch).map((m) => [m.content, m.extra?.alarm === true]);
+
+  it('[AK Rückfall] Raid-Alarm: Text wie bisher, im Kanal alarme mit alarm, Log-Zeile', async () => {
+    const ref = await boot({ caps: ['alarms'], noBm: true });
+    await pairing(ref);
+    alarm(ref, ALICE);
+    await waitMsgs(ref, ALARM, 1);
+
+    const logs: string[] = [];
+    const env = await boot({ caps: CARDS, noBm: true, rejectCards: true, logs });
+    await pairing(env);
+    const before = logs.length;
+    alarm(env, ALICE);
+    await waitMsgs(env, ALARM, 1);
+    expect(env.chat.msgs(ALARM)).toHaveLength(1);
+    expect(env.chat.msgs(ALARM)[0]!.extra?.cards).toBeUndefined();
+    expect(contents(env.chat, ALARM)).toEqual(contents(ref.chat, ALARM));
+    expect(env.chat.msgs(ALARM)[0]!.extra?.alarm).toBe(true);
+    expect(logs.length).toBeGreaterThan(before);
+  });
+
+  it('[AK Rückfall] Raid-Alarm ohne alarms: Text ohne alarm, geht nicht verloren', async () => {
+    const env = await boot({ caps: ['cards'], noBm: true, rejectCards: true });
+    await pairing(env);
+    alarm(env, ALICE);
+    await waitMsgs(env, ALARM, 1);
+    const m = env.chat.msgs(ALARM)[0]!;
+    expect(m.extra?.cards).toBeUndefined();
+    expect(m.extra?.alarm).not.toBe(true);
+    expect(lines(m.content)[0]).toBe('Raid-Alarm: Alarm auf RustForNoobs');
+  });
+
+  it('[AK Rückfall] Test-Alarm: Text wie bisher mit alarm, Log-Zeile', async () => {
+    const ref = await boot({ caps: ['alarms'], noBm: true });
+    await pairing(ref);
+    ref.chat.say('!rust alarm test', ADMIN);
+    await waitMsgs(ref, ALARM, 1);
+
+    const logs: string[] = [];
+    const env = await boot({ caps: CARDS, noBm: true, rejectCards: true, logs });
+    await pairing(env);
+    const before = logs.length;
+    env.chat.say('!rust alarm test', ADMIN);
+    await waitMsgs(env, ALARM, 1);
+    expect(contents(env.chat, ALARM)).toEqual(contents(ref.chat, ALARM));
+    expect(env.chat.msgs(ALARM)[0]!.extra?.cards).toBeUndefined();
+    expect(logs.length).toBeGreaterThan(before);
+  });
+
+  it('[AK Rückfall] DM: Text wie bisher an jedes Mitglied, ohne alarm, Log-Zeile', async () => {
+    const ref = await boot({ caps: [], noBm: true, noChannel: true });
+    await pairing(ref);
+    alarm(ref, ALICE);
+    const pick = (e: Env, fp: string) => e.chat.to(DM[fp]!).filter((c) => c.startsWith('Raid-Alarm:'));
+    await vi.waitFor(() => expect(pick(ref, ALICE)).toHaveLength(1));
+    await vi.waitFor(() => expect(pick(ref, BOB)).toHaveLength(1));
+
+    const logs: string[] = [];
+    const env = await boot({ caps: CARDS, noBm: true, noChannel: true, rejectCards: true, logs });
+    await pairing(env);
+    const before = logs.length;
+    alarm(env, ALICE);
+    await vi.waitFor(() => expect(pick(env, ALICE)).toHaveLength(1));
+    await vi.waitFor(() => expect(pick(env, BOB)).toHaveLength(1));
+    expect(pick(env, ALICE)).toEqual(pick(ref, ALICE));
+    for (const fp of [ALICE, BOB]) {
+      for (const m of env.chat.msgs(DM[fp]!)) {
+        expect(m.extra?.cards).toBeUndefined();
+        expect(m.extra?.alarm).not.toBe(true);
+      }
+    }
+    expect(logs.length).toBeGreaterThan(before);
   });
 });
 
