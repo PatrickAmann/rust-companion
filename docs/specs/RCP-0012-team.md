@@ -145,4 +145,5 @@ Zielbild: `docs/mockups/`.
 - Live auf piscord-test (Text, Piscord ohne `cards`):
   - Karte in `#rust-info`: `Team: 1 von 2 online`, `.psY: online seit 17:29 · lebt · gekoppelt`, Leader markiert.
   - Ereignis in `#rust-team`: `17:29 .psY ist online`.
-  - Noch nicht live: Tod mit Planquadrat (Rasterformel), Respawn, Leader-Wechsel, Beitritt/Austritt.
+  - Tod: `17:34 .psY ist gestorben (O15)`, im Spiel O15 – Rasterformel bestätigt (ein Messpunkt).
+  - Noch nicht live: Respawn, Leader-Wechsel, Beitritt/Austritt.
