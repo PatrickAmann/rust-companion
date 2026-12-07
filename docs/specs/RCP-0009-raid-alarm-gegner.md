@@ -1,12 +1,13 @@
 ---
 id: RCP-0009
 title: Raid-Alarm mit getrackten Gegnern
-status: in-progress
+status: done
 type: feature
 priority: 1
 depends_on: [RCP-0008]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0009: Raid-Alarm mit getrackten Gegnern
@@ -74,3 +75,26 @@ Aus `docs/PLAN.md`: „Raid-Alarm aufs Handy … Kontext anhängen: welches Alar
   - verpasste Alarme ohne Gegner;
   - Neutralisierung.
 - Live (Orchestrator): `!rust alarm test` auf piscord-test mit getracktem .psY.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0009-alarm`:
+  - `BmModule.alarmLines` in `src/bm.ts`;
+  - Option `enemies` in `src/alarms.ts`: Gegnerzeilen nach „Online im Spiel“, Ergänzung baut die Nachricht mit frischen Zeilen neu;
+  - Verdrahtung in `src/app.ts`.
+- Tests:
+  - Tester: `test/rcp-0009-alarm-gegner.test.ts` (27).
+  - Implementierer: `test/rcp-0009-impl-alarm-namen.test.ts`.
+  - Ein Tester-Test erwartete `mind. 20 min` statt `19 min`, weil der Testaufbau die Uhr um 2 s vorstellt; laut Review korrigiert.
+  - Gegenprobe des Namens-Tests auf dem alten Stand: rot.
+- Review (opus):
+  - Runde 1: REQUEST_CHANGES nur wegen dieses Tests.
+  - Behoben: Test für `enemies` wirft über Push und Ergänzung, doppelte Neutralisierung von Namen im Alarm.
+  - Runde 2: APPROVE ohne Befunde.
+- Auf `ship/RCP-0009`: Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 447/447 grün.
+- Live auf piscord-test:
+  - `!rust alarm test` in `#rust-alarme` mit `Getrackte Gegner online: Team 1 von 1: .psY (24 min)` und `Zuletzt eingeloggt: .psY 11:41`.
+  - Ein echter Smart-Alarm mit Gegnern wurde nicht ausgelöst.
+
