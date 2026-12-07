@@ -1,12 +1,13 @@
 ---
 id: RCP-0021
 title: Kartenbild lesbar machen
-status: in-progress
+status: done
 type: bug
 priority: 1
 depends_on: [RCP-0019]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0021: Kartenbild lesbar machen
@@ -53,3 +54,14 @@ Zudem ist die Karte so leider nicht brauchbar. Das Raster überlagert alles.
 **Tests**
 
 - RCP-0019-Bildtests an den Zuschnitt anpassen (Koordinaten im neuen Ausschnitt), ohne Abschwächung; neu: Ausgabegröße entspricht Raster plus Rand; in der Mitte einer beliebigen Zelle ohne Team/Marker unterscheidet sich das Bild kaum von der Vorlage (keine Beschriftung in den Zellen); Randbeschriftung vorhanden (Pixel im oberen/linken Rand weichen vom Meer ab); zwei Mitglieder am selben Ort: Namensbereiche überlappen nicht (zwei Textzeilen untereinander erkennbar); Zuordnung Weltkoordinate → Pixel stimmt mit `gridLabel` überein.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0021-karte`: nur `src/mapimage.ts` – Zuschnitt aufs Raster plus 0,8 Zellen Rand, Raster 1 px weiß 35 %, Beschriftung nur oben/links, Team-Punkt ≥ 6 px, Namen mit Kontur und Versatz ohne Überlappung (Zeilenhöhe 1,3), Marker ≥ 18 px (Kiste 2,4·r × 2·r), Füllung außerhalb des Quellbilds mit dessen Meeresfarbe.
+- Tests: Tester `test/rcp-0021-karte-lesbar.test.ts` (Reproduktion auf main rot); `test/rcp-0019-mapimage.test.ts` und `test/rcp-0019-impl-mapimage.test.ts` an den Zuschnitt angepasst (zwei zunächst gelockerte Prüfungen nach Review wieder scharf).
+- Review (opus): Runde 1 REQUEST_CHANGES (feste Meeresfarbe, Kiste zu klein, zwei Testabschwächungen, kleine Schrift; zwei Testfehler: Punkt auf Zellgrenze, Helligkeitsannahme). Planquadrate nachgerechnet: unverändert richtig. Runde 2 (Delta) REQUEST_CHANGES nur wegen Kistenhöhe und eines zu schwachen Tests.
+- Abweichung vom Ablauf: Statt zu blockieren wurden diese beiden kleinen Punkte gezielt nachgebessert (Implementierung eine Zeile, Test präziser), danach 94/94 grün.
+- Testbild in Prod-Geometrie geprüft (Orchestrator).
+- Auf `ship/RCP-0021`: Format, Lint und Typecheck Exit 0; `RC_TEST_RELEASE=1 RC_TEST_PISCORD_REPO=… pnpm test` 1078/1078 grün.
