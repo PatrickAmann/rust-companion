@@ -77,8 +77,11 @@ export function createGameTime(opts: { db: Db; servers: ServerLink; now: () => n
       current.at > prev.at
     ) {
       const minutes = (current.at - prev.at) / MS_PER_MINUTE;
-      const hours = (time - prev.time + 24) % 24;
-      if (minutes <= MAX_GAP_MINUTES && hours > 0) {
+      // Über Mitternacht (24 -> 0) nur in der Nacht; sonst gilt jeder Rückschritt als Zeitsprung
+      const wrapped = phase === 'night' && prev.time >= sunset && time < sunrise;
+      const hours = wrapped ? time + 24 - prev.time : time - prev.time;
+      const phaseHours = phase === 'day' ? sunset - sunrise : sunrise + 24 - sunset;
+      if (minutes <= MAX_GAP_MINUTES && hours > 0 && hours <= phaseHours) {
         const all = load();
         const entry = (all[relayId] ??= {});
         const old = entry[phase];
@@ -97,22 +100,16 @@ export function createGameTime(opts: { db: Db; servers: ServerLink; now: () => n
     async command() {
       const result = await measure().catch(() => 'error' as const);
       if (result === undefined) {
-        const why =
-          servers
-            .statusLines()
-            .find((l) => l.startsWith('Rust+: '))
-            ?.slice('Rust+: '.length) ?? 'nicht verbunden';
-        return `Keine Zeit: ${why}`;
+        return `Keine Zeit: ${servers.reason()}`;
       }
       if (result === 'error') return 'Keine Zeit: Server antwortet nicht';
       const { relayId, time, sunrise, sunset, phase } = result;
-      const hour = Math.floor(time);
-      const minute = Math.floor((time - hour) * 60);
-      const clock = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+      const total = Math.floor(time * 60 + 1e-6) % 1440;
+      const clock = `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
       const m = load()[relayId]?.[phase];
       if (!m || m.minutes < KNOWN_MINUTES || !(m.rate > 0)) return `${clock} (Tag-/Nacht-Länge wird noch gemessen)`;
       const gameHours = phase === 'day' ? sunset - time : (sunrise - time + 24) % 24;
-      const n = Math.max(1, Math.ceil(gameHours / m.rate));
+      const n = Math.max(1, Math.ceil(gameHours / m.rate - 1e-9));
       return `${clock} – ${n === 1 ? '1 Minute' : `${n} Minuten`} bis ${phase === 'day' ? 'Nacht' : 'Tag'}`;
     },
   };
