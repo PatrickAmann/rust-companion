@@ -1,12 +1,13 @@
 ---
 id: RCP-0004
 title: Kanäle durch Admins zuordnen
-status: in-progress
+status: done
 type: feature
 priority: 1
 depends_on: [RCP-0001]
 created: 2026-12-06
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0004: Kanäle durch Admins zuordnen
@@ -59,3 +60,14 @@ Variante B.
 - `!rust setup` ohne Rolle (jeder darf) → eine Zeile je Rolle: `<rolle>: #<kanal>`, bei Namens-Ersatz zusätzlich „(über Namen)“, sonst `<rolle>: fehlt`.
 - Nach dem ersten Welcome eines Prozesses: fehlen Rollen ohne Zuordnung und ohne `rust-<rolle>`-Kanal, schreibt der Bot einmal in den ersten sichtbaren Textkanal einen Hinweis mit „fehlt“, den fehlenden Rollen und `!rust setup`.
 - Verschwindet ein zugeordneter Kanal (`channels()` enthält ihn nach `onChannels` nicht mehr), wird die Zuordnung gelöscht und der Bot schreibt in den ersten sichtbaren Textkanal einen Hinweis mit der Rolle und `!rust setup <rolle>`. Je Prüfung höchstens eine Nachricht (alle betroffenen Rollen zusammen); Rollen aus diesem Hinweis stehen nicht zusätzlich im Hinweis auf fehlende Rollen.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0004-kanaele`: `src/channels.ts` (Rollen, Namens-Ersatz mit Text vor Sprache), `ChatPort` um `channels`/`onChannels`/`memberRole` erweitert (`PiscordChat` sortiert nach Piscord-`position`, behandelt `channels.reordered`), Tabelle `channel_roles` (Migration `0002`), `!rust setup`, `channelFor`, Hinweise auf fehlende/verschwundene Kanäle (höchstens eine Nachricht je Prüfung).
+- Tests: `test/rcp-0004-kanaele.test.ts` (39), `test/rcp-0004-kanaele-integration.test.ts` (2, gegen echtes Piscord: Admin-Recht, Absage, reorder + delete).
+- Review 1 (opus): REQUEST_CHANGES (Kanalreihenfolge, PiscordChat ungetestet, Text vor Sprache, nits) → Schnittstelle präzisiert (`ed94640`), Fix-Runde, Mini-Korrektur „eine Nachricht“; Gegenprobe gegen `0bbd6d0`: 5 neue Tests rot. Review 2 (opus): APPROVE.
+- Auf `ship/RCP-0004`: Format, Lint, Typecheck, Build Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` grün.
+- Offen: nit – Antwort „nicht sichtbar“ bei `!rust setup` (kommt praktisch nie an) durch Logzeile ersetzen. Folgepunkt Projekt: drei Testdateien bauen in `beforeAll` parallel `dist/` neu (wackeliger Prozesstest) → einmal per Vitest-`globalSetup` bauen.
+
