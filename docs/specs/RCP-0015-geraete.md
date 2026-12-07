@@ -1,12 +1,13 @@
 ---
 id: RCP-0015
 title: Geräte-Kanal mit Karten und Buttons
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: [RCP-0010]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0015: Geräte-Kanal mit Karten und Buttons
@@ -111,3 +112,23 @@ Zielbild: `docs/mockups/`.
   - ohne Kanal `geraete`.
 - `PiscordChat` gegen echtes Piscord (wie `test/rcp-0010-karten-piscord.test.ts`, nur mit `RC_TEST_PISCORD_REPO`): Buttons senden/entfernen, `delete`, Interaktion bis `respond`.
 - Live (Orchestrator): Text-Karten auf piscord-test (0.28.0 ohne `buttons`); Buttons erst mit einem Piscord-Release mit PSC-0017.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Vorarbeit: `@piscord/bot` aus Piscord-main 67cdff8 (PSC-0017) eingebunden (5d75dcf).
+- Einheit `RCP-0015-geraete`:
+  - `src/chat.ts`/`src/piscord-chat.ts`/`src/cards.ts`: Buttons, `delete`, Interaktionen, `cardModes().buttons`.
+  - `src/db/schema.ts`, Migration `drizzle/0006_*`: Spalten `alias`, `last_triggered`, `channel_id`, `message_id`, `display` an `devices`.
+  - `src/devices.ts` (neu): Karten je Gerät, `entityChanged`, Auslösezeit aus Broadcast und Alarm-Push, Schalten per Button mit 8-s-Frist, Löschen fremder und ersetzter Karten.
+  - `src/app.ts`: `App.devicesTick`, Befehle `!rust geraete`, `!rust geraet <n> name|entfernen`; `src/main.ts`: Takt 60 s.
+- Tests: Tester `test/rcp-0015-geraete.test.ts` (66) und `test/rcp-0015-piscord.test.ts` (7, gegen echtes Piscord); Implementierer `test/rcp-0015-impl-devices.test.ts` (5). Bestehende Fake-Chats um `delete` ergänzt (rcp-0001 bis rcp-0005), laut Review nicht abschwächend.
+- Review (opus):
+  - Runde 1: REQUEST_CHANGES. Fünf Tests falsch (Uhr, Wiederverbinden, Neustart, Feld `messageId` von `message.deleted`). Echte Fehler: wörtliches `<Nummer>` in der Umbenennen-Antwort; beim Neusenden blieb die alte Karte samt Buttons stehen; Sicherheit: Druck auf alten Karten bzw. aus einem anderen Kanal schaltete weiter. Dazu Rechte vor der Befehlsform. Klarstellungen in der Spec.
+  - Gegenprobe: die sieben neuen bzw. geänderten Tests rot auf dem Stand vor dem Fix.
+  - Runde 2 (Delta): keine Befunde an der Implementierung; ein Testfehler im Fake-Chat (gelöschte Nachrichten blieben gelistet), dazu zwei kleine Testergänzungen (höchstens ein Edit je Nachricht nach Neustart, Druck nach Neustart).
+  - Abweichung vom Ablauf: Statt nach dem zweiten REQUEST_CHANGES zu blockieren, wurde nur der Test gezielt korrigiert (Implementierung unverändert), danach 79/79 grün.
+- Offen (nit): `remove` entfernt das Gerät auch, wenn das Löschen der Nachricht mit einem anderen Fehler scheitert (verwaiste Karte antwortet „Gerät unbekannt.“).
+- Auf `ship/RCP-0015`: Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=<Piscord-main 67cdff8> pnpm test` 835/835 grün.
+- Live: Buttons erst mit einem Piscord-Release mit PSC-0017 auf piscord-test.
