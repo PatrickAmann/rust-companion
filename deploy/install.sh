@@ -5,7 +5,8 @@
 #   install.sh <file.tar.gz>       local file (a <file>.sha256 next to it is verified)
 # Variables: RC_INSTALL_ROOT, RC_SYSTEMCTL, RC_RELEASE_URL, RC_NODE (see deploy/README.md).
 set -Eeuo pipefail
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+# System directories go last: a Node 20 in /usr/bin must not displace the user's Node.
+PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 root=${RC_INSTALL_ROOT:-}
 systemctl_cmd=${RC_SYSTEMCTL:-systemctl}
@@ -46,6 +47,11 @@ if [[ -z $root ]]; then
   command -v "$systemctl_cmd" >/dev/null || die "systemd (systemctl) not found"
 fi
 
+# One installer at a time (the lock is released when the process exits).
+mkdir -p "$root/opt"
+exec 9>"$root/opt/.rust-companion.lock"
+flock -n 9 || die "another install is running"
+
 # Puts the previous installation back if an abort happened between the two renames of the swap.
 restore_old() {
   if [[ -e $app.old && ! -e $app ]]; then mv "$app.old" "$app"; fi
@@ -59,13 +65,14 @@ trap cleanup EXIT
 
 # The scratch directory lives next to $app: installing is then a rename, not a copy
 # (/tmp can be a tmpfs on another filesystem).
-mkdir -p "$(dirname "$app")"
 restore_old
+rm -rf "$root"/opt/.rust-companion.*/ # leftovers of a killed run
 tmp=$(mktemp -d "$root/opt/.rust-companion.XXXXXX")
 
 net_opts=()
-if [[ $release_url == https://* ]]; then
-  if command -v curl >/dev/null; then net_opts=(--proto '=https' --proto-redir '=https'); else net_opts=(--https-only); fi
+# Only curl can restrict redirects to https (wget --https-only works for recursive downloads only).
+if [[ $release_url == https://* ]] && command -v curl >/dev/null; then
+  net_opts=(--proto '=https' --proto-redir '=https')
 fi
 
 fetch() { # <url> <target>
@@ -132,6 +139,7 @@ need_major=$(<"$pkg/NODE_MAJOR")
 real=$(readlink -f "$node_bin")
 case $real in
   /home/* | /root/* | /run/user/*) die "Node at $real is not reachable for the service (ProtectHome=true); install Node outside /home, /root and /run/user, see $readme" ;;
+  /tmp/* | /var/tmp/*) die "Node at $real is not reachable for the service (PrivateTmp=true); install Node outside /tmp and /var/tmp, see $readme" ;;
   *) ;;
 esac
 

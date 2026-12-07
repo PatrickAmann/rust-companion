@@ -7,7 +7,7 @@ It is shipped as a release tarball on [GitHub Releases](https://github.com/Patri
 ## Requirements
 
 - Linux x64 with systemd, installation as root.
-- `curl` or `wget` (only needed to download releases; not needed for a local tarball), `tar`, `sha256sum` (coreutils).
+- `curl` or `wget` (only needed to download releases; not needed for a local tarball; only `curl` restricts redirects to https, `wget` does not), `tar`, `sha256sum` (coreutils).
 - **Node.js in the major version the release was built with (currently 22).** Node is not part of the tarball and is not shared with Piscord: the service uses the `node` found on the host's `PATH` when you run the installer. The tarball contains a native module (`better-sqlite3`) bound to that major version; the installer refuses to install if `node` is missing or has a different major version.
 
 Debian 13 ships Node 20 through apt, which is too old: use one of the options below.
@@ -31,7 +31,7 @@ sudo tar -xJf node-v22.*-linux-x64.tar.xz -C /opt/node22 --strip-components=1
 sudo ln -sf /opt/node22/bin/node /usr/local/bin/node
 ```
 
-The installer writes the absolute path of the `node` it checked into the unit (`ExecStart`). To use a different binary, run it with `RC_NODE=/path/to/node`. Under `sudo`, `secure_path` applies: Node must be in `/usr/local/bin` or `/usr/bin`, otherwise set `RC_NODE`. The path may only contain letters, digits and `/ . _ + -`. Node must not live under `/home`, `/root` or `/run/user` (the unit sets `ProtectHome=true`, the service would fail with 203/EXEC), and the user `rust-companion` must be allowed to execute it; the installer checks the version as that user. After upgrading Node to a new major version, install a matching rust-companion release; within a major version, Node updates need no reinstall.
+The installer writes the absolute path of the `node` it checked into the unit (`ExecStart`). To use a different binary, run it with `RC_NODE=/path/to/node`. Under `sudo`, `secure_path` applies: Node must be in `/usr/local/bin` or `/usr/bin`, otherwise set `RC_NODE`. The path may only contain letters, digits and `/ . _ + -`. Node must not live under `/home`, `/root` or `/run/user` (the unit sets `ProtectHome=true`) or under `/tmp` or `/var/tmp` (`PrivateTmp=true`); the service would fail with 203/EXEC, and the user `rust-companion` must be allowed to execute it; the installer checks the version as that user. After upgrading Node to a new major version, install a matching rust-companion release; within a major version, Node updates need no reinstall.
 
 ## What gets installed where
 

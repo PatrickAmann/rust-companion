@@ -37,6 +37,7 @@ mkdir "$pkg/vendor"
 cp vendor/*.tgz "$pkg/vendor/"
 (cd "$pkg" && corepack pnpm install --prod --frozen-lockfile)
 rm -rf "$pkg/vendor" "$pkg/pnpm-lock.yaml"
+rm -f "$pkg/node_modules/.modules.yaml" # contains a timestamp
 
 # Keep only the prebuild for linux-x64 (glibc) and make sure it still loads.
 sqlite="$pkg/node_modules/better-sqlite3"

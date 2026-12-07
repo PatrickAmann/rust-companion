@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   readFileSync,
   rmSync,
   statSync,
@@ -13,10 +14,9 @@ import {
 } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { realpathSync } from 'node:fs';
 
 const installSh = resolve('deploy/install.sh');
 const template = readFileSync(resolve('deploy/rust-companion@.service'), 'utf8');
@@ -82,7 +82,8 @@ function install(args: string[], env: Record<string, string> = {}): Promise<Resu
 const app = () => join(root, 'opt/rust-companion');
 
 beforeAll(() => {
-  work = mkdtempSync(join(tmpdir(), 'rcp-0007-'));
+  // /dev/shm: the installer rejects Node under /tmp, /var/tmp and /home
+  work = mkdtempSync('/dev/shm/rcp-0007-');
 });
 afterAll(() => rmSync(work, { recursive: true, force: true }));
 
@@ -196,23 +197,39 @@ describe('deploy/install.sh mit lokalem Tarball', () => {
     expect(existsSync(app())).toBe(false);
   });
 
-  it('lehnt Node unter /home ab (ProtectHome), Installation bleibt', async () => {
-    const home = homedir();
-    if (!realpathSync(home).startsWith('/home/')) return; // no real /home path available
-    const dir = mkdtempSync(join(home, '.rcp-0007-'));
+  it('lehnt Node unter /tmp ab (PrivateTmp), Installation bleibt', async () => {
+    const dir = mkdtempSync('/tmp/rcp-0007-node-');
     try {
-      const homeNode = script(join(dir, 'node'), 'echo 22.5.0');
-      const v1 = buildTarball(join(work, `h1-${Date.now()}`), '1.0.0');
-      expect((await install([v1])).code).toBe(0);
-      const v2 = buildTarball(join(work, `h2-${Date.now()}`), '1.1.0');
-      const r = await install([v2], { RC_NODE: homeNode });
+      const tmpNode = script(join(dir, 'node'), 'echo 22.5.0');
+      const tarball = buildTarball(join(work, `tp-${Date.now()}`), '1.0.0');
+      const r = await install([tarball], { RC_NODE: tmpNode });
       expect(r.code).toBe(1);
-      expect(r.stderr).toContain('ProtectHome');
-      expect(readFileSync(join(app(), 'VERSION'), 'utf8')).toBe('1.0.0\n');
+      expect(r.stderr).toContain('PrivateTmp');
+      expect(existsSync(app())).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(!realpathSync(homedir()).startsWith('/home/'))(
+    'lehnt Node unter /home ab (ProtectHome), Installation bleibt',
+    async () => {
+      const home = homedir();
+      const dir = mkdtempSync(join(home, '.rcp-0007-'));
+      try {
+        const homeNode = script(join(dir, 'node'), 'echo 22.5.0');
+        const v1 = buildTarball(join(work, `h1-${Date.now()}`), '1.0.0');
+        expect((await install([v1])).code).toBe(0);
+        const v2 = buildTarball(join(work, `h2-${Date.now()}`), '1.1.0');
+        const r = await install([v2], { RC_NODE: homeNode });
+        expect(r.code).toBe(1);
+        expect(r.stderr).toContain('ProtectHome');
+        expect(readFileSync(join(app(), 'VERSION'), 'utf8')).toBe('1.0.0\n');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('hinterlässt nach einem Abbruch keine Reste', async () => {
     const dir = join(work, `z-${Date.now()}`);
@@ -223,8 +240,52 @@ describe('deploy/install.sh mit lokalem Tarball', () => {
     const failing = script(join(dir, 'systemctl'), 'exit 1');
     const r = await install([v2], { RC_SYSTEMCTL: failing });
     expect(r.code).toBe(1);
-    expect(readdirSync(join(root, 'opt'))).toEqual(['rust-companion']);
+    expect(readdirSync(join(root, 'opt')).filter((n) => n !== '.rust-companion.lock')).toEqual(['rust-companion']);
     expect(existsSync(join(root, 'etc/systemd/system/rust-companion@.service.new'))).toBe(false);
+  });
+
+  it('stellt nach einem Kill mitten im Tausch die alte Version wieder her', async () => {
+    const dir = join(work, `k-${Date.now()}`);
+    const v2 = buildTarball(join(dir, 'b'), '1.1.0');
+    writeFileSync(`${v2}.sha256`, `${'0'.repeat(64)}  x\n`);
+    mkdirSync(join(root, 'opt/rust-companion.old'), { recursive: true });
+    writeFileSync(join(root, 'opt/rust-companion.old/VERSION'), '1.0.0\n');
+    mkdirSync(join(root, 'opt/rust-companion.new'));
+    const r = await install([v2]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('SHA-256');
+    expect(readFileSync(join(app(), 'VERSION'), 'utf8')).toBe('1.0.0\n');
+    expect(readdirSync(join(root, 'opt')).filter((n) => n !== '.rust-companion.lock')).toEqual(['rust-companion']);
+  });
+
+  it('legt den Temp-Ordner nicht unter TMPDIR an', async () => {
+    const tarball = buildTarball(join(work, `td-${Date.now()}`), '1.0.0');
+    const r = await install([tarball], { TMPDIR: join(work, 'gibt-es-nicht') });
+    expect(r.code, r.stderr).toBe(0);
+  });
+
+  it('entfernt einen liegengebliebenen Temp-Ordner', async () => {
+    const tarball = buildTarball(join(work, `lo-${Date.now()}`), '1.0.0');
+    mkdirSync(join(root, 'opt/.rust-companion.AbC123'), { recursive: true });
+    writeFileSync(join(root, 'opt/.rust-companion.AbC123/x'), 'x');
+    const r = await install([tarball]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(existsSync(join(root, 'opt/.rust-companion.AbC123'))).toBe(false);
+  });
+
+  it.skipIf(!existsSync('/usr/bin/flock'))('ein gehaltener Lock führt zu Exit 1, ohne etwas zu löschen', async () => {
+    const tarball = buildTarball(join(work, `lk-${Date.now()}`), '1.0.0');
+    mkdirSync(join(root, 'opt/rust-companion.new'), { recursive: true });
+    const holder = execFile('flock', ['-n', join(root, 'opt/.rust-companion.lock'), 'sleep', '30']);
+    try {
+      await new Promise((ok) => setTimeout(ok, 300));
+      const r = await install([tarball]);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain('another install is running');
+      expect(existsSync(join(root, 'opt/rust-companion.new'))).toBe(true);
+    } finally {
+      holder.kill();
+    }
   });
 
   it('prüft eine daneben liegende .sha256: Abweichung bricht ab, Installation bleibt', async () => {
