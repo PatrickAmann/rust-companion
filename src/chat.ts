@@ -6,6 +6,8 @@ export interface ChatMessage {
   content: string;
   /** Nachricht in einer Direktnachricht an den Bot */
   dm: boolean;
+  /** Absender ist in Piscord ein Bot */
+  bot?: true;
 }
 
 export interface ChatChannel {
