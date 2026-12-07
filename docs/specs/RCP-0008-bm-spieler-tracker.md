@@ -1,12 +1,13 @@
 ---
 id: RCP-0008
 title: Battlemetrics-Modul – Online-Spieler und Tracker
-status: in-progress
+status: done
 type: feature
 priority: 1
 depends_on: [RCP-0004]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0008: Battlemetrics-Modul – Online-Spieler und Tracker
@@ -200,3 +201,36 @@ Echte Umsetzung: `new BattlemetricsApi(token, fetchImpl = fetch)` gegen `https:/
 - Einheit mit Fake-`Battlemetrics` (steuerbare Antworten und Fehler), steuerbarer Uhr, echter SQLite und Fake-Chat wie in `test/rcp-0005-alarm.test.ts`.
 - `api.ts` mit ersetztem `fetch`, Antworten im Format der Live-Befunde (Server-Suche, `include=player`, Spieler mit `included`-Servern, 401/429/400, Abbruch).
 - Live (Orchestrator, nach dem Merge): auf piscord-test mit Patricks Token `!rust bm`, `!rust players`, `!rust track`, `!rust tracked` und eine Login/Logout-Meldung.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0008-bm`:
+  - `src/battlemetrics/ports.ts`, `src/battlemetrics/api.ts`, `src/bm.ts`;
+  - Änderungen in `src/app.ts`, `src/config.ts` (`RC_BM_TOKEN`), `src/main.ts` (Abruf beim Start und alle 60 s);
+  - Tabellen `bm_servers`, `bm_tracked` (Migration `0005`);
+  - `neutral()` in `src/rustplus/ports.ts` gemeinsam mit `alarms.ts`.
+- Tests:
+  - Tester: `test/rcp-0008-bm.test.ts`, `test/rcp-0008-bm-api.test.ts`. Zwei Durchgänge plus Korrekturrunde; vier Tests nahmen eine falsche Listennummer an und wurden laut Review korrigiert.
+  - Implementierer: `test/rcp-0008-impl-bm.test.ts`.
+  - Gegenproben der Fix-Runden waren auf dem alten Stand rot: 10, 4 und 1 Test(s).
+- Review (opus):
+  - Runde 1: REQUEST_CHANGES (Limit-Pause bei Befehlen, lastSeen nach Neustart, Listennummer vs. BM-ID, ungültige Antworten, Duplikat `safe`, nits).
+  - Runde 2: APPROVE mit vier should-fix (Auffangnetz für eigene Fehler, NOT_FOUND aus der Suche, Race bei der Pause, `settled`-Test). Alle umgesetzt.
+- Auf `ship/RCP-0008`: Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 419/419 grün.
+- Live auf piscord-test (Patricks Token, Tarball aus `ship/RCP-0008` per `install.sh`):
+  - Automatische Zuordnung an RustForNoobs (BM 32425690).
+  - `!rust status`, `!rust bm`, `!rust players` (52 Spieler mit echten Namen und Sitzungsdauer).
+  - `!rust track` per Name, Nummer, Anführungszeichen; „schon getrackt“ und „mehrdeutig“ kommen korrekt.
+  - `!rust tracked`, `!rust untrack <Gruppe> alle`.
+  - Relog von .psY → `Logout: .psY (Team) nach 14 min` und `Login: .psY (Team)` in `#rust-events`.
+- Live-Befund, behoben:
+  - Ein Relog innerhalb eines Abruf-Intervalls wurde nicht gemeldet.
+  - Jetzt löst ein Sprung des Sitzungsbeginns um mehr als 1 min eine Logout- und eine Login-Meldung aus (Klarstellung, Test).
+  - Live lief beim zweiten Versuch der Weg über die Lücke zwischen zwei Abrufen; den Sprung-Weg prüfen nur die Tests.
+- Offen:
+  - Gruppenreihenfolge richtet sich nach dem ältesten verbleibenden Mitglied, nicht streng nach dem Anlegen (in `CLAUDE.md` vermerkt).
+  - Sitzungsbeginn = `updatedAt` nur in 6 Stichproben belegt.
+  - Version bleibt 0.1.0, ein Release für RCP-0008 steht aus.
+
