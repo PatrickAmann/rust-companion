@@ -70,7 +70,7 @@ export function createServerLink(opts: {
       .from(serverPlayers)
       .innerJoin(accounts, eq(accounts.fingerprint, serverPlayers.fingerprint))
       .where(and(eq(serverPlayers.relayId, relayId), eq(accounts.status, 'active')))
-      .orderBy(asc(serverPlayers.id))
+      .orderBy(asc(accounts.linkedAt), asc(serverPlayers.id))
       .all()
       .filter((c) => c.account.expiresAt > now())
       .map((c) => ({

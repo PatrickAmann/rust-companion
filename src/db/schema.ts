@@ -17,6 +17,8 @@ export const accounts = sqliteTable('accounts', {
   /** zuletzt empfangene Push-IDs (höchstens 200), damit Google sie nach einem Neustart nicht erneut zustellt */
   pushIds: text('push_ids', { mode: 'json' }).$type<string[]>().notNull().default([]),
   reminded: integer('reminded', { mode: 'boolean' }).notNull().default(false),
+  /** Zeitpunkt der Account-Kopplung (ms seit Epoche); bestimmt den Haupt-Account */
+  linkedAt: integer('linked_at').notNull().default(0),
 });
 
 /** Ausdrückliche Kanalzuordnung je Rolle (Rolle -> Piscord-Kanal-ID); höchstens ein Kanal je Rolle. */

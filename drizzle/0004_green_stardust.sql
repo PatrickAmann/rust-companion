@@ -1,0 +1,1 @@
+ALTER TABLE `accounts` ADD `linked_at` integer DEFAULT 0 NOT NULL;

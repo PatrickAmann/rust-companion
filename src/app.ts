@@ -226,6 +226,7 @@ export function createApp(opts: AppOptions): App {
       status: 'active',
       pushIds: [],
       reminded: false,
+      linkedAt: now(),
     };
     // DB-Phase: Besitzer neu lesen, denn während der Netzaufrufe kann ein anderes Mitglied den Account gekoppelt haben
     const result = await global(() => {
