@@ -1,7 +1,7 @@
 ---
 id: RCP-0002
 title: Rust+-Account per DM koppeln
-status: in-progress
+status: blocked
 type: feature
 priority: 1
 depends_on: [RCP-0001]
@@ -77,3 +77,15 @@ Erst mit Rust-companion weitermachen.
 
 - Einheit mit Fake-`ChatPort`, Fake-`RustPlusAuth`, Fake-`RustPlusPush`, steuerbarer Uhr und echter SQLite-Datenbank in einem Temp-Ordner.
 - `facepunch.ts`: nur reine Teile testbar ohne Netz (Code aus Adresse lesen, Token-Ablauf lesen); der echte Weg wird nach dem Merge live mit Patricks Account geprüft.
+
+## Umsetzung
+
+**2026-12-07 – blockiert in Schritt 5 (Review nach der Fix-Runde)**
+
+- Einheit `RCP-0002-account`, Branch `worktree-agent-aad1391066ff29487` (HEAD `3aa47bc`, Worktree `.claude/worktrees/agent-aad1391066ff29487`); Tester-HEAD `3ae4ac1`. Tests (gemessen): 63/64, typecheck/lint/format Exit 0.
+- Review 1 (opus): REQUEST_CHANGES – must-fix: hängende Aufrufe von `@liamcottle/push-receiver` (unbegrenzte Wiederholung) blockierten die Befehls-Warteschlange; should-fix: Push-IDs, Wettlauf `tick`, abgelaufene Kopplungen beim Start, `exchange` enger als der Spike; nits. Schnittstelle präzisiert (`8ee9436`), eine Fix-Runde.
+- Review 2 (opus): REQUEST_CHANGES. Behoben: `listen` blockiert nicht mehr, Push-IDs (Spalte `push_ids`, letzte 200), `tick` in der Warteschlange, Start nur mit gültigen Kopplungen + sofort `tick`, SteamID/`exp` robust, alle nits. Offen:
+  - must-fix 1: `exchange`, `register`, `steamName`, `unregister` und `handle.stop()` laufen weiter in der globalen Warteschlange (nur auf 60 s begrenzt) → ein hängender Aufruf blockiert alle Befehle aller Mitglieder bis zu 60 s; Test `[AK hängender Port] hängendes register blockiert andere Befehle` rot (Test korrekt). Vorschlag: Netzphasen je Mitglied in einer eigenen Kette, globale Warteschlange nur für synchrone DB-Phasen und `tick`; Besitzer der SteamID in der DB-Phase neu prüfen; Test auch für hängendes `unregister`/`exchange`.
+  - should-fix 2 (Entscheidung nötig): Ein nach 60 s abgebrochenes `AndroidFCM.register` läuft in der Bibliothek als Endlosschleife (alle 15 s, `console.error` ohne Zeitstempel) bis zum Prozessende; ähnlich `stop()` während `checkIn`. Optionen: die drei FCM-Schritte selbst mit `fetch` + `AbortSignal` umsetzen, oder das Leck dokumentiert hinnehmen.
+  - nit 3: `stop()` wartet laufende Kopplungen nicht ab, `main` schließt danach die Datenbank (verwaiste Push-Registrierung möglich).
+
