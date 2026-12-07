@@ -544,7 +544,8 @@ export function createApp(opts: AppOptions): App {
       void alarms
         .reportMissed(since, histories)
         .catch(failed('Meldung verpasster Alarme'))
-        .finally(() => alarms.startAlive());
+        .finally(() => alarms.startAlive())
+        .catch(failed('Lebendmarke'));
       await global(tick).catch(failed('Prüfung der Kopplungen'));
     },
     async stop() {

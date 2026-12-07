@@ -2,7 +2,7 @@
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
-import type { ChatPort } from '../src/chat.js';
+import type { ChatMessage, ChatPort } from '../src/chat.js';
 import { openDb } from '../src/db/index.js';
 import { accounts, rustState, serverPlayers, servers } from '../src/db/schema.js';
 import type {
@@ -18,7 +18,16 @@ const MIN = 60_000;
 const FP = 'aa:01';
 const body = { type: 'alarm', id: 'r1', name: 'Srv' };
 
-function setup(opts: { history?: HistoryEntry[]; aliveAt?: number; failSends?: number; failConnect?: boolean } = {}) {
+function setup(
+  opts: {
+    history?: HistoryEntry[];
+    aliveAt?: number;
+    failSends?: number;
+    failConnect?: boolean;
+    serverName?: string;
+    slowFail?: boolean;
+  } = {},
+) {
   const db = openDb(':memory:');
   db.insert(accounts)
     .values({
@@ -31,7 +40,9 @@ function setup(opts: { history?: HistoryEntry[]; aliveAt?: number; failSends?: n
       linkedAt: 1,
     })
     .run();
-  db.insert(servers).values({ relayId: 'r1', name: 'Srv' }).run();
+  db.insert(servers)
+    .values({ relayId: 'r1', name: opts.serverName ?? 'Srv' })
+    .run();
   db.insert(serverPlayers).values({ fingerprint: FP, relayId: 'r1', playerId: '1', playerToken: '2' }).run();
   db.insert(rustState).values({ key: 'activeServer', value: 'r1' }).run();
   if (opts.aliveAt !== undefined)
@@ -41,12 +52,20 @@ function setup(opts: { history?: HistoryEntry[]; aliveAt?: number; failSends?: n
   const time = { t: T0 + 10 * MIN };
   const sent: { channelId: number; content: string }[] = [];
   let failSends = opts.failSends ?? 0;
+  let sendCalls = 0;
+  let releaseFirst: () => void = () => {};
+  const firstGate = new Promise<void>((r) => (releaseFirst = r));
+  let onMessage: (m: ChatMessage) => void = () => {};
   const chat: ChatPort = {
     connect: async () => {
       if (opts.failConnect) throw new Error('connect');
     },
     close: async () => {},
     send: async (channelId, content) => {
+      if (opts.slowFail && sendCalls++ === 0) {
+        await firstGate;
+        throw new Error('send');
+      }
       if (failSends-- > 0) throw new Error('send');
       sent.push({ channelId, content });
       return sent.length;
@@ -54,10 +73,12 @@ function setup(opts: { history?: HistoryEntry[]; aliveAt?: number; failSends?: n
     edit: async () => {},
     openDm: async () => 9,
     memberName: () => 'A',
-    memberRole: () => 'user',
+    memberRole: () => 'admin',
     channels: () => [{ id: 20, name: 'rust-alarme', kind: 'text' }],
     onChannels: () => {},
-    onMessage: () => {},
+    onMessage: (cb) => {
+      onMessage = cb;
+    },
     onStatus: () => {},
   };
   let onPush: (p: PushNotification) => void = () => {};
@@ -81,7 +102,8 @@ function setup(opts: { history?: HistoryEntry[]; aliveAt?: number; failSends?: n
   const app = createApp({ chat, db, auth, push, relay, version: '1', now: () => time.t, log: () => {} });
   const fire = (id: string, message: string) => onPush({ id, channel: 'alarm', title: 'Alarm', message, body });
   const alive = () => db.select().from(rustState).where(eq(rustState.key, 'aliveAt')).get()?.value;
-  return { app, time, sent, fire, alive };
+  const say = (content: string) => onMessage({ channelId: 5, messageId: 1, author: FP, content, dm: false });
+  return { app, time, sent, fire, alive, say, releaseFirst: () => releaseFirst(), sendCalls: () => sendCalls };
 }
 
 describe('RCP-0005 Fix-Runde 2', () => {
@@ -100,6 +122,29 @@ describe('RCP-0005 Fix-Runde 2', () => {
     expect(env.sent).toHaveLength(0);
     env.time.t += 20_000;
     env.fire('p2', 'Angriff');
+    await vi.waitFor(() => expect(env.sent).toHaveLength(1));
+    expect(env.sent[0]!.content).toContain(`<@${FP}>`);
+    await env.app.stop();
+  });
+
+  it('Servername mit Erwähnung bleibt beim Test-Alarm ohne Erwähnung', async () => {
+    const env = setup({ serverName: 'Srv <@evil:99>' });
+    await env.app.start();
+    env.say('!rust alarm test');
+    await vi.waitFor(() => expect(env.sent.length).toBeGreaterThan(0));
+    expect(env.sent[0]!.content).toContain('TEST');
+    expect(env.sent[0]!.content).not.toContain('<@evil:99>');
+    await env.app.stop();
+  });
+
+  it('Auslösung während der gescheiterten ersten Zustellung wird neu zugestellt', async () => {
+    const env = setup({ slowFail: true });
+    await env.app.start();
+    env.fire('p1', 'Angriff');
+    await vi.waitFor(() => expect(env.sendCalls()).toBe(1));
+    env.time.t += 20_000;
+    env.fire('p2', 'Angriff');
+    env.releaseFirst();
     await vi.waitFor(() => expect(env.sent).toHaveLength(1));
     expect(env.sent[0]!.content).toContain(`<@${FP}>`);
     await env.app.stop();

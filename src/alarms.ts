@@ -189,7 +189,11 @@ export function createAlarms(opts: {
       })
       .then((sent) => {
         // nichts zugestellt: die nächste Auslösung soll es erneut versuchen
-        if (sent.length === 0 && counted.get(key) === entry) counted.delete(key);
+        if (sent.length === 0 && counted.get(key) === entry) {
+          counted.delete(key);
+          // Auslösungen während der gescheiterten Zustellung nicht verlieren: neue Nachricht
+          if (entry.count > 1) handlePush(account, p, entry.last);
+        }
         return sent;
       });
   }
@@ -209,7 +213,7 @@ export function createAlarms(opts: {
     async test(relayId, name) {
       const { fingerprints, online } = await mentions(relayId);
       const content = body(
-        `TEST – Raid-Alarm: Test auf ${name}`,
+        `TEST – Raid-Alarm: Test auf ${safe(name, 100)}`,
         'Das ist ein Test, kein Angriff.',
         now(),
         fingerprints,
@@ -262,7 +266,11 @@ export function createAlarms(opts: {
     startAlive() {
       if (aliveStopped) return;
       aliveStarted = true;
-      writeAlive();
+      try {
+        writeAlive();
+      } catch (e) {
+        failed('Lebendmarke')(e);
+      }
       aliveTimer = setInterval(() => {
         try {
           writeAlive();
