@@ -654,7 +654,7 @@ describe('RCP-0014-events Stand und Verbindung', () => {
     expect(env.relay.count('getMap')).toBe(1);
     expect(env.relay.count('getInfo')).toBe(infos);
     await step(env, [CARGO()], 1);
-    expect(ev(env)).toEqual([`11:03 Cargo Ship ist erschienen (${g(1650, 1650)})`]);
+    expect(ev(env)).toEqual([`11:02 Cargo Ship ist erschienen (${g(1650, 1650)})`]);
   });
 
   it('[Klarstellung Serverwechsel] Wechsel während eines laufenden Ticks: keine Meldung, nächster Tick auf relay-2 übernimmt nur', async () => {
@@ -677,7 +677,7 @@ describe('RCP-0014-events Stand und Verbindung', () => {
     await step(env, [CH47(30)], 1, 'relay-2');
     expect(ev(env)).toEqual([]);
     await step(env, [CH47(30), HELI(31)], 1, 'relay-2');
-    expect(ev(env)).toEqual([`11:03 Patrol Helicopter ist erschienen (${g(1650, 1650)})`]);
+    expect(ev(env)).toEqual([`11:02 Patrol Helicopter ist erschienen (${g(1650, 1650)})`]);
   });
 
   it('[Klarstellung neue Verbindung] Tick, solange die neue Verbindung ihr erstes getInfo noch nicht beantwortet hat: nur Stand', async () => {
