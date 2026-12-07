@@ -174,6 +174,10 @@ class FakeRelay {
   failMap = false;
   failInfo = false;
   failMarkers = false;
+  /** hält getMapMarkers von relay-1 bis zum Auflösen zurück */
+  holdMarkers: Promise<void> | null = null;
+  /** hält das erste getInfo jeder ab dieser Nummer geöffneten Verbindung zurück */
+  holdHandshake: { fromConn: number; promise: Promise<void> } | null = null;
   count(key: string) {
     return this.conns.flatMap((c) => c.requests).filter((r) => key in r).length;
   }
@@ -185,6 +189,9 @@ class FakeRelay {
       request: async (body: Record<string, unknown>) => {
         c.requests.push(body);
         if ('getInfo' in body) {
+          const h = this.holdHandshake;
+          if (h && this.conns.indexOf(c) >= h.fromConn && c.requests.filter((r) => 'getInfo' in r).length === 1)
+            await h.promise;
           if (this.failInfo) throw new RustPlusError('UNAVAILABLE', 'info kaputt');
           return {
             seq: 1,
@@ -206,6 +213,7 @@ class FakeRelay {
           return { seq: 4, map: { width: this.mapSize, height: this.mapSize, monuments: this.monuments } };
         }
         if ('getMapMarkers' in body) {
+          if (this.holdMarkers && opts.serverId === 'relay-1') await this.holdMarkers;
           if (this.failMarkers) throw new RustPlusError('UNAVAILABLE', 'marker kaputt');
           return { seq: 5, mapMarkers: { markers: structuredClone(this.markers[opts.serverId] ?? []) } };
         }
@@ -550,7 +558,7 @@ describe('RCP-0014-events Stand und Verbindung', () => {
     expect(ev(env)).toEqual([]);
     expect(env.relay.count('getMap')).toBe(2);
     await step(env, [HELI(2), CARGO(1, 1650, 1650)], 1);
-    expect(ev(env)).toEqual([`11:03 Cargo Ship ist erschienen (${g(1650, 1650, 4500)})`]);
+    expect(ev(env)).toEqual([`11:02 Cargo Ship ist erschienen (${g(1650, 1650, 4500)})`]);
   }, 20000);
 
   it('[AK Erster Stand] nach Serverwechsel: Stand des neuen Servers ohne Meldung, danach Ereignisse dort', async () => {
@@ -604,7 +612,7 @@ describe('RCP-0014-events Stand und Verbindung', () => {
     await step(env, [CARGO()], 1);
     expect(ev(env)).toEqual([]);
     await step(env, [CARGO(), CH47()], 1);
-    expect(ev(env)).toEqual([`11:03 Chinook ist erschienen (${g(1650, 1650)})`]);
+    expect(ev(env)).toEqual([`11:02 Chinook ist erschienen (${g(1650, 1650)})`]);
   });
 
   it('[Schnittstelle Tick] getInfo wirft: Abbruch mit Log events, keine Markerabfrage', async () => {
@@ -631,6 +639,69 @@ describe('RCP-0014-events Stand und Verbindung', () => {
     await step(env, [CARGO()], 5);
     expect(ev(env)).toEqual([`11:05 Cargo Ship ist erschienen (${g(1650, 1650)})`]);
   });
+
+  it('[Klarstellung getMapMarkers] Abfragefehler: Log events „Abfrage fehlgeschlagen“, getMap/getInfo nicht erneut, danach normal', async () => {
+    const logs: string[] = [];
+    const env = await boot({ logs });
+    await baseline(env, []);
+    const infos = env.relay.count('getInfo');
+    env.relay.failMarkers = true;
+    await env.app.eventsTick().catch(() => {});
+    await settle();
+    expect(logs.some((l) => l.includes('events') && l.includes('Abfrage fehlgeschlagen'))).toBe(true);
+    env.relay.failMarkers = false;
+    await step(env, [], 1);
+    expect(env.relay.count('getMap')).toBe(1);
+    expect(env.relay.count('getInfo')).toBe(infos);
+    await step(env, [CARGO()], 1);
+    expect(ev(env)).toEqual([`11:03 Cargo Ship ist erschienen (${g(1650, 1650)})`]);
+  });
+
+  it('[Klarstellung Serverwechsel] Wechsel während eines laufenden Ticks: keine Meldung, nächster Tick auf relay-2 übernimmt nur', async () => {
+    const env = await boot();
+    env.relay.markers['relay-2'] = [CH47(30)];
+    await baseline(env, [], [SRV1, SRV2]);
+    let release!: () => void;
+    env.relay.holdMarkers = new Promise<void>((r) => (release = r));
+    env.relay.markers['relay-1'] = [CARGO(1)];
+    const pending = env.app.eventsTick().catch(() => {});
+    await settle();
+    env.chat.say('!rust server use 2', ADMIN, false, CH);
+    await vi.waitFor(() => expect(env.relay.open().some((c) => c.opts.serverId === 'relay-2')).toBe(true));
+    await settle();
+    env.relay.holdMarkers = null;
+    release();
+    await pending;
+    await settle();
+    expect(ev(env)).toEqual([]);
+    await step(env, [CH47(30)], 1, 'relay-2');
+    expect(ev(env)).toEqual([]);
+    await step(env, [CH47(30), HELI(31)], 1, 'relay-2');
+    expect(ev(env)).toEqual([`11:03 Patrol Helicopter ist erschienen (${g(1650, 1650)})`]);
+  });
+
+  it('[Klarstellung neue Verbindung] Tick, solange die neue Verbindung ihr erstes getInfo noch nicht beantwortet hat: nur Stand', async () => {
+    const env = await boot();
+    await baseline(env, [CARGO(1)]);
+    let release!: () => void;
+    env.relay.holdHandshake = { fromConn: env.relay.conns.length, promise: new Promise<void>((r) => (release = r)) };
+    const before = env.relay.conns.length;
+    env.relay.open()[0]!.events.status('closed', 'wipe');
+    await vi.waitFor(() => expect(env.relay.conns.length).toBeGreaterThan(before), { timeout: 12000 });
+    await settle();
+    env.relay.markers['relay-1'] = [HELI(2)]; // anderer Bestand als vor dem Abbruch
+    env.time.t += 60 * SEC;
+    await env.app.eventsTick().catch(() => {});
+    await settle();
+    expect(ev(env)).toEqual([]);
+    release();
+    await settle();
+    await step(env, [HELI(2)], 1);
+    expect(ev(env)).toEqual([]);
+    await step(env, [HELI(2), CH47(3)], 1);
+    expect(ev(env)).toHaveLength(1);
+    expect(ev(env)[0]).toMatch(/Chinook ist erschienen/);
+  }, 20000);
 });
 
 describe('RCP-0014-events Kanal', () => {
@@ -652,7 +723,7 @@ describe('RCP-0014-events Kanal', () => {
     await baseline(env, []);
     env.chat.failSend.add(EV);
     await step(env, [CARGO()], 5);
-    expect(logs.some((l) => l.includes('events'))).toBe(true);
+    expect(logs.some((l) => l.includes('events') && l.includes('Senden fehlgeschlagen'))).toBe(true);
     env.chat.failSend.clear();
     await step(env, [CARGO()], 5);
     expect(ev(env)).toEqual([]);
