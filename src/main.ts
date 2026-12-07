@@ -3,9 +3,11 @@ import path from 'node:path';
 import { createApp } from './app.js';
 import { ConfigError, loadConfig } from './config.js';
 import { openDb } from './db/index.js';
+import { log } from './log.js';
 import { PiscordChat } from './piscord-chat.js';
+import { FacepunchAuth, FacepunchPush } from './rustplus/facepunch.js';
 
-const log = (area: string, text: string) => process.stdout.write(`${new Date().toISOString()} ${area}: ${text}\n`);
+const TICK_INTERVAL_MS = 10 * 60_000;
 
 let config;
 try {
@@ -21,8 +23,15 @@ const { version } = JSON.parse(readFileSync(new URL('../package.json', import.me
 };
 
 // Schlüsseldatei und Datenbank nur für den Dienst-Benutzer lesbar
-mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
-chmodSync(config.dataDir, 0o700);
+try {
+  mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
+  chmodSync(config.dataDir, 0o700);
+} catch (e) {
+  process.stderr.write(
+    `Konfigurationsfehler: RC_DATA_DIR "${config.dataDir}" ist nicht nutzbar: ${(e as Error).message}\n`,
+  );
+  process.exit(2);
+}
 
 const db = openDb(path.join(config.dataDir, 'rust-companion.sqlite'));
 const chat = new PiscordChat({
@@ -31,11 +40,15 @@ const chat = new PiscordChat({
   botCode: config.botCode,
   log,
 });
-const app = createApp({ chat, version, log: (line) => process.stdout.write(`${line}\n`) });
+const app = createApp({ chat, db, auth: new FacepunchAuth(), push: new FacepunchPush(), version });
+const tickTimer = setInterval(() => {
+  app.tick().catch((e: unknown) => log('app', `Prüfung der Kopplungen fehlgeschlagen: ${String(e)}`));
+}, TICK_INTERVAL_MS);
 
 let stopping = false;
 async function shutdown(code: number): Promise<never> {
   stopping = true;
+  clearInterval(tickTimer);
   try {
     await app.stop();
     db.$client.close();
