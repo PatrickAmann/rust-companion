@@ -925,6 +925,8 @@ describe('RCP-0015-geraete Nachrichten', () => {
     ).toEqual(before);
     // je gemerkter Nachricht ist ein Bearbeiten erlaubt
     expect(env2.chat.edits.every((e) => before.includes(e.messageId))).toBe(true);
+    expect(new Set(env2.chat.edits.map((e) => e.messageId)).size).toBe(env2.chat.edits.length);
+    expect(env2.chat.edits.length).toBeLessThanOrEqual(before.length);
     env2.relay.entities['relay-1']![String(SW)]!.payload.value = true;
     await env2.app.devicesTick();
     expect(env2.chat.sent).toEqual([]);
@@ -933,6 +935,11 @@ describe('RCP-0015-geraete Nachrichten', () => {
     expect(last.messageId).toBe(first);
     expect(last.extra?.cards?.[0] ? fieldsOf(last.extra.cards[0]).Zustand : last.content).toMatch(/an/);
     expect(fieldsOf(cardOf(env2, 1)).Zustand).toBe('an');
+    // Druck auf die gemerkte Nachricht (message_id aus der DB) schaltet genau einmal
+    const iid = env2.chat.press(ALICE, first, `geraet:${SW}:an`);
+    const reply = await respondText(env2, iid);
+    expect(reply).not.toBe('Gerät unbekannt.');
+    expect(env2.relay.count('setEntityValue')).toBe(1);
   });
 
   it('[AK Gelöschte Nachricht] gemerkte Nachricht fehlt (NOT_FOUND): neu gesendet, danach diese bearbeitet', async () => {
@@ -978,7 +985,10 @@ describe('RCP-0015-geraete Nachrichten', () => {
 
   it('[AK Kanalwechsel] Löschen der alten Nachricht mit NOT_FOUND ist ok', async () => {
     const env = await ready({ caps: CARDS });
-    for (const m of env.chat.live(GER)) env.chat.gone.add(m.id);
+    for (const m of env.chat.live(GER)) {
+      env.chat.gone.add(m.id);
+      env.chat.store.delete(m.id);
+    }
     env.chat.say('!rust setup geraete', ADMIN, false, GER2);
     await vi.waitFor(() => expect(env.app.channelFor('geraete')).toBe(GER2));
     await settle();
@@ -1003,10 +1013,14 @@ describe('RCP-0015-geraete Nachrichten', () => {
 
   it('[AK Moduswechsel] Löschen der alten Nachricht mit NOT_FOUND ist ok', async () => {
     const env = await ready({ caps: CARDS_BTN });
-    for (const m of env.chat.live(GER)) env.chat.gone.add(m.id);
+    for (const m of env.chat.live(GER)) {
+      env.chat.gone.add(m.id);
+      env.chat.store.delete(m.id);
+    }
     env.chat.caps = new Set();
     await env.app.devicesTick();
     expect(rows(env.file)[0]).toMatchObject({ display: 'text' });
+    expect(env.chat.live(GER)).toHaveLength(3);
     expect(msgOf(env, 1).cards).toBeUndefined();
   });
 
