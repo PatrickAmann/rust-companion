@@ -38,6 +38,10 @@ interface Stored {
   cards?: Card[];
   /** Gesendeter Text bei Textdarstellung */
   content?: string;
+  /** Alte Nachrichten, die nicht gelöscht werden konnten; jeder Tick versucht es erneut */
+  stale?: number[];
+  /** Zuletzt eingetragener Grund (Bearbeitung ohne Verbindung) */
+  why?: string;
 }
 
 export interface MapModule {
@@ -145,24 +149,6 @@ export function createMap(opts: {
     return { channelId, messageId, content };
   }
 
-  async function command(channelId: number): Promise<void> {
-    const server = servers.active();
-    const connectionId = servers.connectionId();
-    if (!server || !servers.connected() || connectionId === undefined) {
-      await chat.send(channelId, `Keine Karte: ${reason()}`);
-      return;
-    }
-    let jpg: Uint8Array;
-    try {
-      jpg = await render(connectionId);
-    } catch (e) {
-      log('map', `Bild fehlgeschlagen: ${String(e)}`);
-      await chat.send(channelId, 'Keine Karte: Server antwortet nicht');
-      return;
-    }
-    await post(channelId, jpg, neutral(server.name, 100));
-  }
-
   const readStored = (): Stored | undefined => {
     const raw = db.select().from(rustState).where(eq(rustState.key, STATE_KEY)).get()?.value;
     if (!raw) return undefined;
@@ -184,27 +170,78 @@ export function createMap(opts: {
     return code === 'NOT_FOUND' || code === 'FORBIDDEN';
   };
 
+  /** Löscht eine Nachricht; `false`, wenn sie noch existieren könnte */
+  async function remove(messageId: number): Promise<boolean> {
+    try {
+      await chat.delete(messageId);
+      return true;
+    } catch (e) {
+      if (gone(e)) return true;
+      log('map', `Nachricht ${messageId} nicht gelöscht: ${String(e)}`);
+      return false;
+    }
+  }
+
+  /** Neues Bild in den Kanal `info`, danach die alte Nachricht löschen und die neue merken */
+  async function publish(channelId: number, jpg: Uint8Array, server: { relayId: string; name: string }): Promise<void> {
+    const old = readStored();
+    const sent = await post(channelId, jpg, neutral(server.name, 100));
+    const stale = old?.stale ?? [];
+    if (old && !(await remove(old.messageId))) stale.push(old.messageId);
+    store({ ...sent, relayId: server.relayId, ...(stale.length > 0 && { stale }) });
+  }
+
+  async function commandRun(channelId: number): Promise<void> {
+    const server = servers.active();
+    const connectionId = servers.connectionId();
+    if (!server || !servers.connected() || connectionId === undefined) {
+      await chat.send(channelId, `Keine Karte: ${reason()}`);
+      return;
+    }
+    let jpg: Uint8Array;
+    try {
+      jpg = await render(connectionId);
+    } catch (e) {
+      log('map', `Bild fehlgeschlagen: ${String(e)}`);
+      await chat.send(channelId, 'Keine Karte: Server antwortet nicht');
+      return;
+    }
+    try {
+      // Im Kanal `info` wird das dortige Bild erneuert statt ein zweites zu senden
+      if (channelId === channelFor()) await publish(channelId, jpg, server);
+      else await post(channelId, jpg, neutral(server.name, 100));
+    } catch (e) {
+      log('map', `Hochladen fehlgeschlagen: ${String(e)}`);
+      await chat.send(channelId, 'Keine Karte: Hochladen fehlgeschlagen');
+    }
+  }
+
   async function run(): Promise<void> {
     const channelId = channelFor();
+    if (channelId === undefined) return;
+    let stored = readStored();
+    if (stored?.stale?.length) {
+      const left: number[] = [];
+      for (const id of stored.stale) if (!(await remove(id))) left.push(id);
+      const { stale: _, ...rest } = stored;
+      stored = { ...rest, ...(left.length > 0 && { stale: left }) };
+      store(stored);
+    }
     const server = servers.active();
-    if (channelId === undefined || !server) return;
-    const stored = readStored();
     const connectionId = servers.connectionId();
 
-    if (!servers.connected() || connectionId === undefined) {
+    if (!server || !servers.connected() || connectionId === undefined) {
       if (!stored) return;
       const why = neutral(reason(), 200);
+      if (stored.why === why) return;
       try {
         if (stored.cards) {
           const cards = fitCards(
-            stored.cards.map((c) => ({
-              ...c,
-              fields: [{ name: 'Rust+', value: why }],
-              tone: 'warning' as const,
-            })),
+            stored.cards.map((c) => ({ ...c, fields: [{ name: 'Rust+', value: why }], tone: 'warning' as const })),
           );
           await chat.edit(stored.messageId, '', { cards });
         } else await chat.edit(stored.messageId, `${stored.content ?? 'Karte'}\nRust+: ${why}`);
+        store({ ...stored, why });
       } catch (e) {
         if (!gone(e)) throw e;
         log('map', `Nachricht fehlt: ${String(e)}`);
@@ -221,23 +258,17 @@ export function createMap(opts: {
     }
     // Der Server kann während der Abfrage gewechselt haben: dann kommt der nächste Tick
     if (servers.active()?.relayId !== server.relayId) return;
-    const sent = await post(channelId, jpg, neutral(server.name, 100));
-    store({ ...sent, relayId: server.relayId });
-    if (stored) {
-      try {
-        await chat.delete(stored.messageId);
-      } catch (e) {
-        if (!gone(e)) log('map', `Alte Nachricht nicht gelöscht: ${String(e)}`);
-      }
-    }
+    await publish(channelId, jpg, server);
   }
 
+  const enqueue = (task: () => Promise<void>) => {
+    const result = queue.then(task);
+    queue = result.catch(() => {});
+    return result;
+  };
+
   return {
-    command,
-    tick() {
-      const result = queue.then(run);
-      queue = result.catch(() => {});
-      return result;
-    },
+    command: (channelId) => enqueue(() => commandRun(channelId)),
+    tick: () => enqueue(run),
   };
 }

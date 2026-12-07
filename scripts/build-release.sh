@@ -48,8 +48,15 @@ find "$sqlite/prebuilds" -type f ! -name linux-x64.node -delete
 for dir in "$pkg"/node_modules/.pnpm/@napi-rs+canvas-*; do
   [[ $dir == *@napi-rs+canvas-linux-x64-gnu@* ]] || rm -rf "$dir"
 done
-find "$pkg/node_modules/@napi-rs/canvas/node_modules/@napi-rs" -mindepth 1 -maxdepth 1 ! -name 'canvas-linux-x64-gnu' -exec rm -rf {} + 2>/dev/null || true
-(cd "$pkg" && node -e "require('@napi-rs/canvas').createCanvas(1, 1)")
+find "$pkg/node_modules/.pnpm" -path '*/node_modules/@napi-rs/canvas-*' -type l ! -name canvas-linux-x64-gnu -delete
+# Render once from dist/: loads the binary and the font from assets/.
+(cd "$pkg" && node --input-type=module -e "
+import { createCanvas } from '@napi-rs/canvas';
+import { renderMap } from './dist/mapimage.js';
+const jpg = await createCanvas(1, 1).encode('jpeg', 80);
+const out = await renderMap({ jpg, width: 1, height: 1, oceanMargin: 0, mapSize: 1000, team: [{ name: 'Smoke', x: 500, y: 500, online: true, alive: true }], markers: [] });
+if (out[0] !== 0xff) throw new Error('no jpeg');
+")
 
 mkdir -p "$out"
 # Reproducible archive: sorted entries, fixed owner, commit time as mtime, no gzip timestamp.

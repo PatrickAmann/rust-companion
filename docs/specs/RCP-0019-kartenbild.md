@@ -72,6 +72,15 @@ Wo finde ich: Die Karte, die Playerliste und die anderen Features?
 
 - `assets/` kommt mit in den Tarball; von `@napi-rs/canvas` bleibt nur das Paket für `linux-x64-gnu`. Der Smoke-Test im Skript lädt `@napi-rs/canvas` einmal.
 
+**Klarstellungen nach dem Review (2026-12-07)**
+
+- `!rust karte` steht in `!rust help` (Gruppe Server).
+- Kann die alte Kartennachricht im Kanal `info` nicht gelöscht werden (anderer Fehler als `NOT_FOUND`/`FORBIDDEN`), merkt der Bot sie und versucht es bei jedem Tick erneut, bis sie weg ist; es bleibt am Ende genau ein Kartenbild.
+- `!rust karte` und der Tick laufen nacheinander (eine Warteschlange, immer nur ein Bild gleichzeitig in Arbeit).
+- `!rust karte` im Kanal `info` sendet kein zweites Bild, sondern erneuert dort das Kartenbild (wie ein Tick).
+- Ohne aktiven Server wird die gemerkte Kartennachricht wie ohne Verbindung mit dem Grund bearbeitet; ohne Verbindung wird nur bearbeitet, wenn sich der Grund ändert.
+- Scheitert Hochladen oder Senden bei `!rust karte`, antwortet der Bot `Keine Karte: Hochladen fehlgeschlagen`.
+
 **Tests**
 
 - `renderMap` mit kleinem synthetischem JPEG: Ergebnis ist ein gültiges JPEG mit erwarteter Größe; an der Position eines Team-Mitglieds bzw. Markers unterscheidet sich die Farbe vom Hintergrund; Verkleinerung über 2048 px.

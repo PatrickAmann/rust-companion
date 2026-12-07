@@ -1,4 +1,5 @@
 // Kartenbild: Rust+-Karte mit Raster, Team und Markern (@napi-rs/canvas).
+import { fileURLToPath } from 'node:url';
 import { createCanvas, GlobalFonts, loadImage, type SKRSContext2D } from '@napi-rs/canvas';
 import { printable } from './rustplus/ports.js';
 import { gridLabel } from './team.js';
@@ -42,7 +43,7 @@ const MARKER_STYLE: Record<MapMarker['kind'], { label: string; color: string }> 
 let fontRegistered = false;
 function registerFont(): void {
   if (fontRegistered) return;
-  const path = new URL('../assets/fonts/DejaVuSans-Bold.ttf', import.meta.url).pathname;
+  const path = fileURLToPath(new URL('../assets/fonts/DejaVuSans-Bold.ttf', import.meta.url));
   if (!GlobalFonts.registerFromPath(path, FONT)) throw new Error(`Schrift nicht ladbar: ${path}`);
   fontRegistered = true;
 }
