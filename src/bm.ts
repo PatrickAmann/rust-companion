@@ -38,6 +38,8 @@ interface Snapshot {
   relayId: string;
   bmId: string;
   serverName: string;
+  ip?: string;
+  queryPort?: number;
   at: number;
   /** nach Sitzungsdauer absteigend (Nummern von `!rust players`) */
   players: (BmOnlinePlayer & { since: number; known: boolean })[];
@@ -62,6 +64,8 @@ export interface BmModule {
   trackedCards(): Card[] | undefined;
   /** Gegner-Zeilen für Raid-Alarme (RCP-0009); liest nur den letzten Stand, fragt nichts ab */
   alarmLines(relayId: string, at: number, hhmm: (ms: number) => string): string[];
+  /** IP und Query-Port aus dem letzten erfolgreichen Abruf; nur für den aktiven Server mit Zuordnung, ohne Anfrage */
+  address(relayId: string): { ip: string; queryPort: number } | undefined;
 }
 
 /** Teilt `<ref> [<rest>]`; `ref` darf in Anführungszeichen stehen (Namen mit Leerzeichen). */
@@ -255,6 +259,8 @@ export function createBm(opts: {
         relayId: server.relayId,
         bmId: mapping.bmId,
         serverName: safe(result.server.name, 100),
+        ip: result.server.ip,
+        queryPort: result.server.queryPort,
         at,
         players,
       };
@@ -343,6 +349,12 @@ export function createBm(opts: {
   return {
     poll,
     settled: () => queue,
+
+    address(relayId) {
+      const s = data();
+      if (!s || s.relayId !== relayId || !s.ip || !s.queryPort) return undefined;
+      return { ip: s.ip, queryPort: s.queryPort };
+    },
 
     statusLine() {
       if (!bm) return 'Battlemetrics: nicht eingerichtet';

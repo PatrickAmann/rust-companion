@@ -7,6 +7,7 @@ import {
   printable,
   type HistoryEntry,
   type RelayConnection,
+  RustPlusError,
   type RustPlusAuth,
   type RustPlusRelay,
 } from './rustplus/ports.js';
@@ -48,6 +49,8 @@ export interface ServerLink {
   reselect(): void;
   /** Zeilen für `!rust status` */
   statusLines(): string[];
+  /** Schickt einen `AppRequest` über die Verbindung zum aktiven Server; ohne Verbindung `RustPlusError('UNAVAILABLE')` */
+  request(body: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** Besteht die Verbindung zum aktiven Server? */
   connected(): boolean;
   stop(): void;
@@ -61,8 +64,10 @@ export function createServerLink(opts: {
   log: Log;
   memberName: (fingerprint: string) => string | undefined;
   formatDuration: (ms: number) => string;
+  /** nach jeder erfolgreichen Verbindung (Antwort auf `getInfo`) */
+  onConnected?: () => void;
 }): ServerLink {
-  const { db, auth, relay, now, log, memberName, formatDuration } = opts;
+  const { db, auth, relay, now, log, memberName, formatDuration, onConnected } = opts;
 
   let stopped = false;
   let generation = 0;
@@ -224,6 +229,7 @@ export function createServerLink(opts: {
                   if (!info) return onClosed('Server antwortet nicht');
                   attempt = 0;
                   players = { players: Number(info.players ?? 0), maxPlayers: Number(info.maxPlayers ?? 0) };
+                  onConnected?.();
                 },
                 (e: unknown) => {
                   if (gen !== generation || ended) return;
@@ -343,6 +349,10 @@ export function createServerLink(opts: {
       reselect();
     },
     reselect: () => reselect(),
+    async request(body) {
+      if (!conn || connectedAt === undefined) throw new RustPlusError('UNAVAILABLE', 'nicht verbunden');
+      return conn.request(body);
+    },
     connected: () => connectedAt !== undefined && activeServer() !== undefined && pickTarget() !== undefined,
     statusLines() {
       const server = activeServer();

@@ -14,6 +14,9 @@ export interface BmServer {
   name: string;
   players: number;
   maxPlayers: number;
+  ip?: string;
+  /** A2S-Port (`attributes.portQuery`) */
+  queryPort?: number;
 }
 
 export interface BmOnlinePlayer {

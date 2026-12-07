@@ -36,11 +36,15 @@ const time = (v: unknown) => {
 };
 
 function toServer(r: Resource): BmServer {
+  const ip = str(r.attributes?.ip);
+  const queryPort = num(r.attributes?.portQuery);
   return {
     id: str(r.id),
     name: str(r.attributes?.name),
     players: num(r.attributes?.players),
     maxPlayers: num(r.attributes?.maxPlayers),
+    ...(ip ? { ip } : {}),
+    ...(queryPort > 0 ? { queryPort } : {}),
   };
 }
 
