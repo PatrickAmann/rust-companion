@@ -7,7 +7,7 @@ import { createApp } from '../src/app.js';
 import type { ChatMessage, ChatPort } from '../src/chat.js';
 import { openDb } from '../src/db/index.js';
 import { RustPlusError } from '../src/rustplus/ports.js';
-import type { RustPlusAuth, RustPlusPush } from '../src/rustplus/ports.js';
+import type { PushNotification, RustPlusAuth, RustPlusPush } from '../src/rustplus/ports.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const DAY = 86_400_000;
@@ -90,18 +90,27 @@ class FakeAuth implements RustPlusAuth {
 class FakePush implements RustPlusPush {
   registered: string[] = [];
   unregistered: { token: string; creds: unknown }[] = [];
-  listening: { creds: unknown; stopped: number }[] = [];
+  listening: {
+    creds: unknown;
+    opts: { persistentIds: string[] };
+    onPush: (p: PushNotification) => void;
+    stopped: number;
+  }[] = [];
+  hangRegister = false;
+  hangListen = false;
   private n = 0;
   async register(token: string) {
     this.registered.push(token);
+    if (this.hangRegister) return new Promise<never>(() => {});
     return { marker: `PUSHCRED-${++this.n}-${token}` };
   }
   async unregister(token: string, creds: unknown) {
     this.unregistered.push({ token, creds });
   }
-  async listen(creds: unknown) {
-    const l = { creds, stopped: 0 };
+  async listen(creds: unknown, opts: { persistentIds: string[] }, onPush: (p: PushNotification) => void) {
+    const l = { creds, opts, onPush, stopped: 0 };
     this.listening.push(l);
+    if (this.hangListen) return new Promise<never>(() => {});
     return {
       stop: async () => {
         l.stopped++;
@@ -127,10 +136,16 @@ function newDbFile() {
   return path.join(mkdtempSync(path.join(tmpdir(), 'rc-0002-')), 'rc.sqlite');
 }
 
-async function boot(file: string, time: { t: number }, logs: string[] = []) {
+async function boot(
+  file: string,
+  time: { t: number },
+  logs: string[] = [],
+  configure: (push: FakePush) => void = () => {},
+) {
   const chat = new FakeChat();
   const auth = new FakeAuth();
   const push = new FakePush();
+  configure(push);
   const app = createApp({
     chat,
     version: '1.0.0',
@@ -461,5 +476,113 @@ describe('RCP-0002 Nicht-Befehle', () => {
     await sleep(50);
     expect(env.auth.exchanged).toHaveLength(0);
     expect(env.chat.sent).toHaveLength(0);
+  });
+});
+
+const pushMsg = (id: string): PushNotification => ({ id, channel: 'c', title: 't', message: 'm', body: {} });
+
+describe('RCP-0002 Fix-Runde: hängende Ports', () => {
+  it('[AK hängender Port] hängendes register blockiert andere Befehle', async () => {
+    const env = await setup();
+    env.push.hangRegister = true;
+    env.chat.say(CODE_A, ALICE, true);
+    await sleep(30);
+    env.chat.say('!rust accounts', BOB);
+    const ch = await reply(env, 1, CHANNEL);
+    expect(ch.at(-1)).toContain('keine');
+    env.chat.say('!rust unlink', BOB);
+    const ch2 = await reply(env, 2, CHANNEL);
+    expect(ch2.at(-1)).toContain('nicht gekoppelt');
+  });
+
+  it('[AK hängender Port] hängendes listen beim Koppeln blockiert keine Befehle', async () => {
+    const env = await setup();
+    env.push.hangListen = true;
+    env.chat.say(CODE_A, ALICE, true);
+    await vi.waitFor(() => expect(env.push.listening).toHaveLength(1));
+    env.chat.say('!rust accounts', BOB);
+    const ch = await reply(env, 1, CHANNEL);
+    expect(ch.at(-1)).toBeTruthy();
+    env.chat.say('!rust link', BOB);
+    const dm = await reply(env, 1, DM_CHANNEL[BOB]!);
+    expect(dm[0]).toContain(LOGIN_URL);
+  });
+
+  it('[AK hängender Port] hängendes listen beim Start blockiert keine Befehle', async () => {
+    const env = await setup();
+    await pair(env);
+    await env.app.stop();
+    const again = await boot(env.file, env.time, [], (p) => {
+      p.hangListen = true;
+    });
+    await vi.waitFor(() => expect(again.push.listening).toHaveLength(1));
+    const list = await accounts(again);
+    expect(list).toContain('SteamAlice');
+  });
+});
+
+describe('RCP-0002 Fix-Runde: Push-IDs', () => {
+  it('[AK Push-IDs] gespeicherte IDs gehen nach Neustart als persistentIds an listen', async () => {
+    const env = await setup();
+    await pair(env);
+    expect(env.push.listening[0]!.opts.persistentIds).toEqual([]);
+    env.push.listening[0]!.onPush(pushMsg('id-1'));
+    env.push.listening[0]!.onPush(pushMsg('id-2'));
+    await sleep(50);
+    await env.app.stop();
+    const again = await boot(env.file, env.time);
+    expect(again.push.listening).toHaveLength(1);
+    expect([...again.push.listening[0]!.opts.persistentIds].sort()).toEqual(['id-1', 'id-2']);
+  });
+
+  it('[AK Push-IDs] höchstens die letzten 200 IDs werden gespeichert', async () => {
+    const env = await setup();
+    await pair(env);
+    const l = env.push.listening[0]!;
+    for (let i = 1; i <= 250; i++) l.onPush(pushMsg(`pid-${i}`));
+    await sleep(100);
+    await env.app.stop();
+    const again = await boot(env.file, env.time);
+    const ids = again.push.listening[0]!.opts.persistentIds;
+    expect(ids).toHaveLength(200);
+    expect(ids).toContain('pid-250');
+    expect(ids).toContain('pid-51');
+    expect(ids).not.toContain('pid-50');
+    expect(ids).not.toContain('pid-1');
+  });
+});
+
+describe('RCP-0002 Fix-Runde: Start mit abgelaufener Kopplung', () => {
+  it('[AK Start] schon abgelaufene Kopplung: kein listen, "abgelaufen", einmal DM, ohne tick()', async () => {
+    const env = await setup();
+    await pair(env);
+    await env.app.stop();
+    env.time.t = grantA().expiresAt + 60_000;
+    const again = await boot(env.file, env.time);
+    expect(again.push.listening).toHaveLength(0);
+    await vi.waitFor(() =>
+      expect(again.chat.to(DM_CHANNEL[ALICE]!).filter((m) => m.includes('abgelaufen'))).toHaveLength(1),
+    );
+    const list = await accounts(again);
+    expect(list).toContain('abgelaufen');
+    await sleep(30);
+    expect(again.chat.to(DM_CHANNEL[ALICE]!).filter((m) => m.includes('abgelaufen'))).toHaveLength(1);
+    await again.app.tick();
+    expect(again.chat.to(DM_CHANNEL[ALICE]!).filter((m) => m.includes('abgelaufen'))).toHaveLength(1);
+  });
+});
+
+describe('RCP-0002 Fix-Runde: Code-Format', () => {
+  it.each([
+    'code=abc',
+    'https://app.playrust.com/x.html#code=tooshort',
+    'https://app.playrust.com/x.html?code=abc_def-123',
+  ])('[AK Code-Format] falsches Format %j: "ungültig" ohne exchange', async (text) => {
+    const env = await setup();
+    env.chat.say(text, ALICE, true);
+    const dm = await reply(env, 1, DM_CHANNEL[ALICE]!);
+    expect(dm.at(-1)).toContain('ungültig');
+    expect(env.auth.exchanged).toHaveLength(0);
+    expect(env.push.registered).toHaveLength(0);
   });
 });
