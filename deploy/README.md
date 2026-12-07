@@ -107,6 +107,9 @@ Run the installer again (`install.sh` or `install.sh --version <x.y.z>`). It rep
 | `RC_PISCORD_URL` | WebSocket URL of the Piscord instance (required)                     |
 | `RC_DATA_DIR`    | data directory with `bot.key` and `rust-companion.sqlite` (required) |
 | `RC_BOT_CODE`    | bot code for the first start only                                    |
+| `RC_BM_TOKEN`    | Battlemetrics API token; enables the Battlemetrics module (optional) |
+
+`RC_BM_TOKEN` is a Battlemetrics API token (create it under "Developers" in your Battlemetrics account; no RCON or organization permissions needed). Without it the module is off and the bot behaves as before. Keep it in the env file only; the bot never logs it.
 
 Installer variables (mainly for tests): `RC_INSTALL_ROOT` (prefix for all target paths; no user creation or `chown`), `RC_SYSTEMCTL`, `RC_NODE`, `RC_RELEASE_URL` (base URL instead of the GitHub releases page; `latest` is resolved by following `<base>/latest` to `<base>/tag/v<version>`, files come from `<base>/download/v<version>/<file>`).
 

@@ -60,6 +60,29 @@ export const devices = sqliteTable(
   (t) => [primaryKey({ columns: [t.relayId, t.entityId] })],
 );
 
+/** Zuordnung Rust-Server (Relay-ID) -> Battlemetrics-Server. */
+export const bmServers = sqliteTable('bm_servers', {
+  relayId: text('relay_id').primaryKey(),
+  bmId: text('bm_id').notNull(),
+  name: text('name').notNull(),
+});
+
+/** Getrackte Spieler je Gruppe (Battlemetrics-Spieler-ID); `groupKey` ist der Gruppenname in Kleinbuchstaben. */
+export const bmTracked = sqliteTable(
+  'bm_tracked',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    bmPlayerId: text('bm_player_id').notNull(),
+    groupKey: text('group_key').notNull(),
+    groupName: text('group_name').notNull(),
+    /** letzter bekannter Name */
+    name: text('name').notNull(),
+    /** ms seit Epoche, `null` = unbekannt */
+    lastSeen: integer('last_seen'),
+  },
+  (t) => [unique().on(t.bmPlayerId, t.groupKey)],
+);
+
 /** Zustand: `activeServer` (Relay-ID) und `mainAccount` (Fingerprint). */
 export const rustState = sqliteTable('rust_state', {
   key: text('key').primaryKey(),
