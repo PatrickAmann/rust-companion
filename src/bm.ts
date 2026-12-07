@@ -12,6 +12,7 @@ const SEARCH_RETRY_MS = 10 * 60_000;
 const UNAVAILABLE_BASE_MS = 60_000;
 const UNAVAILABLE_MAX_MS = 15 * 60_000;
 const STALE_MS = 5 * 60_000;
+const RECENT_LOGIN_MS = 30 * 60_000;
 const PLAYER_LINES = 40;
 const MATCHES_SHOWN = 5;
 /** Reine Ziffern darunter sind Listennummern, darüber BM-Spieler-IDs */
@@ -54,6 +55,8 @@ export interface BmModule {
   track(args: string): Promise<string>;
   untrack(args: string): string;
   tracked(): string;
+  /** Gegner-Zeilen für Raid-Alarme (RCP-0009); liest nur den letzten Stand, fragt nichts ab */
+  alarmLines(relayId: string, at: number, hhmm: (ms: number) => string): string[];
 }
 
 /** Teilt `<ref> [<rest>]`; `ref` darf in Anführungszeichen stehen (Namen mit Leerzeichen). */
@@ -456,6 +459,31 @@ export function createBm(opts: {
         }
       }
       return [...out, ...(s ? staleNote(s) : [])].join('\n');
+    },
+
+    alarmLines(relayId, at, hhmm) {
+      if (!bm || active()?.relayId !== relayId || !mappingOf(relayId)) return [];
+      const s = data();
+      if (!s || now() - s.at > STALE_MS) return ['Battlemetrics: keine aktuellen Daten'];
+      const rows = trackedRows();
+      const online = new Map(s.players.map((p) => [p.id, p]));
+      const parts: string[] = [];
+      for (const key of [...new Set(rows.map((r) => r.groupKey))]) {
+        const members = rows.filter((r) => r.groupKey === key);
+        const here = members.flatMap((r) => online.get(r.bmPlayerId) ?? []).sort((a, b) => a.since - b.since);
+        if (here.length === 0) continue;
+        const names = here.map((p) => `${safe(p.name)} (${duration(p)})`).join(', ');
+        parts.push(`${safe(members[0]!.groupName, 32)} ${here.length} von ${members.length}: ${names}`);
+      }
+      const lines = [`Getrackte Gegner online: ${parts.length ? parts.join('; ') : 'keine'}`];
+      const tracked = new Set(rows.map((r) => r.bmPlayerId));
+      const recent = s.players
+        .filter((p) => tracked.has(p.id) && p.known && p.since >= at - RECENT_LOGIN_MS && p.since <= at)
+        .sort((a, b) => b.since - a.since);
+      if (recent.length > 0) {
+        lines.push(`Zuletzt eingeloggt: ${recent.map((p) => `${safe(p.name)} ${hhmm(p.since)}`).join(', ')}`);
+      }
+      return lines;
     },
   };
 }

@@ -102,6 +102,7 @@ export function createApp(opts: AppOptions): App {
     now,
     log,
     timeZone: opts.timeZone ?? 'Europe/Berlin',
+    enemies: opts.bm ? (relayId, at, hhmm) => battlemetrics.alarmLines(relayId, at, hhmm) : undefined,
   });
 
   const battlemetrics = createBm({
