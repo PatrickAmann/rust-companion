@@ -1,12 +1,13 @@
 ---
 id: RCP-0011
 title: Info-Kanal mit Live-Karte „Server“
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: [RCP-0010]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0011: Info-Kanal mit Live-Karte „Server“
@@ -121,3 +122,32 @@ Zielbild: `docs/mockups/`.
   - kein Kanal `info`.
 - A2S-Parser ohne Netz: RULES-Antwort, Challenge, Split-Pakete, Timeout (mit Fake-Socket oder lokalem UDP-Server).
 - Live (Orchestrator): Karte auf piscord-test im Kanal `info`, mit A2S von RustForNoobs.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- **Einheit `RCP-0011-info`:**
+  - `src/info.ts` (neu): Karte bzw. Text, gemerkte Nachricht mit Modus, Ticks nacheinander.
+  - `src/a2s.ts` (neu): verbundener UDP-Socket, Challenge, Split-Pakete, Kompression wird abgelehnt, 3-s-Timeout.
+  - `ServerLink.request` und `onConnected`; `BmServer.ip`/`queryPort` (nur gemeinsam und gültig); `BmModule.address`.
+  - `App.infoTick`, Takt 60 s in `main.ts`.
+- **Tests:**
+  - Tester: `test/rcp-0011-info.test.ts`, `-a2s`, `-bm-address`.
+  - Implementierer: `test/rcp-0011-impl-*.test.ts`.
+  - Drei Testfehler korrigiert: die Bestätigung von `!rust setup` wurde mitgezählt, ebenso das `getInfo` aus RCP-0003.
+  - Gegenproben der Fix-Runden waren auf dem alten Stand rot (19 bzw. 6, Absturz).
+- **Review (opus):**
+  - Runde 1: REQUEST_CHANGES. „Letzter Stand“ mit der Zeit des Ticks; Ersatzname nicht neutralisiert; A2S nahm fremde Absender an; doppeltes `finish`; Split-Prüfungen; Neusenden bei jedem Fehler; Moduswechsel.
+  - Runde 2: REQUEST_CHANGES. Prozessabsturz in `src/a2s.ts`: Der Callback von `connect` ignorierte Fehler (EACCES, ENETUNREACH), danach warf `send` ungefangen.
+  - **Abweichung vom Ablauf:** Statt die Spec zu blockieren, gab es eine gezielte Korrektur und ein drittes, eng begrenztes Review. Grund: Der Befund war eindeutig und klein.
+  - Runde 3: APPROVE. Alle Verbindungsfehler nachgestellt, kein Absturz mehr. Synchroner `connect`-Fehler danach ebenfalls abgefangen.
+- **Auf `ship/RCP-0011`:** Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 633/633 grün.
+- **Live auf piscord-test** (Text, da Piscord 0.28.0 ohne Karten):
+  - `#rust-info` zeigt Server, Spieler/Queue, Wipe, Uhrzeit im Spiel, Karte/Seed und `Leistung` per A2S (89–105 FPS, 209.000 Entities).
+  - Nach einem Neustart wird dieselbe Nachricht weiter bearbeitet.
+  - Live-Befund behoben: Kartengröße und Seed standen mit Tausenderpunkt da.
+- **Offen:**
+  - Als Karte live prüfen, sobald Piscord mit PSC-0015 dort läuft. Bis dahin zeigt Piscord 0.28.0 bei Bearbeitungen von Bots noch „(bearbeitet)“.
+  - Nach einem Kanalwechsel bleibt die alte Nachricht stehen (optionaler Befund, nicht umgesetzt).
+
