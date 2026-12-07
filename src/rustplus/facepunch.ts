@@ -1,13 +1,18 @@
 // Echte Umsetzung von RustPlusAuth/RustPlusPush gegen Facepunch, Google (FCM) und Expo.
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { log } from '../log.js';
 import {
+  codeFromInput,
+  CODE_PATTERN,
   RustPlusError,
   type PushCredentials,
   type PushNotification,
   type RustPlusAuth,
   type RustPlusPush,
 } from './ports.js';
+
+export { codeFromInput };
 
 const API = 'https://companion-rust.facepunch.com';
 const ORIGIN = 'https://app.playrust.com';
@@ -38,6 +43,7 @@ interface PushData {
 }
 interface PushClient {
   on(event: 'ON_DATA_RECEIVED', cb: (data: PushData) => void): void;
+  on(event: 'connect', cb: () => void): void;
   connect(): Promise<void>;
   destroy(): void;
 }
@@ -47,32 +53,35 @@ const PushReceiverClient = require('@liamcottle/push-receiver/src/client') as ne
   persistentIds: string[],
 ) => PushClient;
 
-/** Liest den Code aus einer Adresse mit `#code=`/`?code=`; sonst gilt die Eingabe selbst als Code. */
-export function codeFromInput(input: string): string {
-  const trimmed = input.trim();
-  const hash = trimmed.includes('#') ? trimmed.slice(trimmed.indexOf('#') + 1) : '';
-  const fromHash = new URLSearchParams(hash).get('code');
-  if (fromHash) return fromHash;
+function tokenPayload(token: string): string {
   try {
-    const fromQuery = new URL(trimmed).searchParams.get('code');
-    if (fromQuery) return fromQuery;
+    return Buffer.from(token.split('.')[0] ?? '', 'base64').toString('utf8');
   } catch {
-    // keine Adresse, also der Code selbst
+    return '';
   }
-  return trimmed;
 }
 
-/** Ablauf (ms seit Epoche) aus dem Token `base64(json).signatur`; null, wenn nicht lesbar. */
+/** Ablauf (ms seit Epoche) aus dem Token `base64(json).signatur` (`exp` als Zahl oder Zahlen-String); null, wenn nicht lesbar. */
 export function tokenExpiry(token: string): number | null {
   try {
-    const payload = JSON.parse(Buffer.from(token.split('.')[0] ?? '', 'base64').toString('utf8')) as { exp?: unknown };
-    return typeof payload.exp === 'number' ? payload.exp * 1000 : null;
+    const exp = Number((JSON.parse(tokenPayload(token)) as { exp?: unknown }).exp);
+    return typeof exp === 'number' && Number.isFinite(exp) && exp > 0 ? exp * 1000 : null;
   } catch {
     return null;
   }
 }
 
-async function postJson(url: string, body: unknown, headers: Record<string, string> = {}): Promise<unknown> {
+/** SteamID aus dem Token-Payload; direkt aus dem Text gelesen, weil eine JSON-Zahl (uint64) Genauigkeit verlöre. */
+export function tokenSteamId(token: string): string | null {
+  return /"steamId"\s*:\s*"?(\d{5,20})"?/i.exec(tokenPayload(token))?.[1] ?? null;
+}
+
+async function postJson(
+  url: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+  invalidStatuses: number[] = [],
+): Promise<unknown> {
   const host = new URL(url).host;
   let res: Response;
   try {
@@ -88,7 +97,7 @@ async function postJson(url: string, body: unknown, headers: Record<string, stri
   const text = await res.text();
   if (!res.ok) {
     // Der Antworttext kann Geheimnisse spiegeln: nur den Statuscode melden
-    const code = res.status >= 400 && res.status < 500 ? 'CODE_INVALID' : 'UNAVAILABLE';
+    const code = invalidStatuses.includes(res.status) ? 'CODE_INVALID' : 'UNAVAILABLE';
     throw new RustPlusError(code, `${host}: HTTP ${res.status}`);
   }
   try {
@@ -104,12 +113,16 @@ export class FacepunchAuth implements RustPlusAuth {
   }
 
   async exchange(input: string): Promise<{ steamId: string; token: string; expiresAt: number }> {
-    const data = (await postJson(`${API}/login/exchange`, { code: codeFromInput(input) }, FACEPUNCH_HEADERS)) as Record<
+    const code = codeFromInput(input);
+    if (!CODE_PATTERN.test(code)) throw new RustPlusError('CODE_INVALID', 'Code hat ein ungültiges Format');
+    const data = (await postJson(`${API}/login/exchange`, { code }, FACEPUNCH_HEADERS, [400, 401, 404])) as Record<
       string,
       unknown
     > | null;
     const token = String(data?.token ?? data?.Token ?? '');
-    const steamId = String(data?.steamId ?? data?.SteamId ?? '');
+    // Bevorzugt aus dem Token; im Body nur als String (eine JSON-Zahl wäre ungenau)
+    const bodyId = data?.steamId ?? data?.SteamId;
+    const steamId = tokenSteamId(token) ?? (typeof bodyId === 'string' ? bodyId : '');
     const expiresAt = tokenExpiry(token);
     if (!token || !steamId || expiresAt === null) {
       throw new RustPlusError('UNAVAILABLE', 'login/exchange: unerwartete Antwort');
@@ -146,8 +159,27 @@ function asCredentials(creds: PushCredentials): FacepunchPushCredentials {
   return creds as unknown as FacepunchPushCredentials;
 }
 
+const REGISTER_TIMEOUT_MS = 60_000;
+
 export class FacepunchPush implements RustPlusPush {
+  /** Der FCM-Client der Bibliothek wiederholt Anfragen ohne Obergrenze: nach 60 s abbrechen. */
   async register(token: string): Promise<PushCredentials> {
+    const state = { aborted: false };
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        state.aborted = true;
+        reject(new RustPlusError('UNAVAILABLE', `Push-Registrierung nach ${REGISTER_TIMEOUT_MS / 1000} s abgebrochen`));
+      }, REGISTER_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([this.registerSteps(token, state), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async registerSteps(token: string, state: { aborted: boolean }): Promise<PushCredentials> {
     let fcm;
     try {
       fcm = await AndroidFCM.register(
@@ -161,6 +193,8 @@ export class FacepunchPush implements RustPlusPush {
     } catch (e) {
       throw new RustPlusError('UNAVAILABLE', `FCM-Registrierung: ${e instanceof Error ? e.message : String(e)}`);
     }
+    // Kam die FCM-Antwort erst nach dem Abbruch, darf nichts mehr bei Facepunch angelegt werden
+    if (state.aborted) throw new RustPlusError('UNAVAILABLE', 'Push-Registrierung abgebrochen');
     const expo = (await postJson('https://exp.host/--/api/v2/push/getExpoPushToken', {
       type: 'fcm',
       deviceId: randomUUID(),
@@ -171,6 +205,7 @@ export class FacepunchPush implements RustPlusPush {
     })) as { data?: { expoPushToken?: string } } | null;
     const expoPushToken = expo?.data?.expoPushToken;
     if (!expoPushToken) throw new RustPlusError('UNAVAILABLE', 'Expo: kein Push-Token in der Antwort');
+    if (state.aborted) throw new RustPlusError('UNAVAILABLE', 'Push-Registrierung abgebrochen');
     const deviceId = randomUUID();
     await postJson(
       `${API}/api/push/register`,
@@ -193,13 +228,22 @@ export class FacepunchPush implements RustPlusPush {
     );
   }
 
-  async listen(creds: PushCredentials, onPush: (p: PushNotification) => void): Promise<{ stop(): Promise<void> }> {
+  async listen(
+    creds: PushCredentials,
+    opts: { persistentIds: string[] },
+    onPush: (p: PushNotification) => void,
+  ): Promise<{ stop(): Promise<void> }> {
     const { androidId, securityToken } = asCredentials(creds);
-    // Zugestellte Nachrichten merkt sich nur der Prozess; nach einem Neustart liefert Google Wiederholungen
-    const persistentIds: string[] = [];
-    const client = new PushReceiverClient(androidId, securityToken, persistentIds);
+    // Der Client schickt die IDs beim Login an Google, damit sie nicht erneut zugestellt werden
+    const client = new PushReceiverClient(androidId, securityToken, [...opts.persistentIds]);
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      client.connect = async () => {}; // kein Wiederverbinden mehr
+      client.destroy();
+    };
     client.on('ON_DATA_RECEIVED', (data) => {
-      if (data.persistentId) persistentIds.push(data.persistentId);
+      if (stopped || !data.persistentId) return;
       const app = Object.fromEntries((data.appData ?? []).map((e) => [e.key, e.value]));
       let body: Record<string, unknown> = {};
       try {
@@ -207,13 +251,25 @@ export class FacepunchPush implements RustPlusPush {
       } catch {
         // Rohdaten ohne lesbaren body weiterreichen
       }
-      onPush({ channel: app.channelId ?? '', title: app.title ?? '', message: app.message ?? '', body });
+      onPush({
+        id: data.persistentId,
+        channel: app.channelId ?? '',
+        title: app.title ?? '',
+        message: app.message ?? '',
+        body,
+      });
     });
-    await client.connect();
-    return {
-      stop: async () => {
-        client.destroy();
+    // Ein zu spät eröffneter Socket (stop() während checkIn/Wiederverbinden) wird sofort wieder geschlossen
+    client.on('connect', () => {
+      if (stopped) client.destroy();
+    });
+    // Die Verbindung zu Google kann lange dauern oder hängen: nicht darauf warten
+    client.connect().then(
+      () => {
+        if (stopped) client.destroy();
       },
-    };
+      (e: unknown) => log('rustplus', `Push-Verbindung fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`),
+    );
+    return { stop: async () => stop() };
   }
 }

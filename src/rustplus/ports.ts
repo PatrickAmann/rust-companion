@@ -11,6 +11,8 @@ export class RustPlusError extends Error {
 export type PushCredentials = Record<string, unknown>;
 
 export interface PushNotification {
+  /** Push-ID von Google (persistentId) */
+  id: string;
   channel: string;
   title: string;
   message: string;
@@ -28,5 +30,28 @@ export interface RustPlusAuth {
 export interface RustPlusPush {
   register(token: string): Promise<PushCredentials>;
   unregister(token: string, creds: PushCredentials): Promise<void>;
-  listen(creds: PushCredentials, onPush: (p: PushNotification) => void): Promise<{ stop(): Promise<void> }>;
+  /** Kehrt sofort zurück, verbindet im Hintergrund; `persistentIds`: schon zugestellte Push-IDs */
+  listen(
+    creds: PushCredentials,
+    opts: { persistentIds: string[] },
+    onPush: (p: PushNotification) => void,
+  ): Promise<{ stop(): Promise<void> }>;
+}
+
+/** Format eines Login-Codes von Facepunch */
+export const CODE_PATTERN = /^[A-Za-z0-9_-]{20,}$/;
+
+/** Liest den Code aus einer Adresse mit `#code=`/`?code=`; sonst gilt die Eingabe selbst als Code. */
+export function codeFromInput(input: string): string {
+  const trimmed = input.trim();
+  const hash = trimmed.includes('#') ? trimmed.slice(trimmed.indexOf('#') + 1) : '';
+  const fromHash = new URLSearchParams(hash).get('code');
+  if (fromHash) return fromHash;
+  try {
+    const fromQuery = new URL(trimmed).searchParams.get('code');
+    if (fromQuery) return fromQuery;
+  } catch {
+    // keine Adresse, also der Code selbst
+  }
+  return trimmed;
 }

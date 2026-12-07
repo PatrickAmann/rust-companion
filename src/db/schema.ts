@@ -14,5 +14,7 @@ export const accounts = sqliteTable('accounts', {
   status: text('status', { enum: ['active', 'expired'] })
     .notNull()
     .default('active'),
+  /** zuletzt empfangene Push-IDs (höchstens 200), damit Google sie nach einem Neustart nicht erneut zustellt */
+  pushIds: text('push_ids', { mode: 'json' }).$type<string[]>().notNull().default([]),
   reminded: integer('reminded', { mode: 'boolean' }).notNull().default(false),
 });
