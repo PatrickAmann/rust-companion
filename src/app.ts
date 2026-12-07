@@ -386,7 +386,7 @@ export function createApp(opts: AppOptions): App {
     global(checkChannels)
       .then(async (notices) => {
         const target = chat.channels().find((c) => c.kind === 'text');
-        if (target) for (const text of notices) await reply(target.id, text);
+        if (target && notices.length > 0) await reply(target.id, notices.join('\n'));
       })
       .catch(failed('Kanalprüfung'));
   });
