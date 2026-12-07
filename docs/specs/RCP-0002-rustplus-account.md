@@ -1,7 +1,7 @@
 ---
 id: RCP-0002
 title: Rust+-Account per DM koppeln
-status: blocked
+status: in-progress
 type: feature
 priority: 1
 depends_on: [RCP-0001]
@@ -57,7 +57,7 @@ Erst mit Rust-companion weitermachen.
   - `exchange(input: string): Promise<{ steamId: string; token: string; expiresAt: number }>` – `input` ist eine Adresse mit `#code=`/`?code=` oder der Code selbst; Fehler als `RustPlusError` mit `code: 'CODE_INVALID' | 'UNAVAILABLE'`.
   - `steamName(steamId: string): Promise<string | null>` – Steam-Anzeigename (öffentliche Profil-XML, ohne Key).
 - `RustPlusPush`:
-  - `register(token: string): Promise<PushCredentials>` – Push-Empfänger anlegen (FCM/Expo) und bei Facepunch registrieren; `PushCredentials` ist ein JSON-serialisierbares Objekt. Bleibt die Registrierung hängen, wird sie nach spätestens 60 s mit `RustPlusError('UNAVAILABLE')` abgebrochen.
+  - `register(token: string): Promise<PushCredentials>` – Push-Empfänger anlegen (FCM/Expo) und bei Facepunch registrieren; `PushCredentials` ist ein JSON-serialisierbares Objekt. Bleibt die Registrierung hängen, wird sie nach spätestens 60 s mit `RustPlusError('UNAVAILABLE')` abgebrochen. Die drei Registrierungsschritte bei Google (Firebase-Installation, GCM-Check-in, `c2dm/register3`) setzt das Projekt selbst mit `fetch` und Abbruch um (Entscheidung Patrick, 2026-12-07); nach einem Abbruch läuft nichts im Hintergrund weiter. Nur der Empfang (MCS-Verbindung) nutzt weiter `@liamcottle/push-receiver`.
   - `unregister(token: string, creds: PushCredentials): Promise<void>` – bei Facepunch abmelden.
   - `listen(creds: PushCredentials, opts: { persistentIds: string[] }, onPush: (p: PushNotification) => void): Promise<{ stop(): Promise<void> }>` mit `PushNotification = { id: string; channel: string; title: string; message: string; body: Record<string, unknown> }` (`id` = Push-ID von Google; Rohdaten für RCP-0003/RCP-0005). `listen` kehrt sofort zurück und verbindet im Hintergrund (die Verbindung zu Google kann lange dauern); nach `stop()` wird nichts mehr empfangen. `persistentIds` sind die schon zugestellten IDs, damit Google sie nach einem Neustart nicht erneut zustellt.
 
@@ -70,8 +70,9 @@ Erst mit Rust-companion weitermachen.
   - In einer DM: Nachricht mit `code=` oder nur ein Code (`[A-Za-z0-9_-]{20,}`) → `exchange`; Erfolg → DM-Antwort mit Steam-Name, SteamID und „gültig bis <TT.MM.JJJJ>“; `CODE_INVALID` → Antwort mit „ungültig“; `UNAVAILABLE` → Antwort mit „nicht erreichbar“; in beiden Fehlerfällen wird nichts gespeichert. Gehört die SteamID schon einem anderen Mitglied → Antwort mit „bereits“, nichts gespeichert, kein `register`. Gleiches Mitglied → alte Kopplung (inkl. Push) wird ersetzt.
   - `!rust unlink` → `unregister` und Löschen der eigenen Kopplung, Antwort mit „entfernt“; ohne Kopplung Antwort mit „nicht gekoppelt“.
   - `!rust accounts` → eine Zeile je Kopplung: Piscord-Name, Steam-Name, „gültig bis <TT.MM.JJJJ>“ bzw. „abgelaufen“; keine Kopplung → „keine“.
+- `stop()`: nimmt keine neuen Befehle mehr an und wartet laufende Kopplungen höchstens 5 s ab, bevor die Datenbank geschlossen wird.
 - `tick()`: läuft eine aktive Kopplung in ≤ 3 Tagen ab und wurde noch nicht erinnert → DM mit `loginUrl()` und Ablaufdatum (einmal); ist sie abgelaufen → Status abgelaufen, `listen` gestoppt, DM mit „abgelaufen“ (einmal).
-- Beim Start: `listen` für jede aktive, noch nicht abgelaufene Kopplung (mit ihren gespeicherten Push-IDs), danach sofort einmal `tick()`. Die App speichert je Kopplung die IDs der letzten 200 empfangenen Pushes. Ein hängender Port (`register`, `listen`) blockiert keine anderen Befehle; `tick()` läuft in derselben Reihenfolge wie die Befehle. Ein Code, der nicht `[A-Za-z0-9_-]{20,}` entspricht, wird ohne Facepunch-Aufruf mit „ungültig“ beantwortet. Log-Zeilen `rustplus: …` ohne Token, Code oder Push-Zugangsdaten.
+- Beim Start: `listen` für jede aktive, noch nicht abgelaufene Kopplung (mit ihren gespeicherten Push-IDs), danach sofort einmal `tick()`. Die App speichert je Kopplung die IDs der letzten 200 empfangenen Pushes. Ein hängender oder langsamer Port (`exchange`, `register`, `unregister`, `steamName`, `listen`, `stop`) blockiert keine Befehle anderer Mitglieder und keine Befehle ohne Port-Aufruf (z. B. `!rust accounts`, `!rust status`); die Befehle eines Mitglieds laufen in ihrer Reihenfolge; `tick()` läuft in derselben Reihenfolge wie die Befehle. Ein Code, der nicht `[A-Za-z0-9_-]{20,}` entspricht, wird ohne Facepunch-Aufruf mit „ungültig“ beantwortet. Log-Zeilen `rustplus: …` ohne Token, Code oder Push-Zugangsdaten.
 
 **Tests**
 
@@ -88,4 +89,6 @@ Erst mit Rust-companion weitermachen.
   - must-fix 1: `exchange`, `register`, `steamName`, `unregister` und `handle.stop()` laufen weiter in der globalen Warteschlange (nur auf 60 s begrenzt) → ein hängender Aufruf blockiert alle Befehle aller Mitglieder bis zu 60 s; Test `[AK hängender Port] hängendes register blockiert andere Befehle` rot (Test korrekt). Vorschlag: Netzphasen je Mitglied in einer eigenen Kette, globale Warteschlange nur für synchrone DB-Phasen und `tick`; Besitzer der SteamID in der DB-Phase neu prüfen; Test auch für hängendes `unregister`/`exchange`.
   - should-fix 2 (Entscheidung nötig): Ein nach 60 s abgebrochenes `AndroidFCM.register` läuft in der Bibliothek als Endlosschleife (alle 15 s, `console.error` ohne Zeitstempel) bis zum Prozessende; ähnlich `stop()` während `checkIn`. Optionen: die drei FCM-Schritte selbst mit `fetch` + `AbortSignal` umsetzen, oder das Leck dokumentiert hinnehmen.
   - nit 3: `stop()` wartet laufende Kopplungen nicht ab, `main` schließt danach die Datenbank (verwaiste Push-Registrierung möglich).
+
+**2026-12-07 – fortgesetzt** (Patrick: „Selbst bauen“ für die Google-Registrierung). Schnittstelle ergänzt: eigene FCM-Registrierung mit Abbruch, keine Blockade durch Port-Aufrufe, Reihenfolge je Mitglied, `stop()` wartet laufende Kopplungen ab.
 
