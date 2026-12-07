@@ -70,6 +70,7 @@ function setup(
       sent.push({ channelId, content });
       return sent.length;
     },
+    upload: async () => 'upload',
     edit: async () => {},
     delete: async () => {},
     openDm: async () => 9,

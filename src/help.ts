@@ -44,6 +44,7 @@ function groups(opts: HelpOptions): { title: string; lines: string[] }[] {
       lines: [
         cmd('!rust status', 'Zustand des Bots'),
         cmd('!rust server', 'Server auflisten'),
+        cmd('!rust karte', 'Kartenbild des aktiven Servers'),
         cmd('!rust server use <n>', 'aktiven Server wählen', true),
         cmd('!rust main @Mitglied', 'Haupt-Account festlegen', true),
       ],

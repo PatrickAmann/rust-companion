@@ -25,7 +25,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 pkg="$stage/$name"
 mkdir -p "$pkg/deploy"
-cp -r dist drizzle proto "$pkg/"
+cp -r dist drizzle proto assets "$pkg/"
 cp package.json pnpm-lock.yaml LICENSE "$pkg/"
 cp deploy/rust-companion@.service deploy/install.sh deploy/README.md "$pkg/deploy/"
 echo "$version" >"$pkg/VERSION"
@@ -43,6 +43,20 @@ rm -f "$pkg/node_modules/.modules.yaml" # contains a timestamp
 sqlite="$pkg/node_modules/better-sqlite3"
 find "$sqlite/prebuilds" -type f ! -name linux-x64.node -delete
 (cd "$pkg" && node -e "new (require('better-sqlite3'))(':memory:').close()")
+
+# Keep only the @napi-rs/canvas binary for linux-x64 (glibc) and make sure it loads.
+for dir in "$pkg"/node_modules/.pnpm/@napi-rs+canvas-*; do
+  [[ $dir == *@napi-rs+canvas-linux-x64-gnu@* ]] || rm -rf "$dir"
+done
+find "$pkg/node_modules/.pnpm" -path '*/node_modules/@napi-rs/canvas-*' -type l ! -name canvas-linux-x64-gnu -delete
+# Render once from dist/: loads the binary and the font from assets/.
+(cd "$pkg" && node --input-type=module -e "
+import { createCanvas } from '@napi-rs/canvas';
+import { renderMap } from './dist/mapimage.js';
+const jpg = await createCanvas(1, 1).encode('jpeg', 80);
+const out = await renderMap({ jpg, width: 1, height: 1, oceanMargin: 0, mapSize: 1000, team: [{ name: 'Smoke', x: 500, y: 500, online: true, alive: true }], markers: [] });
+if (out[0] !== 0xff) throw new Error('no jpeg');
+")
 
 mkdir -p "$out"
 # Reproducible archive: sorted entries, fixed owner, commit time as mtime, no gzip timestamp.

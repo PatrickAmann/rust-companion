@@ -31,6 +31,7 @@ const COMMANDS: [string, string, boolean | null][] = [
   ['Kopplung', '!rust accounts', false],
   ['Server', '!rust status', false],
   ['Server', '!rust server', false],
+  ['Server', '!rust karte', false],
   ['Server', '!rust server use <n>', true],
   ['Server', '!rust main @Mitglied', true],
   ['Battlemetrics', '!rust bm [<id|url>]', null],
@@ -191,6 +192,9 @@ class FakeChat implements ChatPort {
   async send(channelId: number, content: string, extra?: { cards?: Card[] }) {
     this.sent.push({ channelId, content, ...(extra?.cards ? { cards: structuredClone(extra.cards) } : {}) });
     return this.sent.length;
+  }
+  async upload(): Promise<string> {
+    return 'upload';
   }
   async edit(): Promise<void> {}
   async delete(): Promise<void> {}

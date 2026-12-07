@@ -32,6 +32,8 @@ export interface Card {
   /** ms seit Epoche */
   timestamp?: number;
   tone?: CardTone;
+  /** Anhang-ID (aus `upload`) derselben Nachricht */
+  image?: string;
 }
 
 /** Schaltfläche unter einer Nachricht (wie `ButtonDto` aus Piscord, Fähigkeit `buttons`) */
@@ -68,8 +70,10 @@ export interface ChatPort {
   send(
     channelId: number,
     content: string,
-    extra?: { cards?: Card[]; alarm?: boolean; buttons?: Button[][] },
+    extra?: { cards?: Card[]; alarm?: boolean; buttons?: Button[][]; attachments?: string[] },
   ): Promise<number>;
+  /** lädt eine Datei für `send { attachments }` hoch; liefert die Anhang-ID */
+  upload(channelId: number, file: { name: string; mime: string; data: Uint8Array }): Promise<string>;
   /**
    * ändert den Inhalt einer eigenen Nachricht (löst keinen neuen Web Push aus);
    * `cards` ersetzt die Karten, ohne `extra` bleiben vorhandene Karten unverändert;
