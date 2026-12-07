@@ -176,7 +176,17 @@ Echte Umsetzung: `new BattlemetricsApi(token, fetchImpl = fetch)` gegen `https:/
 - `!rust status` ergänzt eine Zeile:
   - mit Daten: `Battlemetrics: <BM-Name>, <n> online, Stand vor <dauer>`;
   - sonst: `Battlemetrics: <Grund>` mit einem von „nicht eingerichtet“, „kein Server zugeordnet“, „Token abgelehnt“, „Limit erreicht“, „nicht erreichbar“, „noch keine Daten“.
-- Dürfen `!rust players`, `!rust tracked` und die Meldungen noch Daten anzeigen, wenn der letzte erfolgreiche Abruf älter als 5 min ist? Dann zeigen sie ihn mit dem Hinweis „Stand vor <dauer>“.
+- Ist der letzte erfolgreiche Abruf älter als 5 min, zeigen `!rust players` und `!rust tracked` die vorhandenen Daten weiter, mit einer zusätzlichen Zeile `Stand vor <dauer>`. Meldungen entstehen nur aus erfolgreichen Abrufen.
+
+**Klarstellungen (2026-12-07, nach Rückfragen des Testers)**
+
+- `!rust tracked` nummeriert fortlaufend über alle Gruppen, in der Reihenfolge der Ausgabe. Gruppen erscheinen in der Reihenfolge ihres Anlegens, Spieler innerhalb einer Gruppe in der Reihenfolge ihres Hinzufügens. Diese Nummern nutzt `!rust untrack <Nummer>`.
+- `!rust untrack <ref>` entfernt den Spieler aus allen Gruppen. `!rust untrack <ref> <Gruppe>` entfernt ihn nur aus dieser Gruppe. Antwort jeweils „nicht mehr getrackt: <name>“, im zweiten Fall mit dem Gruppennamen.
+- Sortierung in `!rust players`: nach Dauer, bei `sessionStart` null nach der Zeit seit dem ersten Sehen.
+- Die Logout-Dauer ist die Zeit vom Sitzungsbeginn bis zum Abruf, der den Logout feststellt. Ist der Beginn unbekannt, zählt die Zeit seit dem ersten Sehen.
+- Log-Zeile ohne Events-Kanal: `bm: <Meldungstext> (kein Events-Kanal)`.
+- `!rust track <BM-ID oder URL>`: liefert `player()` `NOT_FOUND`, lautet die Antwort „nicht gefunden“. Bei anderen Fehlern kommt der Grund aus der Status-Zeile.
+- Tracker gelten für die BM-Spieler-ID, unabhängig vom Server. Ausgewertet werden sie immer gegen den BM-Server des aktiven Rust-Servers. `!rust unlink` ändert an den Trackern nichts.
 
 **Tests**
 
