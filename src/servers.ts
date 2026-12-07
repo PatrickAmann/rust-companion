@@ -53,6 +53,8 @@ export interface ServerLink {
   request(body: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** Besteht die Verbindung zum aktiven Server? */
   connected(): boolean;
+  /** SteamID des Accounts der bestehenden Verbindung zum aktiven Server; ohne Verbindung `undefined` */
+  playerId(): string | undefined;
   stop(): void;
 }
 
@@ -78,6 +80,7 @@ export function createServerLink(opts: {
   let timer: NodeJS.Timeout | undefined;
   let attempt = 0;
   let connectedAt: number | undefined;
+  let connPlayerId: string | undefined;
   let players: { players: number; maxPlayers: number } | undefined;
   let reason = 'verbindet';
   /** offene Kurzzeitverbindungen der Team-Abfrage */
@@ -211,6 +214,7 @@ export function createServerLink(opts: {
       }, delay);
     };
     reason = 'verbindet';
+    connPlayerId = target.playerId;
     try {
       conn = relay.connect(
         { serverId: target.relayId, token: target.token, playerId: target.playerId, playerToken: target.playerToken },
@@ -357,6 +361,7 @@ export function createServerLink(opts: {
       if (!conn || connectedAt === undefined) throw new RustPlusError('UNAVAILABLE', 'nicht verbunden');
       return conn.request(body);
     },
+    playerId: () => (conn && connectedAt !== undefined ? connPlayerId : undefined),
     connected: () => connectedAt !== undefined && activeServer() !== undefined && pickTarget() !== undefined,
     statusLines() {
       const server = activeServer();

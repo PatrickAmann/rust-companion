@@ -16,6 +16,7 @@ export class PiscordChat implements ChatPort {
   private readonly dmChannels = new Set<number>();
   private readonly names = new Map<string, string>();
   private readonly roles = new Map<string, MemberRole>();
+  private readonly bots = new Set<string>();
   private readonly channelList = new Map<number, { position: number; channel: ChatChannel }>();
   private readonly channelListeners: (() => void)[] = [];
   private caps: ReadonlySet<string> = new Set();
@@ -38,6 +39,11 @@ export class PiscordChat implements ChatPort {
     return [...this.channelList.values()]
       .sort((a, b) => a.position - b.position || a.channel.id - b.channel.id)
       .map((e) => e.channel);
+  }
+
+  private setBot(fingerprint: string, bot: boolean | undefined): void {
+    if (bot) this.bots.add(fingerprint);
+    else this.bots.delete(fingerprint);
   }
 
   memberRole(fingerprint: string): MemberRole | undefined {
@@ -72,6 +78,7 @@ export class PiscordChat implements ChatPort {
       for (const m of w.members) {
         this.names.set(m.fingerprint, m.nickname);
         this.roles.set(m.fingerprint, m.role);
+        this.setBot(m.fingerprint, m.bot);
       }
       this.channelsChanged();
     });
@@ -95,6 +102,7 @@ export class PiscordChat implements ChatPort {
     bot.on('member.updated', (m) => {
       this.names.set(m.fingerprint, m.nickname);
       this.roles.set(m.fingerprint, m.role);
+      this.setBot(m.fingerprint, m.bot);
     });
     bot.on('message.created', (m) => {
       if (m.author === bot.fingerprint) return;
@@ -104,6 +112,7 @@ export class PiscordChat implements ChatPort {
         author: m.author,
         content: m.content,
         dm: this.dmChannels.has(m.channelId),
+        ...(this.bots.has(m.author) && { bot: true as const }),
       };
       for (const cb of this.messageListeners) cb(msg);
     });

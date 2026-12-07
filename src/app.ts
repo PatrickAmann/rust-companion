@@ -12,6 +12,7 @@ import { createInfo } from './info.js';
 import { createLog } from './log.js';
 import { createServerLink } from './servers.js';
 import { createTeam } from './team.js';
+import { createTeamChat } from './teamchat.js';
 import {
   CODE_PATTERN,
   codeFromInput,
@@ -104,10 +105,14 @@ export function createApp(opts: AppOptions): App {
     formatDuration,
     onConnected: () => {
       team.connected();
+      teamchat.connected();
       void infoTick().catch(failed('Info-Karte'));
       void teamTick().catch(failed('Team'));
     },
-    onBroadcast: (b) => team.broadcast(b),
+    onBroadcast: (b) => {
+      team.broadcast(b);
+      teamchat.broadcast(b);
+    },
   });
 
   const alarms = createAlarms({
@@ -157,6 +162,7 @@ export function createApp(opts: AppOptions): App {
     timeZone: opts.timeZone ?? 'Europe/Berlin',
     log,
   });
+  const teamchat = createTeamChat({ chat, servers, channelFor: () => channelFor('team'), now, log });
   const teamTick = () => (closing ? Promise.resolve() : team.tick());
 
   let status = 'connecting';
@@ -587,6 +593,7 @@ export function createApp(opts: AppOptions): App {
 
   chat.onMessage((m) => {
     if (closing) return;
+    teamchat.message(m);
     const command = dispatch(m);
     if (!command) return;
     if (command.ownChain) inMemberChain(m.author, command.task);
