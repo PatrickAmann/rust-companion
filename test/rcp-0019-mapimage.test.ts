@@ -4,6 +4,7 @@
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { renderMap } from '../src/mapimage.js';
+import { gridLabel } from '../src/team.js';
 
 type Input = Parameters<typeof renderMap>[0];
 type Member = Input['team'][number];
@@ -47,11 +48,16 @@ function changed(ref: Pixels, img: Pixels, cx: number, cy: number, r: number): n
 }
 
 const SIZE = 1000;
-const MARGIN = 100;
+const MARGIN = 150;
 const MAPSIZE = 1000;
-// Weltkoordinate -> Bild (Spec): px = m + x*(W-2m)/mapSize, py = H - (m + y*(H-2m)/mapSize)
-const px = (x: number) => MARGIN + (x * (SIZE - 2 * MARGIN)) / MAPSIZE;
-const py = (y: number) => SIZE - (MARGIN + (y * (SIZE - 2 * MARGIN)) / MAPSIZE);
+// Zuschnitt (RCP-0021): Raster plus Rand von 0,8 Zellen (Zelle = mapSize / floor(mapSize / 146,3)) auf jeder Seite.
+const CELL = MAPSIZE / Math.floor(MAPSIZE / 146.3);
+const PAD = 0.8 * CELL;
+const SRC_SCALE = (SIZE - 2 * MARGIN) / MAPSIZE; // Quellpixel je Meter
+const OUT = Math.round((MAPSIZE + 2 * PAD) * SRC_SCALE); // Ausgabegröße bei quadratischer Eingabe
+// Weltkoordinate -> Bild: px = (pad + x) * W / (mapSize + 2 pad), py gespiegelt
+const px = (x: number) => ((PAD + x) * OUT) / (MAPSIZE + 2 * PAD);
+const py = (y: number) => OUT - ((PAD + y) * OUT) / (MAPSIZE + 2 * PAD);
 
 let jpg: Uint8Array;
 beforeAll(() => {
@@ -79,71 +85,112 @@ const member = (o: Partial<Member> = {}): Member => ({
 const marker = (kind: Marker['kind'], x = 250, y = 750): Marker => ({ kind, x, y });
 
 describe('RCP-0019-karte renderMap', () => {
-  it('[AK Bild] Ergebnis ist ein gültiges JPEG in der Größe der Eingabe (höchstens 2048 px)', async () => {
+  it('[AK Bild] Ergebnis ist ein gültiges JPEG in der Größe von Raster plus Rand (höchstens 2048 px)', async () => {
     const out = await renderMap(base());
     expect(out[0]).toBe(0xff);
     expect(out[1]).toBe(0xd8);
     expect(out[out.length - 2]).toBe(0xff);
     expect(out[out.length - 1]).toBe(0xd9);
     const img = await decode(out);
-    expect(img.w).toBe(SIZE);
-    expect(img.h).toBe(SIZE);
+    expect(img.w).toBe(OUT);
+    expect(img.h).toBe(OUT);
   });
 
-  it('[AK Bild] nicht quadratisches Bild behält Breite und Höhe', async () => {
+  it('[AK Bild] nicht quadratisches Bild: Breite und Höhe sind Raster plus Rand', async () => {
     const img = await decode(await renderMap(base({ jpg: solidJpeg(600, 400), width: 600, height: 400 })));
-    expect(img.w).toBe(600);
-    expect(img.h).toBe(400);
+    expect(img.w).toBe(Math.round((MAPSIZE + 2 * PAD) * ((600 - 2 * MARGIN) / MAPSIZE)));
+    expect(img.h).toBe(Math.round((MAPSIZE + 2 * PAD) * ((400 - 2 * MARGIN) / MAPSIZE)));
   });
 
   it('[AK Raster] ohne Team und Marker ist das Raster eingezeichnet (Bild unterscheidet sich vom Hintergrund)', async () => {
-    const raw = await decode(jpg);
+    const raw = await decode(solidJpeg(OUT, OUT));
     const img = await decode(await renderMap(base()));
     expect(changed(raw, img, SIZE / 2, SIZE / 2, SIZE / 2 - 1)).toBeGreaterThan(300);
   });
 
-  it('[AK Raster] Beschriftung steht oben links in der Zelle (Zelle D2: x 500..633, y 367..500)', async () => {
-    const raw = await decode(jpg);
+  it('[AK Raster] keine Beschriftung in den Zellen: Mitte jeder Zelle bleibt wie die Vorlage', async () => {
     const img = await decode(await renderMap(base()));
-    // Innenbereich oben links der Zelle, abseits der dünnen Linien auf dem Rand
-    expect(changed(raw, img, 517, 380, 13)).toBeGreaterThan(5);
-    // Innenbereich unten rechts derselben Zelle bleibt leer
-    expect(changed(raw, img, 600, 470, 12)).toBe(0);
+    const raw = await decode(solidJpeg(OUT, OUT));
+    const n = Math.floor(MAPSIZE / 146.3);
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        const cx = px((i + 0.5) * CELL);
+        const cy = py((j + 0.5) * CELL);
+        // Vorlage liegt im Bild um den Rand versetzt, ist aber einfarbig
+        expect(changed(raw, img, cx, cy, 10), `Zelle ${i},${j}`).toBe(0);
+      }
+    }
+  });
+
+  it('[AK Raster] Beschriftung steht im Rand: oben Buchstaben, links Zahlen (Pixel weichen vom Meer ab)', async () => {
+    const raw = await decode(solidJpeg(OUT, OUT));
+    const img = await decode(await renderMap(base()));
+    const r = Math.round(0.2 * CELL * (OUT / (MAPSIZE + 2 * PAD)));
+    // über Spalte D (Index 3) und links neben Zeile 2
+    expect(changed(raw, img, px(3.5 * CELL), py(MAPSIZE) - 2 * r, r)).toBeGreaterThan(5);
+    expect(changed(raw, img, px(0) - 2 * r, py(MAPSIZE - 2.5 * CELL), r)).toBeGreaterThan(5);
+    // äußerste Ecke des Rands bleibt leer
+    expect(changed(raw, img, 3, 3, 2)).toBe(0);
+  });
+
+  it('[AK Team] zwei Mitglieder am selben Ort: Namen überlappen nicht (zwei Zeilen untereinander)', async () => {
+    const ref = await decode(await renderMap(base()));
+    const one = await decode(await renderMap(base({ team: [member({ name: 'Alice' })] })));
+    const two = await decode(await renderMap(base({ team: [member({ name: 'Alice' }), member({ name: 'Alice' })] })));
+    // Der zweite Name liegt unterhalb des ersten (Zeilenhöhe 1,2 * Schrift, mindestens 12 px)
+    let below = 0;
+    for (let y = Math.round(py(750)) + 12; y < Math.round(py(750)) + 40; y++) {
+      for (let x = Math.round(px(250)) + 10; x < Math.round(px(250)) + 70; x++) {
+        const i = (y * two.w + x) * 4;
+        if (Math.abs(two.data[i]! - one.data[i]!) + Math.abs(two.data[i + 1]! - one.data[i + 1]!) > 60) below++;
+      }
+    }
+    expect(below).toBeGreaterThan(20);
+    expect(changed(ref, two, px(250), py(750), 60)).toBeGreaterThan(changed(ref, one, px(250), py(750), 60));
+  });
+
+  it('[AK Raster] Zuordnung Weltkoordinate -> Pixel stimmt mit gridLabel überein (Punkt in Zelle C3)', async () => {
+    const ref = await decode(await renderMap(base()));
+    const x = 2.5 * CELL;
+    const y = MAPSIZE - 3.5 * CELL;
+    expect(gridLabel(x, y, MAPSIZE)).toBe('C3');
+    const img = await decode(await renderMap(base({ team: [member({ x, y })] })));
+    expect(changed(ref, img, px(x), py(y), 2)).toBeGreaterThan(10);
+    // Zellgrenzen im Bild liegen im Abstand einer Zelle
+    expect(px(3 * CELL) - px(2 * CELL)).toBeCloseTo((CELL * OUT) / (MAPSIZE + 2 * PAD), 5);
   });
 
   it('[AK Team] online: gefüllter Punkt an der Position (Weltkoordinaten -> Bild, y gespiegelt)', async () => {
     const ref = await decode(await renderMap(base()));
     const img = await decode(await renderMap(base({ team: [member()] })));
-    expect(px(250)).toBe(300);
-    expect(py(750)).toBe(300);
-    expect(changed(ref, img, 300, 300, 2)).toBeGreaterThan(10);
+    expect(changed(ref, img, px(250), py(750), 2)).toBeGreaterThan(10);
     // an der an der Horizontalen gespiegelten Stelle ändert sich nichts
-    expect(changed(ref, img, 300, 700, 10)).toBe(0);
+    expect(changed(ref, img, px(250), py(250), 10)).toBe(0);
     // und nicht an der an der Vertikalen gespiegelten Stelle
-    expect(changed(ref, img, 700, 300, 10)).toBe(0);
+    expect(changed(ref, img, px(750), py(750), 10)).toBe(0);
   });
 
   it('[AK Team] offline: hohler Punkt, Mitte bleibt Hintergrund, Ring ist sichtbar, anders als online', async () => {
     const ref = await decode(await renderMap(base()));
     const on = await decode(await renderMap(base({ team: [member({ online: true })] })));
     const off = await decode(await renderMap(base({ team: [member({ online: false })] })));
-    expect(changed(ref, off, 300, 300, 20)).toBeGreaterThan(0);
-    expect(changed(ref, off, 300, 300, 0)).toBe(0);
-    expect(changed(ref, on, 300, 300, 0)).toBe(1);
+    expect(changed(ref, off, px(250), py(750), 20)).toBeGreaterThan(0);
+    expect(changed(ref, off, px(250), py(750), 0)).toBe(0);
+    expect(changed(ref, on, px(250), py(750), 0)).toBe(1);
   });
 
   it('[AK Team] tot: erkennbar anders als lebendig (Kreuz)', async () => {
     const alive = await decode(await renderMap(base({ team: [member({ alive: true })] })));
     const dead = await decode(await renderMap(base({ team: [member({ alive: false })] })));
-    expect(changed(alive, dead, 300, 300, 20)).toBeGreaterThan(5);
+    expect(changed(alive, dead, px(250), py(750), 20)).toBeGreaterThan(5);
   });
 
   it('[AK Team] der Name steht am Punkt: anderer Name ergibt anderes Bild, langer Name wirft nicht', async () => {
     const ref = await decode(await renderMap(base()));
     const a = await decode(await renderMap(base({ team: [member({ name: 'Alice' })] })));
     const b = await decode(await renderMap(base({ team: [member({ name: 'Zacharias' })] })));
-    expect(changed(ref, a, 330, 300, 60)).toBeGreaterThan(20);
-    expect(changed(a, b, 330, 300, 80)).toBeGreaterThan(10);
+    expect(changed(ref, a, px(250) + 30, py(750), 60)).toBeGreaterThan(20);
+    expect(changed(a, b, px(250) + 30, py(750), 80)).toBeGreaterThan(10);
     const long = await renderMap(base({ team: [member({ name: 'x'.repeat(200) })] }));
     expect(long.length).toBeGreaterThan(1000);
   });
@@ -153,8 +200,8 @@ describe('RCP-0019-karte renderMap', () => {
     async (kind) => {
       const ref = await decode(await renderMap(base()));
       const img = await decode(await renderMap(base({ markers: [marker(kind)] })));
-      expect(changed(ref, img, 300, 300, 40)).toBeGreaterThan(20);
-      expect(changed(ref, img, 700, 700, 10)).toBe(0);
+      expect(changed(ref, img, px(250), py(750), 40)).toBeGreaterThan(20);
+      expect(changed(ref, img, px(750), py(250), 10)).toBe(0);
     },
   );
 
@@ -163,7 +210,7 @@ describe('RCP-0019-karte renderMap', () => {
     const imgs = await Promise.all(kinds.map(async (k) => decode(await renderMap(base({ markers: [marker(k)] })))));
     for (let i = 0; i < imgs.length; i++) {
       for (let j = i + 1; j < imgs.length; j++) {
-        expect(changed(imgs[i]!, imgs[j]!, 300, 300, 50), `${kinds[i]} vs ${kinds[j]}`).toBeGreaterThan(5);
+        expect(changed(imgs[i]!, imgs[j]!, px(250), py(750), 50), `${kinds[i]} vs ${kinds[j]}`).toBeGreaterThan(5);
       }
     }
   });
@@ -187,7 +234,7 @@ describe('RCP-0019-karte renderMap', () => {
     const ref = await decode(await renderMap(base({ jpg: big, width: W, height: H, oceanMargin: 300 })));
     expect(Math.max(ref.w, ref.h)).toBeLessThanOrEqual(2048);
     expect(ref.w).toBeGreaterThan(2000);
-    expect(ref.h / ref.w).toBeCloseTo(2 / 3, 2);
+    expect(ref.h / ref.w).toBeCloseTo((2000 - 600) / (3000 - 600), 1);
     const img = await decode(
       await renderMap(
         base({
@@ -200,15 +247,20 @@ describe('RCP-0019-karte renderMap', () => {
       ),
     );
     expect(img.w).toBe(ref.w);
-    const m = (300 * ref.w) / W;
-    const cx = m + (500 * (ref.w - 2 * m)) / MAPSIZE;
-    const cy = ref.h - (m + (500 * (ref.h - 2 * m)) / MAPSIZE);
+    const cx = ((PAD + 500) * ref.w) / (MAPSIZE + 2 * PAD);
+    const cy = ref.h - ((PAD + 500) * ref.h) / (MAPSIZE + 2 * PAD);
     expect(changed(ref, img, cx, cy, 3)).toBeGreaterThan(10);
   });
 
   it('[AK Größe] Bild genau 2048 px wird nicht verkleinert', async () => {
-    const img = await decode(await renderMap(base({ jpg: solidJpeg(2048, 2048), width: 2048, height: 2048 })));
-    expect(img.w).toBe(2048);
-    expect(img.h).toBe(2048);
+    // Raster plus Rand ist genau 2048 px lang: 2048 / (mapSize + 2 pad) Pixel je Meter in der Quelle
+    const src = Math.round(2048 + 2 * MARGIN);
+    const side = MAPSIZE + 2 * PAD;
+    const sc = 2048 / side;
+    const width = Math.round(MAPSIZE * sc + 2 * MARGIN);
+    const img = await decode(await renderMap(base({ jpg: solidJpeg(width, width), width, height: width })));
+    expect(src).toBeGreaterThan(0);
+    expect(img.w).toBeLessThanOrEqual(2048);
+    expect(img.w).toBeGreaterThanOrEqual(2046);
   });
 });

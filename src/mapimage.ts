@@ -60,48 +60,63 @@ function label(ctx: SKRSContext2D, s: string, x: number, y: number, size: number
 
 export async function renderMap(input: MapInput): Promise<Uint8Array> {
   registerFont();
-  const scale = Math.min(1, MAX_SIDE / Math.max(input.width, input.height));
-  const W = Math.max(1, Math.round(input.width * scale));
-  const H = Math.max(1, Math.round(input.height * scale));
-  const margin = input.oceanMargin * scale;
-  const toX = (x: number) => margin + (x * (W - 2 * margin)) / input.mapSize;
-  const toY = (y: number) => H - (margin + (y * (H - 2 * margin)) / input.mapSize);
+  const n = Math.max(1, Math.floor(input.mapSize / CELL_METERS));
+  const cell = input.mapSize / n;
+  // Quellpixel je Meter; Zuschnitt = Raster plus Rand von 0,8 Zellen
+  const sx = (input.width - 2 * input.oceanMargin) / input.mapSize;
+  const sy = (input.height - 2 * input.oceanMargin) / input.mapSize;
+  const padM = 0.8 * cell;
+  const cropX = input.oceanMargin - padM * sx;
+  const cropY = input.oceanMargin - padM * sy;
+  const cropW = (input.mapSize + 2 * padM) * sx;
+  const cropH = (input.mapSize + 2 * padM) * sy;
+  const scale = Math.min(1, MAX_SIDE / Math.max(cropW, cropH));
+  const W = Math.max(1, Math.round(cropW * scale));
+  const H = Math.max(1, Math.round(cropH * scale));
+  const kx = W / (input.mapSize + 2 * padM);
+  const ky = H / (input.mapSize + 2 * padM);
+  const toX = (x: number) => (padM + x) * kx;
+  const toY = (y: number) => H - (padM + y) * ky;
 
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext('2d');
-  ctx.drawImage(await loadImage(Buffer.from(input.jpg)), 0, 0, W, H);
+  ctx.fillStyle = '#1b3a4b';
+  ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(await loadImage(Buffer.from(input.jpg)), cropX, cropY, cropW, cropH, 0, 0, W, H);
 
-  const unit = Math.max(W, H) / 1000;
-  const fontSize = Math.max(8, 14 * unit);
+  const cellPx = cell * kx;
+  const gridSize = Math.max(12, 0.4 * cellPx);
 
-  // Raster
-  const n = Math.floor(input.mapSize / CELL_METERS);
-  if (n >= 1) {
-    const cell = input.mapSize / n;
-    ctx.lineWidth = Math.max(1, unit);
-    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-    ctx.beginPath();
-    for (let k = 0; k <= n; k++) {
-      ctx.moveTo(toX(k * cell), toY(0));
-      ctx.lineTo(toX(k * cell), toY(input.mapSize));
-      ctx.moveTo(toX(0), toY(k * cell));
-      ctx.lineTo(toX(input.mapSize), toY(k * cell));
-    }
-    ctx.stroke();
-    ctx.textBaseline = 'top';
-    ctx.textAlign = 'left';
-    for (let i = 0; i < n; i++) {
-      for (let j = 0; j < n; j++) {
-        const name = gridLabel((i + 0.5) * cell, input.mapSize - (j + 0.5) * cell, input.mapSize);
-        if (name)
-          label(ctx, name, toX(i * cell) + 2 * unit, toY(input.mapSize - j * cell) + 2 * unit, fontSize, '#ffffff');
-      }
-    }
+  // Raster: dünne Linien, Beschriftung nur im Rand
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.beginPath();
+  for (let k = 0; k <= n; k++) {
+    ctx.moveTo(toX(k * cell), toY(0));
+    ctx.lineTo(toX(k * cell), toY(input.mapSize));
+    ctx.moveTo(toX(0), toY(k * cell));
+    ctx.lineTo(toX(input.mapSize), toY(k * cell));
+  }
+  ctx.stroke();
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  for (let i = 0; i < n; i++) {
+    const name = gridLabel((i + 0.5) * cell, input.mapSize - 0.5 * cell, input.mapSize);
+    if (name)
+      label(
+        ctx,
+        name.replace(/\d+$/, ''),
+        toX((i + 0.5) * cell),
+        toY(input.mapSize) - 0.4 * cellPx,
+        gridSize,
+        '#ffffff',
+      );
+    label(ctx, String(i), toX(0) - 0.4 * cellPx, toY(input.mapSize - (i + 0.5) * cell), gridSize, '#ffffff');
   }
 
   // Marker
-  const r = 7 * unit;
-  ctx.textBaseline = 'middle';
+  const r = Math.max(9, 0.12 * cellPx);
+  const nameSize = Math.max(12, 0.2 * cellPx);
   ctx.textAlign = 'left';
   for (const m of input.markers) {
     const { label: name, color } = MARKER_STYLE[m.kind];
@@ -109,7 +124,7 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
     const py = toY(m.y);
     ctx.fillStyle = color;
     ctx.strokeStyle = '#000000';
-    ctx.lineWidth = Math.max(1, 2 * unit);
+    ctx.lineWidth = 2;
     ctx.beginPath();
     if (m.kind === 'cargo') ctx.rect(px - r, py - r, 2 * r, 2 * r);
     else if (m.kind === 'heli') {
@@ -126,18 +141,19 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
     } else ctx.rect(px - r * 0.7, py - r * 0.7, r * 1.4, r * 1.4);
     ctx.fill();
     ctx.stroke();
-    label(ctx, name, px + r * 1.6, py, fontSize, color);
+    label(ctx, name, px + r * 1.6, py, nameSize, color);
   }
 
+  const used: { x: number; y: number; w: number; h: number }[] = [];
   // Team: online gefüllt, offline hohl, tot mit Kreuz
   for (const t of input.team) {
     const px = toX(t.x);
     const py = toY(t.y);
     const color = t.online ? '#4caf50' : '#bdbdbd';
-    ctx.lineWidth = Math.max(2, 3 * unit);
+    ctx.lineWidth = 3;
     ctx.strokeStyle = color;
     ctx.beginPath();
-    ctx.arc(px, py, r, 0, 2 * Math.PI);
+    ctx.arc(px, py, Math.max(6, r * 0.8), 0, 2 * Math.PI);
     if (t.online) {
       ctx.fillStyle = color;
       ctx.fill();
@@ -152,7 +168,14 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
       ctx.lineTo(px - r * 1.5, py + r * 1.5);
       ctx.stroke();
     }
-    label(ctx, printable(t.name, 32), px + r * 1.6, py - r * 1.6, fontSize, color);
+    const text = printable(t.name, 32);
+    ctx.font = `${nameSize}px "${FONT}"`;
+    const box = { x: px + r * 1.6, y: py - r * 1.6, w: ctx.measureText(text).width, h: nameSize * 1.2 };
+    while (used.some((u) => box.x < u.x + u.w && u.x < box.x + box.w && box.y < u.y + u.h && u.y < box.y + box.h))
+      box.y += box.h;
+    used.push(box);
+    ctx.textBaseline = 'top';
+    label(ctx, text, box.x, box.y, nameSize, color);
   }
 
   return canvas.encode('jpeg', JPEG_QUALITY);
