@@ -11,6 +11,7 @@ import { channelRoles, accounts, serverPlayers } from './db/schema.js';
 import { createInfo } from './info.js';
 import { createLog } from './log.js';
 import { createServerLink } from './servers.js';
+import { createEvents } from './events.js';
 import { createTeam } from './team.js';
 import { createTeamChat } from './teamchat.js';
 import {
@@ -52,6 +53,8 @@ export interface App {
   infoTick(): Promise<void>;
   /** Verfolgt das Team (Karte „Team“ im Kanal `info`, Ereignisse im Kanal `team`); `main.ts` ruft es beim Start und alle 15 s auf */
   teamTick(): Promise<void>;
+  /** Meldet Ereignisse der Kartenmarker (Cargo Ship, Heli, Chinook, Oil-Rig-Kisten) im Kanal `events`; `main.ts` ruft es alle 15 s auf */
+  eventsTick(): Promise<void>;
   /** Kanal der Rolle: ausdrückliche Zuordnung, sonst sichtbarer Kanal `rust-<rolle>`, sonst `undefined` */
   channelFor(role: ChannelRole): number | undefined;
 }
@@ -105,6 +108,7 @@ export function createApp(opts: AppOptions): App {
     formatDuration,
     onConnected: () => {
       team.connected();
+      events.connected();
       teamchat.connected();
       void infoTick().catch(failed('Info-Karte'));
       void teamTick().catch(failed('Team'));
@@ -164,6 +168,15 @@ export function createApp(opts: AppOptions): App {
   });
   const teamchat = createTeamChat({ chat, servers, channelFor: () => channelFor('team'), now, log });
   const teamTick = () => (closing ? Promise.resolve() : team.tick());
+  const events = createEvents({
+    chat,
+    servers,
+    channelFor: () => channelFor('events'),
+    now,
+    timeZone: opts.timeZone ?? 'Europe/Berlin',
+    log,
+  });
+  const eventsTick = () => (closing ? Promise.resolve() : events.tick());
 
   let status = 'connecting';
   let startedAt = now();
@@ -409,6 +422,7 @@ export function createApp(opts: AppOptions): App {
       if (!name) return reply(m.channelId, 'Server unbekannt. Die Nummern stehen in `!rust server`.');
       log('app', `Server ${name} aktiv`);
       team.switched();
+      events.switched();
       infoTick().catch(failed('Info-Karte'));
       teamTick().catch(failed('Team'));
       return reply(m.channelId, `Server ${name} ist jetzt aktiv`);
@@ -694,6 +708,7 @@ export function createApp(opts: AppOptions): App {
     bmPoll: () => battlemetrics.poll(),
     infoTick,
     teamTick,
+    eventsTick,
     channelFor,
   };
 }
