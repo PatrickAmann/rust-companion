@@ -644,6 +644,7 @@ describe('RCP-0005 anderer als aktiver Server', () => {
     const env = await boot();
     await setup(env, { servers: [SRV1, SRV2] });
     const before = env.relay.conns.length;
+    const teamBefore = env.relay.teamRequests('relay-1').length;
     alarm(env, BOB, { id: 'relay-2', name: 'Zweiter Server' });
     await waitMsgs(env, ALARM, 1);
     const fresh = env.relay.conns.slice(before).filter((c) => c.opts.serverId === 'relay-2');
@@ -652,8 +653,8 @@ describe('RCP-0005 anderer als aktiver Server', () => {
     expect(fresh[0]!.opts).toMatchObject({ token: TOKEN[ALICE], playerToken: '-333' });
     expect(fresh[0]!.requests.some((r) => 'getTeamInfo' in r)).toBe(true);
     await vi.waitFor(() => expect(fresh.every((c) => c.closed > 0)).toBe(true));
-    // die Verbindung zum aktiven Server bleibt unberührt
-    expect(env.relay.teamRequests('relay-1')).toHaveLength(0);
+    // die Verbindung zum aktiven Server bleibt unberührt (das Team-Modul fragt dort selbst, nicht der Alarm)
+    expect(env.relay.teamRequests('relay-1').length).toBe(teamBefore);
     expect(env.relay.open().every((c) => c.opts.serverId === 'relay-1')).toBe(true);
   });
 

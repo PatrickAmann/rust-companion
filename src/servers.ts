@@ -66,8 +66,10 @@ export function createServerLink(opts: {
   formatDuration: (ms: number) => string;
   /** nach jeder erfolgreichen Verbindung (Antwort auf `getInfo`) */
   onConnected?: () => void;
+  /** für jede Broadcast-Nachricht der Verbindung zum aktiven Server */
+  onBroadcast?: (b: Record<string, unknown>) => void;
 }): ServerLink {
-  const { db, auth, relay, now, log, memberName, formatDuration, onConnected } = opts;
+  const { db, auth, relay, now, log, memberName, formatDuration, onConnected, onBroadcast } = opts;
 
   let stopped = false;
   let generation = 0;
@@ -238,7 +240,9 @@ export function createServerLink(opts: {
                 },
               );
           },
-          broadcast() {},
+          broadcast(b) {
+            if (gen === generation) onBroadcast?.(b);
+          },
         },
       );
     } catch (e) {
