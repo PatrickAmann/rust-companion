@@ -16,7 +16,20 @@ const MS_PER_MINUTE = 60_000;
 interface Stand {
   relayId: string;
   name: string;
+  /** Zeitpunkt der Abfrage (ms) */
+  at: number;
+  /** Wipe-Zeitpunkt in Sekunden; „vor <dauer>“ wird bei jedem Aufbau neu berechnet */
+  wipeTime: number;
+  /** Alle Felder außer `Wipe` */
   fields: CardField[];
+}
+
+interface Stored {
+  channelId: number;
+  messageId: number;
+  relayId: string;
+  /** Fehlt bei alten Einträgen: Darstellung unbekannt */
+  cards?: boolean;
 }
 
 export interface Info {
@@ -69,10 +82,9 @@ export function createInfo(opts: {
     const sunrise = Number(t.sunrise);
     const sunset = Number(t.sunset);
     const dayLength = Number(t.dayLengthMinutes);
-    const untilSunrise = (sunrise - time + 24) % 24;
-    const untilSunset = (sunset - time + 24) % 24;
-    const night = untilSunrise < untilSunset;
-    const hours = night ? untilSunrise : untilSunset;
+    // Genau bei `sunrise` ist Tag, genau bei `sunset` Nacht
+    const night = (time - sunset + 24) % 24 < (sunrise - sunset + 24) % 24;
+    const hours = ((night ? sunrise : sunset) - time + 24) % 24;
     const h = Math.floor(time);
     const clockText = `${String(h).padStart(2, '0')}:${String(Math.floor((time - h) * 60)).padStart(2, '0')}`;
     return `${clockText} · ${night ? 'Tag' : 'Nacht'} in ${formatDuration((hours * dayLength * MS_PER_MINUTE) / 24)}`;
@@ -108,32 +120,34 @@ export function createInfo(opts: {
           name: 'Spieler',
           value: `${formatted(info.players)}/${formatted(info.maxPlayers)} · Queue ${formatted(info.queuedPlayers ?? 0)}`,
         },
-        {
-          name: 'Wipe',
-          value: `${wipeDate(Number(info.wipeTime) * 1000)} (vor ${formatDuration(now() - Number(info.wipeTime) * 1000)})`,
-        },
         { name: 'Im Spiel', value: gameTime(time) },
         { name: 'Karte', value: `${formatted(info.mapSize)} · Seed ${formatted(info.seed ?? 0)}` },
       ];
       const perf = await leistung(relayId);
       if (perf) fields.push(perf);
-      return { relayId, name: neutral(String(info.name ?? serverName), 100) || serverName, fields };
+      return {
+        relayId,
+        name: neutral(String(info.name ?? serverName), 100) || neutral(serverName, 100),
+        at: now(),
+        wipeTime: Number(info.wipeTime),
+        fields,
+      };
     } catch (e) {
       log('info', `Abfrage fehlgeschlagen: ${String(e)}`);
       return { why: 'Server antwortet nicht' };
     }
   }
 
-  const readStored = (): { channelId: number; messageId: number; relayId: string } | undefined => {
+  const readStored = (): Stored | undefined => {
     const raw = db.select().from(rustState).where(eq(rustState.key, STATE_KEY)).get()?.value;
     if (!raw) return undefined;
     try {
-      return JSON.parse(raw) as { channelId: number; messageId: number; relayId: string };
+      return JSON.parse(raw) as Stored;
     } catch {
       return undefined;
     }
   };
-  const store = (value: { channelId: number; messageId: number; relayId: string }) =>
+  const store = (value: Stored) =>
     db
       .insert(rustState)
       .values({ key: STATE_KEY, value: JSON.stringify(value) })
@@ -164,8 +178,17 @@ export function createInfo(opts: {
 
     const title = `Server: ${stand?.name ?? neutral(server.name, 100)}`;
     const fields = [...(stand?.fields ?? [])];
+    if (stand) {
+      const wipeMs = stand.wipeTime * 1000;
+      fields.splice(1, 0, { name: 'Wipe', value: `${wipeDate(wipeMs)} (vor ${formatDuration(now() - wipeMs)})` });
+    }
     if (why !== undefined) fields.push({ name: 'Rust+', value: neutral(why, 200) });
-    const footer = `${why === undefined ? 'Aktualisiert' : 'Letzter Stand'} ${hhmm(now())}`;
+    const footer =
+      why === undefined
+        ? `Aktualisiert ${hhmm(now())}`
+        : stand
+          ? `Letzter Stand ${hhmm(stand.at)}`
+          : 'Letzter Stand: keiner';
 
     const cards = cardModes(chat).cards;
     const content = cards ? '' : [title, ...fields.map((f) => `${f.name}: ${f.value}`), footer].join('\n');
@@ -174,17 +197,20 @@ export function createInfo(opts: {
       : undefined;
 
     const stored = readStored();
-    if (stored?.channelId === channelId) {
+    // Neu senden nur, wenn die gemerkte Nachricht fehlt, der Kanal oder die Darstellung wechselt
+    if (stored?.channelId === channelId && stored.cards === cards) {
       try {
         await chat.edit(stored.messageId, content, extra);
         if (stored.relayId !== server.relayId) store({ ...stored, relayId: server.relayId });
         return;
       } catch (e) {
-        log('info', `Bearbeiten fehlgeschlagen, sende neu: ${String(e)}`);
+        const code = (e as { code?: unknown } | null)?.code;
+        if (code !== 'NOT_FOUND' && code !== 'FORBIDDEN') throw e;
+        log('info', `Nachricht fehlt, sende neu: ${String(e)}`);
       }
     }
     const messageId = await chat.send(channelId, content, extra);
-    store({ channelId, messageId, relayId: server.relayId });
+    store({ channelId, messageId, relayId: server.relayId, cards });
   }
 
   return {

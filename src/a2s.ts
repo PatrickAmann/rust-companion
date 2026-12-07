@@ -41,7 +41,10 @@ export class UdpA2s implements A2s {
       let parts = new Map<number, Buffer>();
       let splitId: number | undefined;
       let onReply: (reply: Buffer) => void = () => {};
+      let done = false;
       const finish = (e?: Error, value?: Record<string, string>) => {
+        if (done) return;
+        done = true;
         clearTimeout(timer);
         socket.close();
         if (value) resolve(value);
@@ -54,7 +57,7 @@ export class UdpA2s implements A2s {
         parts = new Map();
         splitId = undefined;
         onReply = then;
-        socket.send(Buffer.concat([SINGLE, Buffer.from('V'), challenge]), port, host, (e) => e && finish(e));
+        socket.send(Buffer.concat([SINGLE, Buffer.from('V'), challenge]), (e) => e && finish(e));
       };
 
       socket.on('error', (e) => finish(e));
@@ -63,10 +66,13 @@ export class UdpA2s implements A2s {
           let packet = data;
           if (data.subarray(0, 4).equals(SPLIT)) {
             const id = data.readInt32LE(4);
+            if (data.readUInt32LE(4) & 0x80000000) throw new Error('A2S: komprimiert nicht unterstützt');
             if (splitId !== undefined && id !== splitId) return;
             splitId = id;
             const total = data.readUInt8(8);
-            parts.set(data.readUInt8(9), data.subarray(12));
+            const num = data.readUInt8(9);
+            if (num >= total || parts.has(num)) return;
+            parts.set(num, data.subarray(12));
             if (parts.size < total) return;
             packet = Buffer.concat(Array.from({ length: total }, (_, n) => parts.get(n) ?? Buffer.alloc(0)));
           }
@@ -84,10 +90,13 @@ export class UdpA2s implements A2s {
           finish(e as Error);
         }
       };
-      ask(SINGLE, (reply) => {
-        if (reply[0] !== CHALLENGE_CODE) return result(reply);
-        ask(reply.subarray(1, 5), result);
-      });
+      // Verbunden nimmt der Socket nur Antworten von `host:port` an
+      socket.connect(port, host, () =>
+        ask(SINGLE, (reply) => {
+          if (reply[0] !== CHALLENGE_CODE) return result(reply);
+          ask(reply.subarray(1, 5), result);
+        }),
+      );
     });
   }
 }

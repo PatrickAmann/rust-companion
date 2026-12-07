@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import {
   BattlemetricsError,
   type Battlemetrics,
@@ -43,8 +44,9 @@ function toServer(r: Resource): BmServer {
     name: str(r.attributes?.name),
     players: num(r.attributes?.players),
     maxPlayers: num(r.attributes?.maxPlayers),
-    ...(ip ? { ip } : {}),
-    ...(queryPort > 0 ? { queryPort } : {}),
+    // Nur brauchbare Adressangaben weitergeben (A2S schickt UDP dorthin)
+    ...(isIP(ip) !== 0 ? { ip } : {}),
+    ...(Number.isInteger(queryPort) && queryPort >= 1 && queryPort <= 65535 ? { queryPort } : {}),
   };
 }
 
