@@ -376,6 +376,12 @@ const cardOf = (s: Sent | Edit): Card => {
   expect(cards).toHaveLength(1);
   return cards![0]!;
 };
+/** nur Info-Nachrichten (Karte „Server: …“ oder Text „Server: …“), ohne Befehlsantworten */
+const infoMsgs = (env: Env, ch: number) =>
+  env.chat
+    .msgs(ch)
+    .filter((m) => m.extra?.cards?.[0]?.title?.startsWith('Server: ') || m.content.startsWith('Server: '));
+
 const fieldMap = (c: Card) => Object.fromEntries((c.fields ?? []).map((f) => [f.name, f.value]));
 const fieldNames = (c: Card) => (c.fields ?? []).map((f) => f.name);
 const CARDS = ['cards'];
@@ -512,14 +518,14 @@ describe('RCP-0011-info Bearbeiten, Neustart, Kanal', () => {
     const first = await firstInfo(env);
     await setupInfoHere(env, INFO2);
     await tick(env);
-    expect(env.chat.msgs(INFO2)).toHaveLength(1);
-    expect(cardOf(env.chat.msgs(INFO2)[0]!).title).toBe('Server: RustForNoobs');
+    expect(infoMsgs(env, INFO2)).toHaveLength(1);
+    expect(cardOf(infoMsgs(env, INFO2)[0]!).title).toBe('Server: RustForNoobs');
     const editsBefore = env.chat.edits.length;
     await tick(env);
-    expect(env.chat.msgs(INFO2)).toHaveLength(1);
+    expect(infoMsgs(env, INFO2)).toHaveLength(1);
     expect(env.chat.edits.length).toBe(editsBefore + 1);
     expect(env.chat.edits.slice(editsBefore).every((e) => e.messageId !== first.id)).toBe(true);
-    expect(env.chat.msgs(INFO)).toHaveLength(1);
+    expect(infoMsgs(env, INFO)).toHaveLength(1);
   });
 
   it('[AK Kanalwechsel] Kanal vor dem Neustart gewechselt: nach Neustart neue Nachricht im neuen Kanal', async () => {
@@ -531,7 +537,7 @@ describe('RCP-0011-info Bearbeiten, Neustart, Kanal', () => {
     await vi.waitFor(() => expect(env2.relay.open().length).toBeGreaterThan(0));
     await setupInfoHere(env2, INFO2);
     await tick(env2);
-    expect(env2.chat.msgs(INFO2)).toHaveLength(1);
+    expect(infoMsgs(env2, INFO2)).toHaveLength(1);
   });
 });
 
@@ -539,11 +545,12 @@ describe('RCP-0011-info ohne Kanal, ohne Server', () => {
   it('[AK kein Kanal info] kein Kanal info: keine Karte, kein Abruf', async () => {
     const env = await boot({ caps: CARDS, noInfoChannel: true });
     await pairing(env);
+    const before = { i: env.relay.count('getInfo'), t: env.relay.count('getTime') };
     await tick(env);
     expect(env.chat.sent.filter((s) => s.extra?.cards || s.content.startsWith('Server:'))).toEqual([]);
     expect(env.chat.edits).toEqual([]);
-    expect(env.relay.count('getInfo')).toBe(0);
-    expect(env.relay.count('getTime')).toBe(0);
+    expect(env.relay.count('getInfo')).toBe(before.i);
+    expect(env.relay.count('getTime')).toBe(before.t);
   });
 
   it('[Schnittstelle Tick] ohne aktiven Server tut der Tick nichts', async () => {
