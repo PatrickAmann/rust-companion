@@ -90,6 +90,14 @@ Zielbild: `docs/mockups/`.
 - `!rust geraet <Nummer> entfernen` (Admins, Moderatoren): löscht das Gerät und seine Nachricht (`NOT_FOUND` gilt als gelöscht); Antwort `Gerät <Nummer> (<Name>) entfernt`.
 - Andere Mitglieder: `Geräte umbenennen und entfernen dürfen nur Admins und Moderatoren.` Unbekannte Nummer: `Gerät unbekannt. Die Nummern stehen in \`!rust geraete\`.`
 
+**Klarstellungen nach dem Review (2026-12-07)**
+
+- Button „Umbenennen“: In der Antwort steht die Nummer des Geräts, `<Name>` bleibt wörtlich, z. B. `Umbenennen mit !rust geraet 2 name <Name> (Admins und Moderatoren).`
+- Wird eine Karte wegen anderem Kanal oder anderem Modus neu gesendet, löscht der Bot danach die alte Nachricht (`NOT_FOUND`/`FORBIDDEN` gelten als gelöscht, andere Fehler nur loggen). Je Gerät steht damit nur eine Karte.
+- Ein Druck zählt nur auf der aktuellen Karte des Geräts: `messageId` muss die gemerkte `message_id` sein und `channelId` der Kanal `geraete`. Sonst `Gerät unbekannt.` ohne Schalten.
+- Nach einem Neustart kennt der Bot den Inhalt der gemerkten Nachrichten nicht; je gemerkter Nachricht ist ein Bearbeiten erlaubt, neu gesendet wird nichts.
+- `!rust geraet …`: Die Rechte werden vor der Befehlsform geprüft.
+
 **Tests**
 
 - Einheit mit Fake-Relay (`getEntityInfo`, `setEntityValue`, Broadcast `entityChanged`, Fehlerantworten), Fake-Chat mit/ohne `cards`/`buttons`, `delete`, Interaktionen, steuerbarer Uhr, echter SQLite. Abzudecken:
