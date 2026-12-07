@@ -68,6 +68,12 @@ Zielbild: `docs/mockups/`.
 - Fehler beim Senden werden protokolliert (`events`), der Stand gilt trotzdem als übernommen.
 - Login/Logout/Namenswechsel aus RCP-0008 gehen unverändert in denselben Kanal.
 
+**Klarstellungen nach dem Review (2026-12-07)**
+
+- Nur ein Fehler von `getInfo`/`getMap` lässt den nächsten Tick die Karte neu holen. Schlägt nur `getMapMarkers` fehl, bleiben `mapSize` und Monumente der Verbindung gemerkt.
+- Neue Verbindung sicher erkennen: `ServerLink.connectedSince(): number | undefined` liefert den Zeitpunkt (`now()`) der bestehenden Verbindung zum aktiven Server, ohne Verbindung `undefined`. Das Modul merkt sich den Wert; ändert er sich, gilt der Tick als erster Stand einer neuen Verbindung (Stand, `mapSize` und Monumente verworfen), auch wenn `events.connected()` noch nicht gelaufen ist.
+- Sendefehler werden als `Senden fehlgeschlagen: …` protokolliert, Abfragefehler als `Abfrage fehlgeschlagen: …`.
+
 **Tests**
 
 - Einheit mit Fake-Relay (Antworten auf `getInfo`, `getMap`, `getMapMarkers`), Fake-Chat, steuerbarer Uhr, echter SQLite. Abzudecken:
