@@ -3,10 +3,12 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import type { ChatMessage } from '../src/chat.js';
 import { openDb } from '../src/db/index.js';
+import { rustState } from '../src/db/schema.js';
 import { RustPlusError } from '../src/rustplus/ports.js';
 import type { PushNotification } from '../src/rustplus/ports.js';
 import { gridLabel } from '../src/team.js';
@@ -178,7 +180,7 @@ interface Conn {
 }
 
 const CARL = '76561198000000099';
-const MAPSIZE = 3500;
+const MAPSIZE = 3750;
 const INFO_DEFAULT = {
   name: 'RustForNoobs',
   map: 'Procedural Map',
@@ -209,8 +211,8 @@ interface Team {
 const member = (steamId: string, name: string, o: Partial<TMember> = {}): TMember => ({
   steamId,
   name,
-  x: 1000,
-  y: 2000,
+  x: 1650,
+  y: 1650,
   isOnline: true,
   spawnTime: T0 / 1000 - 600,
   isAlive: true,
@@ -228,6 +230,10 @@ class FakeRelay {
   teams: Record<string, Team> = {};
   team: Team = baseTeam();
   autoConnect = true;
+  failInfo = false;
+  count(key: string) {
+    return this.conns.flatMap((c) => c.requests).filter((r) => key in r).length;
+  }
   connect(opts: Conn['opts'], events: Conn['events']) {
     const c: Conn = { opts, events, requests: [], closed: 0 };
     this.conns.push(c);
@@ -235,7 +241,10 @@ class FakeRelay {
     return {
       request: async (body: Record<string, unknown>) => {
         c.requests.push(body);
-        if ('getInfo' in body) return { seq: 1, info: INFO_DEFAULT };
+        if ('getInfo' in body) {
+          if (this.failInfo) throw new RustPlusError('UNAVAILABLE', 'info kaputt');
+          return { seq: 1, info: INFO_DEFAULT };
+        }
         if ('getTime' in body) return { seq: 2, time: TIME_DEFAULT };
         if ('getTeamInfo' in body) return { seq: 3, teamInfo: structuredClone(this.teams[opts.serverId] ?? this.team) };
         throw new RustPlusError('UNAVAILABLE', 'unsupported');
@@ -270,6 +279,9 @@ interface BootOpts {
   caps?: string[];
   noInfoChannel?: boolean;
   noTeamChannel?: boolean;
+  noAutoConnect?: boolean;
+  failInfo?: boolean;
+  logs?: string[];
   deleted?: number[];
   team?: Team;
 }
@@ -287,11 +299,15 @@ async function boot(o: BootOpts = {}) {
   const push = new FakePush();
   const relay = new FakeRelay();
   if (o.team) relay.team = o.team;
+  if (o.noAutoConnect) relay.autoConnect = false;
+  if (o.failInfo) relay.failInfo = true;
   const app = createApp({
     chat,
     version: '1.0.0',
     now: () => time.t,
-    log: () => {},
+    log: (line: string) => {
+      o.logs?.push(line);
+    },
     db: openDb(file),
     auth: new FakeAuth(),
     push,
@@ -345,13 +361,6 @@ const teamCards = (env: Env) =>
   env.chat.sent
     .filter((m) => m.channelId === INFO)
     .filter((m) => m.extra?.cards?.[0]?.title === 'Team' || m.content.startsWith('Team'));
-/** alle Zeilen der Karte (Felder, Text) bzw. des Textes */
-const cardStrings = (s: Sent | Edit): string[] => {
-  const c = s.extra?.cards?.[0];
-  if (!c) return s.content.split('\n');
-  return [...(c.fields ?? []).map((f) => `${f.name} ${f.value}`), ...(c.text ?? '').split('\n'), c.footer ?? ''];
-};
-const lineOf = (s: Sent | Edit, name: string) => cardStrings(s).find((l) => l.includes(name));
 /** aktueller Stand der Teamkarte: bearbeitete Fassung, sonst gesendete */
 const latestCard = (env: Env): Sent | Edit => {
   const first = teamCards(env)[0]!;
@@ -366,414 +375,597 @@ const withMembers = (fn: (t: Team) => void): Team => {
   return t;
 };
 const find = (t: Team, id: string) => t.members.find((m) => m.steamId === id)!;
+const setBob = (o: Partial<TMember>) => withMembers((t) => Object.assign(find(t, STEAM[BOB]!), o));
+const setCarl = (o: Partial<TMember>) => withMembers((t) => Object.assign(find(t, CARL), o));
+const asCard = (s: Sent | Edit) => {
+  const cards = s.extra?.cards;
+  expect(cards).toHaveLength(1);
+  return cards![0]!;
+};
+const fieldsOf = (c: Card) => Object.fromEntries((c.fields ?? []).map((f) => [f.name, f.value]));
+const waitCard = (env: Env) => vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
+const teamState = (file: string) => {
+  const db = openDb(file);
+  const row = db.select().from(rustState).where(eq(rustState.key, 'teamMessage')).get();
+  db.$client.close();
+  return row ? (JSON.parse(row.value) as Record<string, unknown>) : undefined;
+};
 
 describe('RCP-0012-team gridLabel', () => {
-  it('[AK Planquadrat] Buchstabe und Zahl, z. B. K14', () => {
-    expect(gridLabel(1000, 2000, MAPSIZE)).toMatch(/^[A-Z]{1,2}\d{1,2}$/);
+  it('[Schnittstelle gridLabel] Beispiel mapSize 3750, x 1650, y 1650 → L14', () => {
+    expect(gridLabel(1650, 1650, 3750)).toBe('L14');
   });
-  it('[AK Planquadrat] gleiche y: gleiche Zahl; weit entfernte x: anderer Buchstabe', () => {
-    const a = gridLabel(100, 2000, MAPSIZE);
-    const b = gridLabel(3000, 2000, MAPSIZE);
-    expect(a.replace(/^[A-Z]+/, '')).toBe(b.replace(/^[A-Z]+/, ''));
-    expect(a.match(/^[A-Z]+/)![0]).not.toBe(b.match(/^[A-Z]+/)![0]);
+  it('[Schnittstelle gridLabel] Ränder: links unten, rechts oben, links oben, rechts unten', () => {
+    expect(gridLabel(0, 0, 3750)).toBe('A25');
+    expect(gridLabel(0, 3749.9, 3750)).toBe('A0');
+    expect(gridLabel(3749.9, 3749.9, 3750)).toBe('Y0');
+    expect(gridLabel(3749.9, 0, 3750)).toBe('Y25');
   });
-  it('[AK Planquadrat] gleiche x: gleicher Buchstabe; weit entfernte y: andere Zahl, oben (hohes y) kleiner', () => {
-    const top = gridLabel(1000, 3400, MAPSIZE);
-    const bottom = gridLabel(1000, 100, MAPSIZE);
-    expect(top.match(/^[A-Z]+/)![0]).toBe(bottom.match(/^[A-Z]+/)![0]);
-    expect(Number(top.replace(/^[A-Z]+/, ''))).toBeLessThan(Number(bottom.replace(/^[A-Z]+/, '')));
+  it('[Schnittstelle gridLabel] Zellgrenzen: 149.9 noch A, 150 schon B', () => {
+    expect(gridLabel(149.9, 1650, 3750)).toBe('A14');
+    expect(gridLabel(150, 1650, 3750)).toBe('B14');
+  });
+  it('[Schnittstelle gridLabel] außerhalb von [0, mapSize) oder n < 1: undefined', () => {
+    expect(gridLabel(3750, 100, 3750)).toBeUndefined();
+    expect(gridLabel(100, 3750, 3750)).toBeUndefined();
+    expect(gridLabel(-1, 100, 3750)).toBeUndefined();
+    expect(gridLabel(100, -1, 3750)).toBeUndefined();
+    expect(gridLabel(10, 10, 100)).toBeUndefined();
+  });
+  it('[Schnittstelle gridLabel] Spalten über Z: AA, AB', () => {
+    expect(gridLabel(3800, 4499, 4500)).toBe('Z0');
+    expect(gridLabel(3900, 4499, 4500)).toBe('AA0');
+    expect(gridLabel(4051, 4499, 4500)).toBe('AB0');
   });
 });
 
 describe('RCP-0012-team Karte', () => {
-  it('[AK Karte] nach connected steht im Kanal info eine Karte „Team“ mit allen Mitgliedern', async () => {
+  it('[AK Karte] mit Karten: Titel, Felder je Mitglied (Leader, lebt, gekoppelt), Footer, Ton info', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    await vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
-    const card = teamCards(env)[0]!;
-    expect(card.extra?.cards?.[0]?.title).toBe('Team');
-    for (const n of ['SteamAlice', 'SteamBob', 'Carl']) expect(lineOf(card, n)).toBeDefined();
+    await waitCard(env);
+    const msg = teamCards(env)[0]!;
+    const card = asCard(msg);
+    expect(card.title).toBe('Team: 3 von 3 online');
+    expect(card.fields?.map((f) => f.name)).toEqual(['SteamAlice (Leader)', 'SteamBob', 'Carl']);
+    expect(fieldsOf(card)).toEqual({
+      'SteamAlice (Leader)': 'online · lebt · gekoppelt',
+      SteamBob: 'online · lebt · gekoppelt',
+      Carl: 'online · lebt · nicht gekoppelt',
+    });
+    expect(card.footer).toBe('Aktualisiert 11:00');
+    expect(card.tone).toBe('info');
+    expect(env.chat.msgs(INFO)).toHaveLength(2); // Server-Karte und Team-Karte
   });
 
-  it('[AK Karte] ohne cards-Fähigkeit dieselbe Karte als Text (beginnt mit „Team“)', async () => {
+  it('[AK Karte] ohne Karten: Text mit Titel, „<Name>: <Wert>“, Fußzeile', async () => {
     const env = await boot();
     await pairing(env);
-    await vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
-    const card = teamCards(env)[0]!;
-    expect(card.extra?.cards).toBeUndefined();
-    expect(lineOf(card, 'SteamBob')).toBeDefined();
+    await waitCard(env);
+    const msg = teamCards(env)[0]!;
+    expect(msg.extra?.cards).toBeUndefined();
+    expect(msg.content.split('\n')).toEqual([
+      'Team: 3 von 3 online',
+      'SteamAlice (Leader): online · lebt · gekoppelt',
+      'SteamBob: online · lebt · gekoppelt',
+      'Carl: online · lebt · nicht gekoppelt',
+      'Aktualisiert 11:00',
+    ]);
   });
 
-  it('[AK Karte] online/offline mit „seit <Uhrzeit>“, lebt/tot', async () => {
-    const team = withMembers((t) => {
-      Object.assign(find(t, STEAM[BOB]!), { isOnline: false });
-      Object.assign(find(t, CARL), { isAlive: false, deathTime: T0 / 1000 - 300 });
+  it('[AK Karte] „seit“ nach gesehenem Wechsel, offline/tot; Titel zählt online', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await waitCard(env);
+    await change(env, setBob({ isOnline: false }), 20); // 11:20
+    await change(env, setCarl({ isOnline: false, isAlive: false, deathTime: T0 / 1000 + 1500 }), 5);
+    const card = asCard(latestCard(env));
+    expect(card.title).toBe('Team: 1 von 3 online');
+    expect(fieldsOf(card)).toMatchObject({
+      SteamBob: 'offline seit 11:20 · lebt · gekoppelt',
+      Carl: 'offline seit 11:25 · tot · nicht gekoppelt',
     });
+  });
+
+  it('[AK Karte] Wechsel auf online wird gesehen: „online seit HH:MM“', async () => {
+    const env = await boot({ caps: CARDS, team: setCarl({ isOnline: false }) });
+    await pairing(env);
+    await waitCard(env);
+    expect(fieldsOf(asCard(latestCard(env)))['Carl']).toBe('offline · lebt · nicht gekoppelt');
+    await change(env, baseTeam(), 30);
+    const card = asCard(latestCard(env));
+    expect(fieldsOf(card)['Carl']).toBe('online seit 11:30 · lebt · nicht gekoppelt');
+    expect(card.footer).toBe('Aktualisiert 11:30');
+  });
+
+  it('[AK Karte] gesehener Wechsel auf offline: „offline seit HH:MM“', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await waitCard(env);
+    await change(env, setBob({ isOnline: false }), 20);
+    expect(fieldsOf(asCard(latestCard(env)))['SteamBob']).toBe('offline seit 11:20 · lebt · gekoppelt');
+  });
+
+  it('[AK Karte] Leader-Wechsel: „(Leader)“ wandert zum neuen Leader', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await waitCard(env);
+    await change(env, { ...baseTeam(), leaderSteamId: STEAM[BOB]! }, 5);
+    expect(asCard(latestCard(env)).fields?.map((f) => f.name)).toEqual(['SteamAlice', 'SteamBob (Leader)', 'Carl']);
+  });
+
+  it('[AK Karte] gekoppelt = aktive Kopplung mit dieser SteamID; nach !rust unlink nicht mehr', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await waitCard(env);
+    env.chat.say('!rust unlink', BOB, true);
+    await settle();
+    env.time.t += 60 * SEC;
+    await tick(env);
+    expect(fieldsOf(asCard(latestCard(env)))['SteamBob']).toBe('online · lebt · nicht gekoppelt');
+  });
+
+  it('[AK Karte] fehlende Standardwerte (isOnline/isAlive fehlen): offline und tot, x/y/Zeiten fehlen = 0', async () => {
+    const team = baseTeam();
+    const carl = find(team, CARL) as unknown as Record<string, unknown>;
+    for (const k of ['isOnline', 'isAlive', 'x', 'y', 'spawnTime', 'deathTime']) delete carl[k];
     const env = await boot({ caps: CARDS, team });
     await pairing(env);
-    await vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
-    const card = latestCard(env);
-    const alice = lineOf(card, 'SteamAlice')!;
-    const bob = lineOf(card, 'SteamBob')!;
-    const carl = lineOf(card, 'Carl')!;
-    expect(alice).toMatch(/online/i);
-    expect(alice).not.toMatch(/offline/i);
-    expect(alice).toMatch(/seit \d{2}:\d{2}/);
-    expect(bob).toMatch(/offline/i);
-    expect(bob).toMatch(/seit \d{2}:\d{2}/);
-    expect(carl).toMatch(/tot/i);
-    expect(alice).not.toMatch(/tot/i);
+    await waitCard(env);
+    const card = asCard(latestCard(env));
+    expect(card.title).toBe('Team: 2 von 3 online');
+    expect(fieldsOf(card)['Carl']).toBe('offline · tot · nicht gekoppelt');
+    expect(events(env)).toEqual([]);
   });
 
-  it('[AK Karte] Leader ist markiert (Zeilen sonst gleicher Mitglieder unterscheiden sich)', async () => {
-    const env = await boot({ caps: CARDS });
+  it('[AK Karte] fehlende leaderSteamId (0): kein Leader markiert', async () => {
+    const team = baseTeam();
+    delete (team as unknown as Record<string, unknown>)['leaderSteamId'];
+    const env = await boot({ caps: CARDS, team });
     await pairing(env);
-    await vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
-    const card = latestCard(env);
-    const alice = lineOf(card, 'SteamAlice')!.split('SteamAlice').join('');
-    const bob = lineOf(card, 'SteamBob')!.split('SteamBob').join('');
-    expect(alice).not.toBe(bob);
+    await waitCard(env);
+    expect(asCard(latestCard(env)).fields?.map((f) => f.name)).toEqual(['SteamAlice', 'SteamBob', 'Carl']);
   });
 
-  it('[AK Karte] gekoppelt im Bot (Alice, Bob) unterscheidet sich von nicht gekoppelt (Carl)', async () => {
+  it('[AK Karte] Namen werden neutralisiert (<@ entschärft) in Karte, Text und Ereignissen', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    await vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
-    const card = latestCard(env);
-    const bob = lineOf(card, 'SteamBob')!.split('SteamBob').join('');
-    const carl = lineOf(card, 'Carl')!.split('Carl').join('');
-    expect(carl).not.toBe(bob);
-    expect(lineOf(card, 'SteamBob')).not.toMatch(/nicht gekoppelt/i);
+    await waitCard(env);
+    const t = baseTeam();
+    t.members.push(member('76561198000000077', '<@bb:02>'));
+    await change(env, t, 2);
+    const names = asCard(latestCard(env)).fields!.map((f) => f.name);
+    expect(names).toContain('<​@bb:02>');
+    expect(names.join('')).not.toContain('<@');
+    expect(events(env)).toEqual(['11:02 <​@bb:02> ist dem Team beigetreten']);
   });
 
-  it('[AK Aktualisierung] teamChanged-Broadcast bearbeitet dieselbe Nachricht sofort', async () => {
+  it('[Schnittstelle rust_state] teamMessage = { channelId, messageId, relayId, cards }', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    await vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
+    await waitCard(env);
+    const st = teamState(env.file)!;
+    expect(st).toMatchObject({ channelId: INFO, messageId: teamCards(env)[0]!.id, relayId: 'relay-1' });
+    expect(st).toHaveProperty('cards');
+  });
+});
+
+describe('RCP-0012-team Aktualisierung', () => {
+  it('[AK Bearbeiten] Änderung per Broadcast: dieselbe Nachricht wird bearbeitet, ohne eigene getTeamInfo-Anfrage', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await waitCard(env);
     const first = teamCards(env)[0]!;
-    await change(
-      env,
-      withMembers((t) => Object.assign(find(t, STEAM[BOB]!), { isOnline: false })),
-    );
+    const reqs = env.relay.count('getTeamInfo');
+    await change(env, setBob({ isOnline: false }));
+    expect(env.relay.count('getTeamInfo')).toBe(reqs);
     expect(teamCards(env)).toHaveLength(1);
-    const last = env.chat.edits.at(-1)!;
-    expect(last.messageId).toBe(first.id);
-    expect(lineOf(last, 'SteamBob')).toMatch(/offline/i);
+    expect(env.chat.edits.at(-1)!.messageId).toBe(first.id);
+    expect(asCard(env.chat.edits.at(-1)!).title).toBe('Team: 2 von 3 online');
   });
 
-  it('[AK Aktualisierung] teamTick holt getTeamInfo und bearbeitet die Karte', async () => {
+  it('[AK Bearbeiten] Tick holt getTeamInfo und bearbeitet bei Änderung', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    await vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
-    env.relay.team = withMembers((t) => Object.assign(find(t, CARL), { name: 'Carlos' }));
-    env.time.t += 5 * 60 * SEC;
+    await waitCard(env);
+    const reqs = env.relay.count('getTeamInfo');
+    env.relay.team = setCarl({ name: 'Carlos' });
+    env.time.t += 15 * SEC;
     await tick(env);
+    expect(env.relay.count('getTeamInfo')).toBe(reqs + 1);
     expect(teamCards(env)).toHaveLength(1);
-    expect(lineOf(latestCard(env), 'Carlos')).toBeDefined();
+    expect(asCard(latestCard(env)).fields!.map((f) => f.name)).toContain('Carlos');
   });
 
-  it('[AK Neustart] nach Neustart wird dieselbe Nachricht bearbeitet, keine neue gesendet', async () => {
+  it('[AK Bearbeiten] ohne Änderung keine Bearbeitung vor 5 min, danach eine mit neuer Fußzeile', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    await vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
+    await waitCard(env);
+    const edits = env.chat.edits.length;
+    env.time.t += 4 * 60 * SEC;
+    await tick(env);
+    expect(env.chat.edits.length).toBe(edits);
+    env.time.t += 61 * SEC;
+    await tick(env);
+    expect(env.chat.edits.length).toBe(edits + 1);
+    expect(asCard(env.chat.edits.at(-1)!).footer).toBe('Aktualisiert 11:05');
+  });
+
+  it('[AK Bearbeiten] reine Positionsänderung: keine Ereignismeldung und keine Bearbeitung', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await waitCard(env);
+    const edits = env.chat.edits.length;
+    await change(env, setBob({ x: 500, y: 500 }), 1);
+    expect(events(env)).toEqual([]);
+    expect(env.chat.edits.length).toBe(edits);
+  });
+
+  it('[AK Neustart] nach Neustart wird die gemerkte Nachricht bearbeitet, keine neue gesendet', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await waitCard(env);
     const first = teamCards(env)[0]!;
     await env.app.stop();
-    const env2 = await boot({ caps: CARDS, file: env.file });
+    const env2 = await boot({ caps: CARDS, file: env.file, t: T0 + 10 * 60 * SEC });
     await vi.waitFor(() => expect(env2.relay.open().length).toBeGreaterThan(0));
     await settle();
+    await tick(env2);
     await tick(env2);
     expect(env2.chat.sent).toEqual([]);
     expect(env2.chat.edits.length).toBeGreaterThanOrEqual(1);
     expect(env2.chat.edits.every((e) => e.messageId === first.id)).toBe(true);
+    expect(events(env2)).toEqual([]);
   });
 
   it('[AK Neustart] gemerkte Nachricht fehlt: neue Nachricht, danach wird diese bearbeitet', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    await vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
+    await waitCard(env);
     const first = teamCards(env)[0]!;
     await env.app.stop();
-    const env2 = await boot({ caps: CARDS, file: env.file, deleted: [first.id] });
+    const env2 = await boot({ caps: CARDS, file: env.file, t: T0 + 10 * 60 * SEC, deleted: [first.id] });
     await vi.waitFor(() => expect(env2.relay.open().length).toBeGreaterThan(0));
     await settle();
     await tick(env2);
     const fresh = teamCards(env2);
     expect(fresh).toHaveLength(1);
     expect(fresh[0]!.id).not.toBe(first.id);
-    await tick(env2);
+    const edits = env2.chat.edits.length;
+    await change(env2, setBob({ isOnline: false }));
     expect(teamCards(env2)).toHaveLength(1);
+    expect(env2.chat.edits.length).toBe(edits + 1);
     expect(env2.chat.edits.at(-1)!.messageId).toBe(fresh[0]!.id);
+    expect(teamState(env2.file)).toMatchObject({ messageId: fresh[0]!.id });
   });
 
-  it('[AK Kanalwechsel] gelöschte Nachricht im laufenden Betrieb: neue Nachricht, wird danach bearbeitet', async () => {
+  it('[AK gelöschte Nachricht] Bearbeiten wirft im Betrieb: neue Nachricht, wird gemerkt', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    await vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
+    await waitCard(env);
     const first = teamCards(env)[0]!;
     env.chat.deleted.add(first.id);
-    await change(
-      env,
-      withMembers((t) => Object.assign(find(t, CARL), { name: 'Carlos' })),
-    );
-    const all = env.chat.sent.filter((m) => m.channelId === INFO && m.content.includes('Carlos'));
-    expect(all.length).toBeGreaterThanOrEqual(1);
-    const fresh = all.at(-1)!;
-    expect(fresh.id).not.toBe(first.id);
+    await change(env, setBob({ isOnline: false }));
+    const all = teamCards(env);
+    expect(all).toHaveLength(2);
+    expect(all[1]!.id).not.toBe(first.id);
+    expect(asCard(all[1]!).title).toBe('Team: 2 von 3 online');
+    expect(teamState(env.file)).toMatchObject({ messageId: all[1]!.id });
   });
 
   it('[AK Kanalwechsel] neuer Kanal für info: Karte erscheint dort neu', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    await vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
+    await waitCard(env);
     env.chat.say('!rust setup info', ADMIN, false, INFO2);
     await settle();
+    env.time.t += 15 * SEC;
     await tick(env);
-    expect(env.chat.msgs(INFO2).some((m) => m.extra?.cards?.[0]?.title === 'Team')).toBe(true);
+    expect(env.chat.msgs(INFO2).some((m) => m.extra?.cards?.[0]?.title === 'Team: 3 von 3 online')).toBe(true);
+    expect(teamState(env.file)).toMatchObject({ channelId: INFO2 });
   });
 
-  it('[AK Ohne Kanal] ohne Kanal info keine Karte „Team“, Ereignisse laufen trotzdem', async () => {
+  it('[AK Ohne Kanal] ohne Kanal info keine Karte, Ereignisse laufen trotzdem', async () => {
     const env = await boot({ caps: CARDS, noInfoChannel: true });
     await pairing(env);
-    await change(
-      env,
-      withMembers((t) => Object.assign(find(t, STEAM[BOB]!), { isOnline: false })),
-    );
-    expect(env.chat.sent.filter((m) => m.extra?.cards?.[0]?.title === 'Team')).toEqual([]);
+    await change(env, setBob({ isOnline: false }), 10);
     expect(env.chat.msgs(INFO)).toEqual([]);
-    expect(events(env)).toHaveLength(1);
+    expect(env.chat.sent.filter((m) => m.extra?.cards?.[0]?.title?.startsWith('Team'))).toEqual([]);
+    expect(events(env)).toEqual(['11:10 SteamBob ist offline']);
   });
 });
 
-describe('RCP-0012-team Ereignisse', () => {
-  it('[AK Erster Stand] nach Start meldet der Bot nichts im Kanal team', async () => {
+describe('RCP-0012-team ohne Verbindung und Serverwechsel', () => {
+  it('[AK ohne Verbindung] Karte: letzter Stand, Feld Rust+ mit Grund, Footer „Letzter Stand“, Ton warning', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    await tick(env);
-    expect(events(env)).toEqual([]);
-  });
-
-  it('[AK Erster Stand] nach Neustart übernimmt der Bot den Stand ohne Meldung', async () => {
-    const env = await boot({ caps: CARDS });
-    await pairing(env);
-    await change(
-      env,
-      withMembers((t) => Object.assign(find(t, STEAM[BOB]!), { isOnline: false })),
-    );
-    await env.app.stop();
-    const env2 = await boot({ caps: CARDS, file: env.file, team: env.relay.team });
-    await vi.waitFor(() => expect(env2.relay.open().length).toBeGreaterThan(0));
+    await waitCard(env);
+    env.relay.open()[0]!.events.status('closed', 'server offline');
     await settle();
-    await tick(env2);
-    expect(events(env2)).toEqual([]);
+    env.time.t += 10 * 60 * SEC;
+    await tick(env);
+    const card = asCard(latestCard(env));
+    expect(teamCards(env)).toHaveLength(1);
+    expect(card.title).toBe('Team: 3 von 3 online');
+    expect(card.footer).toBe('Letzter Stand 11:00');
+    expect(card.tone).toBe('warning');
+    expect(fieldsOf(card)['Rust+']).toContain('server offline');
+    expect(fieldsOf(card)['SteamBob']).toBe('online · lebt · gekoppelt');
   });
 
-  it('[AK Erster Stand] nach Serverwechsel kein Ereignis aus dem Unterschied der Teams', async () => {
+  it('[AK ohne Verbindung] Textmodus: Zeile „Rust+: …“ und zuletzt „Letzter Stand“', async () => {
+    const env = await boot();
+    await pairing(env);
+    await waitCard(env);
+    env.relay.open()[0]!.events.status('closed', 'server offline');
+    await settle();
+    await tick(env);
+    const lines = latestCard(env).content.split('\n');
+    expect(lines[0]).toBe('Team: 3 von 3 online');
+    expect(lines.some((l) => l.startsWith('Rust+: ') && l.includes('server offline'))).toBe(true);
+    expect(lines.at(-1)).toBe('Letzter Stand 11:00');
+  });
+
+  it('[AK ohne Verbindung] nach Neustart ohne Verbindung und ohne Stand: „Letzter Stand: keiner“, Titel „Team“', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await waitCard(env);
+    await env.app.stop();
+    const env2 = await boot({ caps: CARDS, file: env.file, noAutoConnect: true, t: T0 + 10 * 60 * SEC });
+    await settle();
+    await env2.app.teamTick().catch(() => {});
+    await settle();
+    const last = (env2.chat.edits.at(-1) ?? env2.chat.sent.at(-1))!;
+    const card = asCard(last);
+    expect(card.title).toBe('Team');
+    expect(card.footer).toBe('Letzter Stand: keiner');
+    expect(card.tone).toBe('warning');
+  });
+
+  it('[AK Erster Stand] Serverwechsel: Karte zeigt den neuen Server, keine Ereignisse aus dem Unterschied', async () => {
     const env = await boot({ caps: CARDS });
     env.relay.teams['relay-2'] = {
       leaderSteamId: STEAM[BOB]!,
       members: [member(STEAM[BOB]!, 'SteamBob', { isOnline: false }), member('76561198000000077', 'Dora')],
     };
     await pairing(env, [SRV1, SRV2]);
+    await waitCard(env);
     env.chat.say('!rust server use 2', ADMIN, false, CH);
     await vi.waitFor(() => expect(env.relay.open().some((c) => c.opts.serverId === 'relay-2')).toBe(true));
     await settle();
     await tick(env);
     expect(events(env)).toEqual([]);
+    const card = asCard(latestCard(env));
+    expect(card.title).toBe('Team: 1 von 2 online');
+    expect(card.fields!.map((f) => f.name)).toEqual(['SteamBob (Leader)', 'Dora']);
+    expect(teamState(env.file)).toMatchObject({ relayId: 'relay-2' });
+  });
+});
+
+describe('RCP-0012-team Ereignisse', () => {
+  it('[AK Erster Stand] nach Start keine Meldung', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await tick(env);
+    expect(events(env)).toEqual([]);
   });
 
-  it('[AK online] Mitglied geht online: Name, „online“, Uhrzeit, genau eine Textnachricht ohne Karte', async () => {
-    const env = await boot({
-      caps: CARDS,
-      team: withMembers((t) => Object.assign(find(t, CARL), { isOnline: false })),
-    });
+  it('[AK Erster Stand] Änderung während der Bot nicht lief wird nach Neustart nicht nachgemeldet', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await env.app.stop();
+    const env2 = await boot({ caps: CARDS, file: env.file, team: setBob({ isOnline: false }) });
+    await vi.waitFor(() => expect(env2.relay.open().length).toBeGreaterThan(0));
+    await settle();
+    await tick(env2);
+    expect(events(env2)).toEqual([]);
+  });
+
+  it('[AK online] „HH:MM <Name> ist online“, eine Textnachricht ohne Karte', async () => {
+    const env = await boot({ caps: CARDS, team: setCarl({ isOnline: false }) });
     await pairing(env);
     await change(env, baseTeam());
     const ev = env.chat.msgs(TEAM);
     expect(ev).toHaveLength(1);
     expect(ev[0]!.extra?.cards).toBeUndefined();
-    expect(ev[0]!.content).toContain('Carl');
-    expect(ev[0]!.content).toMatch(/online/i);
-    expect(ev[0]!.content).not.toMatch(/offline/i);
-    expect(ev[0]!.content).toContain('11:30');
+    expect(ev[0]!.content).toBe('11:30 Carl ist online');
   });
 
-  it('[AK offline] offline mit Sitzungsdauer, soweit bekannt', async () => {
-    const env = await boot({
-      caps: CARDS,
-      team: withMembers((t) => Object.assign(find(t, CARL), { isOnline: false })),
-    });
+  it('[AK offline] mit Sitzungsdauer, wenn der Wechsel auf online gesehen wurde', async () => {
+    const env = await boot({ caps: CARDS, team: setCarl({ isOnline: false }) });
     await pairing(env);
-    await change(env, baseTeam(), 10); // 11:10 online
-    await change(
-      env,
-      withMembers((t) => Object.assign(find(t, CARL), { isOnline: false })),
-      35,
-    ); // 11:45 offline
-    const ev = events(env);
-    expect(ev).toHaveLength(2);
-    expect(ev[1]).toContain('Carl');
-    expect(ev[1]).toMatch(/offline/i);
-    expect(ev[1]).toContain('11:45');
-    expect(ev[1]).toContain('35 min');
+    await change(env, baseTeam(), 10);
+    await change(env, setCarl({ isOnline: false }), 35);
+    expect(events(env)).toEqual(['11:10 Carl ist online', '11:45 Carl ist offline (war 35 min online)']);
   });
 
-  it('[AK offline] ohne bekannten Beginn trotzdem eine Meldung mit Uhrzeit', async () => {
+  it('[AK offline] ohne bekannten Beginn ohne Dauer', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    await change(
-      env,
-      withMembers((t) => Object.assign(find(t, STEAM[BOB]!), { isOnline: false })),
-      20,
-    );
-    const ev = events(env);
-    expect(ev).toHaveLength(1);
-    expect(ev[0]).toContain('SteamBob');
-    expect(ev[0]).toMatch(/offline/i);
-    expect(ev[0]).toContain('11:20');
+    await change(env, setBob({ isOnline: false }), 20);
+    expect(events(env)).toEqual(['11:20 SteamBob ist offline']);
   });
 
-  it('[AK Tod] Tod mit Planquadrat der letzten Position und Uhrzeit', async () => {
+  it('[AK Tod] „ist gestorben (<Planquadrat>)“ mit Position aus dem neuen Stand', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    const dead = withMembers((t) =>
-      Object.assign(find(t, STEAM[BOB]!), { isAlive: false, deathTime: T0 / 1000 + 900, x: 2500, y: 1200 }),
-    );
-    await change(env, dead, 15);
-    const ev = events(env);
-    expect(ev).toHaveLength(1);
-    expect(ev[0]).toContain('SteamBob');
-    expect(ev[0]).toContain(gridLabel(2500, 1200, MAPSIZE));
-    expect(ev[0]).toContain('11:15');
+    await change(env, setBob({ isAlive: false, deathTime: T0 / 1000 + 900, x: 2500, y: 1200 }), 15);
+    expect(events(env)).toEqual(['11:15 SteamBob ist gestorben (Q17)']);
   });
 
-  it('[AK Respawn] Respawn wird gemeldet', async () => {
-    const env = await boot({
-      caps: CARDS,
-      team: withMembers((t) => Object.assign(find(t, CARL), { isAlive: false, deathTime: T0 / 1000 - 60 })),
-    });
+  it('[AK Tod] x und y beide 0: Position aus dem vorigen Stand', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await change(env, setBob({ x: 500, y: 500 }), 1);
+    await change(env, setBob({ isAlive: false, deathTime: T0 / 1000 + 900, x: 0, y: 0 }), 4);
+    expect(events(env)).toEqual(['11:05 SteamBob ist gestorben (D21)']);
+  });
+
+  it('[AK Tod] Position fehlt (x/y nicht gesetzt): Position aus dem vorigen Stand', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    const dead = setBob({ isAlive: false, deathTime: T0 / 1000 + 900 });
+    const b = find(dead, STEAM[BOB]!) as unknown as Record<string, unknown>;
+    delete b['x'];
+    delete b['y'];
+    await change(env, dead, 5);
+    expect(events(env)).toEqual(['11:05 SteamBob ist gestorben (L14)']);
+  });
+
+  it('[AK Tod] Position außerhalb der Karte: „(Position unbekannt)“', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await change(env, setBob({ isAlive: false, deathTime: T0 / 1000 + 900, x: 9000, y: 9000 }), 5);
+    expect(events(env)).toEqual(['11:05 SteamBob ist gestorben (Position unbekannt)']);
+  });
+
+  it('[AK Tod] getInfo schlägt fehl (mapSize unbekannt): „(Position unbekannt)“', async () => {
+    const env = await boot({ caps: CARDS, failInfo: true });
+    await pairing(env);
+    await change(env, setBob({ isAlive: false, deathTime: T0 / 1000 + 900 }), 5);
+    expect(events(env)).toEqual(['11:05 SteamBob ist gestorben (Position unbekannt)']);
+  });
+
+  it('[AK Tod] deathTime größer bei isAlive true (Tod und Respawn zwischen zwei Ständen): beide Zeilen, Tod zuerst', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await change(env, setBob({ deathTime: T0 / 1000 + 600, spawnTime: T0 / 1000 + 700, x: 2500, y: 1200 }), 15);
+    expect(events(env).join('\n')).toBe('11:15 SteamBob ist gestorben (Q17)\n11:15 SteamBob ist respawnt');
+  });
+
+  it('[AK Tod] Tod und Respawn zwischen zwei Ständen: Position aus dem vorigen Stand, wenn x/y 0', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await change(env, setBob({ deathTime: T0 / 1000 + 600, spawnTime: T0 / 1000 + 700, x: 0, y: 0 }), 15);
+    expect(events(env).join('\n')).toBe('11:15 SteamBob ist gestorben (L14)\n11:15 SteamBob ist respawnt');
+  });
+
+  it('[AK Respawn] isAlive false → true: „ist respawnt“', async () => {
+    const env = await boot({ caps: CARDS, team: setCarl({ isAlive: false, deathTime: T0 / 1000 - 60 }) });
     await pairing(env);
     await change(env, baseTeam(), 12);
-    const ev = events(env);
-    expect(ev).toHaveLength(1);
-    expect(ev[0]).toContain('Carl');
-    expect(ev[0]).toContain('11:12');
-    expect(ev[0]).not.toMatch(/offline/i);
+    expect(events(env)).toEqual(['11:12 Carl ist respawnt']);
   });
 
-  it('[AK Leader] Leader-Wechsel nennt den neuen Leader', async () => {
+  it('[AK Respawn] spawnTime größer bei isAlive true: „ist respawnt“', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await change(env, setCarl({ spawnTime: T0 / 1000 + 100 }), 3);
+    expect(events(env)).toEqual(['11:03 Carl ist respawnt']);
+  });
+
+  it('[AK Leader] Leader-Wechsel: „<Name> ist jetzt Teamleader“', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
     await change(env, { ...baseTeam(), leaderSteamId: STEAM[BOB]! }, 5);
-    const ev = events(env);
-    expect(ev).toHaveLength(1);
-    expect(ev[0]).toContain('SteamBob');
-    expect(ev[0]).toContain('11:05');
+    expect(events(env)).toEqual(['11:05 SteamBob ist jetzt Teamleader']);
   });
 
-  it('[AK Beitritt] neues Mitglied wird als Beitritt gemeldet', async () => {
+  it('[AK Beitritt] „ist dem Team beigetreten“, keine weiteren Zeilen für das neue Mitglied', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
     const t = baseTeam();
     t.members.push(member('76561198000000077', 'Dora'));
     await change(env, t, 7);
-    const ev = events(env);
-    expect(ev).toHaveLength(1);
-    expect(ev[0]).toContain('Dora');
-    expect(ev[0]).toContain('11:07');
+    expect(events(env)).toEqual(['11:07 Dora ist dem Team beigetreten']);
   });
 
-  it('[AK Austritt] fehlendes Mitglied wird als Austritt gemeldet (Name aus dem alten Stand)', async () => {
+  it('[AK Austritt] „hat das Team verlassen“ mit Namen aus dem alten Stand', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
     const t = baseTeam();
     t.members = t.members.filter((m) => m.steamId !== CARL);
     await change(env, t, 9);
-    const ev = events(env);
-    expect(ev).toHaveLength(1);
-    expect(ev[0]).toContain('Carl');
-    expect(ev[0]).toContain('11:09');
+    expect(events(env)).toEqual(['11:09 Carl hat das Team verlassen']);
   });
 
-  it('[AK Beitritt/Austritt] Beitritt und Austritt unterscheiden sich im Text', async () => {
+  it('[AK Namenswechsel] „<alt> heißt jetzt <neu>“', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    const joined = baseTeam();
-    joined.members.push(member('76561198000000077', 'Dora'));
-    await change(env, joined, 1);
-    const left = baseTeam();
-    await change(env, left, 1);
-    const ev = events(env);
-    expect(ev).toHaveLength(2);
-    expect(ev[0]!.replace('Dora', '').replace(/\d{2}:\d{2}/, '')).not.toBe(
-      ev[1]!.replace('Dora', '').replace(/\d{2}:\d{2}/, ''),
-    );
+    await change(env, setCarl({ name: 'Carlos' }), 3);
+    expect(events(env)).toEqual(['11:03 Carl heißt jetzt Carlos']);
   });
 
-  it('[AK Namenswechsel] alter und neuer Name stehen in der Meldung', async () => {
+  it('[AK Ereignisse] mehrere in einem Stand: eine Nachricht, Reihenfolge Beitritt, Austritt, Mitglieder, Leader', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    await change(
-      env,
-      withMembers((t) => Object.assign(find(t, CARL), { name: 'Carlos' })),
-      3,
-    );
-    const ev = events(env);
-    expect(ev).toHaveLength(1);
-    expect(ev[0]).toContain('Carl');
-    expect(ev[0]).toContain('Carlos');
-    expect(ev[0]).toContain('11:03');
-  });
-
-  it('[AK Ereignisse] zwei Änderungen in einem Stand ergeben zwei Meldungen, unveränderter Stand keine', async () => {
-    const env = await boot({ caps: CARDS });
-    await pairing(env);
-    const t = withMembers((x) => {
-      Object.assign(find(x, STEAM[BOB]!), { isOnline: false });
-      Object.assign(find(x, CARL), { name: 'Carlos' });
-    });
+    const t = baseTeam();
+    t.members = t.members.filter((m) => m.steamId !== CARL);
+    t.members.push(member('76561198000000077', 'Dora'));
+    Object.assign(find(t, STEAM[ALICE]!), { name: 'Alicia' });
+    Object.assign(find(t, STEAM[BOB]!), { isAlive: false, deathTime: T0 / 1000 + 900, x: 2500, y: 1200 });
+    t.leaderSteamId = STEAM[BOB]!;
     await change(env, t);
-    expect(events(env)).toHaveLength(2);
-    await change(env, t, 1);
-    await tick(env);
-    expect(events(env)).toHaveLength(2);
+    expect(env.chat.msgs(TEAM)).toHaveLength(1);
+    expect(env.chat.msgs(TEAM)[0]!.content.split('\n')).toEqual([
+      '11:30 Dora ist dem Team beigetreten',
+      '11:30 Carl hat das Team verlassen',
+      '11:30 SteamAlice heißt jetzt Alicia',
+      '11:30 SteamBob ist gestorben (Q17)',
+      '11:30 SteamBob ist jetzt Teamleader',
+    ]);
   });
 
-  it('[AK Ereignisse] auch der Tick (ohne Broadcast) meldet Änderungen', async () => {
+  it('[AK Ereignisse] unveränderter Stand (Broadcast wie Tick) ergibt keine Meldung', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
-    env.time.t += 5 * 60 * SEC;
-    env.relay.team = withMembers((t) => Object.assign(find(t, STEAM[BOB]!), { isOnline: false }));
+    await change(env, setBob({ isOnline: false }));
+    await change(env, setBob({ isOnline: false }), 1);
     await tick(env);
-    const ev = events(env);
-    expect(ev).toHaveLength(1);
-    expect(ev[0]).toMatch(/offline/i);
+    expect(events(env)).toHaveLength(1);
   });
 
-  it('[AK Ohne Kanal] ohne Kanal team keine Ereignismeldungen, die Karte bleibt', async () => {
+  it('[AK Ereignisse] der Tick ohne Broadcast meldet Änderungen', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    env.time.t += 15 * SEC;
+    env.relay.team = setBob({ isOnline: false });
+    await tick(env);
+    expect(events(env)).toEqual(['11:00 SteamBob ist offline']);
+  });
+
+  it('[AK Ereignisse] Namen in Ereignissen: Zeilenumbrüche kollabiert, auf 50 Zeichen gekürzt', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    const t = baseTeam();
+    t.members.push(member('76561198000000077', `Do\nra${'x'.repeat(80)}`));
+    await change(env, t, 1);
+    const line = events(env)[0]!;
+    expect(line.split('\n')).toHaveLength(1);
+    expect(line).toBe(`11:01 ${`Do ra${'x'.repeat(80)}`.slice(0, 50)} ist dem Team beigetreten`);
+  });
+
+  it('[AK Ohne Kanal] ohne Kanal team keine Ereignismeldungen, die Karte bleibt aktuell', async () => {
     const env = await boot({ caps: CARDS, noTeamChannel: true });
     await pairing(env);
-    await vi.waitFor(() => expect(teamCards(env)).toHaveLength(1));
-    const sentBefore = env.chat.sent.length;
-    await change(
-      env,
-      withMembers((t) => Object.assign(find(t, STEAM[BOB]!), { isOnline: false })),
-    );
-    expect(env.chat.sent.length).toBe(sentBefore);
-    expect(lineOf(latestCard(env), 'SteamBob')).toMatch(/offline/i);
+    await waitCard(env);
+    const sent = env.chat.sent.length;
+    await change(env, setBob({ isOnline: false }));
+    expect(env.chat.sent.length).toBe(sent);
+    expect(asCard(latestCard(env)).title).toBe('Team: 2 von 3 online');
   });
 
-  it('[AK Nicht-Ziel] keine Nachmeldung: Änderung während Neustart wird nicht gemeldet', async () => {
-    const env = await boot({ caps: CARDS });
+  it('[Schnittstelle Senden] Fehler beim Senden wird protokolliert (team), der Stand gilt trotzdem als übernommen', async () => {
+    const logs: string[] = [];
+    const env = await boot({ caps: CARDS, logs });
     await pairing(env);
-    await env.app.stop();
-    const env2 = await boot({
-      caps: CARDS,
-      file: env.file,
-      team: withMembers((t) => Object.assign(find(t, STEAM[BOB]!), { isOnline: false })),
-    });
-    await vi.waitFor(() => expect(env2.relay.open().length).toBeGreaterThan(0));
+    const orig = env.chat.send.bind(env.chat);
+    env.chat.send = async (ch: number, content: string, extra?: Extra) => {
+      if (ch === TEAM) throw new Error('senden kaputt');
+      return orig(ch, content, extra);
+    };
+    await change(env, setBob({ isOnline: false }));
+    expect(logs.some((l) => l.includes('team'))).toBe(true);
+    env.chat.send = orig;
+    await tick(env);
+    expect(events(env)).toEqual([]);
+  });
+
+  it('[Schnittstelle Tick] ohne aktiven Server tut der Tick nichts', async () => {
+    const env = await boot({ caps: CARDS });
+    await env.app.teamTick();
     await settle();
-    await tick(env2);
-    expect(events(env2)).toEqual([]);
+    expect(env.relay.count('getTeamInfo')).toBe(0);
+    expect(env.chat.sent).toEqual([]);
   });
 });
