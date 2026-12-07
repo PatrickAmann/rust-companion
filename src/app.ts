@@ -16,6 +16,7 @@ import { createServerLink } from './servers.js';
 import { createDevices } from './devices.js';
 import { createEvents } from './events.js';
 import { createMap } from './map.js';
+import { createGameTime } from './gametime.js';
 import { createTeam } from './team.js';
 import { createTeamChat } from './teamchat.js';
 import {
@@ -65,6 +66,8 @@ export interface App {
   eventsTick(): Promise<void>;
   /** Hält im Kanal `info` ein Kartenbild aktuell (neu senden, altes löschen); `main.ts` ruft es alle 5 min auf, die App nach `connected` und Serverwechsel */
   mapTick(): Promise<void>;
+  /** Misst die Geschwindigkeit von Tag und Nacht im Spiel; `main.ts` ruft es alle 30 s auf */
+  timeTick(): Promise<void>;
   /** Hält im Kanal `geraete` je Gerät des aktiven Servers eine Karte aktuell; `main.ts` ruft es alle 60 s auf, die App nach `connected`, Serverwechsel und Geräte-Kopplung */
   devicesTick(): Promise<void>;
   /** Kanal der Rolle: ausdrückliche Zuordnung, sonst sichtbarer Kanal `rust-<rolle>`, sonst `undefined` */
@@ -88,6 +91,7 @@ const TRACK_COMMAND = /^!rust track(?!\S)/i;
 const UNTRACK_COMMAND = /^!rust untrack(?!\S)/i;
 const TRACKED_COMMAND = /^!rust tracked(?!\S)/i;
 const MAP_COMMAND = /^!rust karte(?!\S)/i;
+const TIME_COMMAND = /^!time$/i;
 const DEVICES_COMMAND = /^!rust geraete(?!\S)/i;
 const DEVICE_COMMAND = /^!rust geraet(?!\S)/i;
 const DEVICE_ARGS = /^!rust geraet\s+(\d+)\s+(name|entfernen)(?!\S)\s*([\s\S]*)$/i;
@@ -232,6 +236,8 @@ export function createApp(opts: AppOptions): App {
     log,
   });
   const mapTick = () => (closing ? Promise.resolve() : mapModule.tick());
+  const gameTime = createGameTime({ db, servers, now, log });
+  const timeTick = () => (closing ? Promise.resolve() : gameTime.tick());
   const eventsTick = () => (closing ? Promise.resolve() : events.tick());
 
   let status = 'connecting';
@@ -672,6 +678,9 @@ export function createApp(opts: AppOptions): App {
     if (MAP_COMMAND.test(text)) {
       return { ownChain: false, task: () => mapModule.command(m.channelId).catch(failed('Karte')) };
     }
+    if (TIME_COMMAND.test(text)) {
+      return { ownChain: false, task: async () => reply(m.channelId, await gameTime.command()) };
+    }
     if (HELP_COMMAND.test(text)) return { ownChain: false, task: () => handleHelp(m) };
     if (LINK_COMMAND.test(text)) return { ownChain: true, task: () => handleLink(m) };
     if (UNLINK_COMMAND.test(text)) return { ownChain: true, task: () => handleUnlink(m) };
@@ -836,6 +845,7 @@ export function createApp(opts: AppOptions): App {
     eventsTick,
     devicesTick,
     mapTick,
+    timeTick,
     channelFor,
   };
 }

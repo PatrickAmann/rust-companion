@@ -49,6 +49,8 @@ export interface ServerLink {
   reselect(): void;
   /** Zeilen für `!rust status` */
   statusLines(): string[];
+  /** Grund, warum keine Verbindung besteht (Text der Zeile `Rust+: …`); mit Verbindung `nicht verbunden` */
+  reason(): string;
   /** Schickt einen `AppRequest` über die Verbindung zum aktiven Server; ohne Verbindung `RustPlusError('UNAVAILABLE')` */
   request(body: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** Besteht die Verbindung zum aktiven Server? */
@@ -316,6 +318,14 @@ export function createServerLink(opts: {
     return undefined;
   }
 
+  /** Warum keine Verbindung besteht; `undefined` bei bestehender Verbindung */
+  function problem(): string | undefined {
+    if (!activeServer()) return 'kein Server gekoppelt';
+    if (!pickTarget()) return 'keine gültige Kopplung für diesen Server';
+    if (connectedAt === undefined) return `nicht verbunden: ${reason}`;
+    return undefined;
+  }
+
   return {
     store(account, body) {
       const stored = store(account, body);
@@ -368,12 +378,13 @@ export function createServerLink(opts: {
     playerId: () => (conn && connectedAt !== undefined ? connPlayerId : undefined),
     connectionId: () => (conn && connectedAt !== undefined && activeServer() !== undefined ? connections : undefined),
     connected: () => connectedAt !== undefined && activeServer() !== undefined && pickTarget() !== undefined,
+    reason: () => problem() ?? 'nicht verbunden',
     statusLines() {
       const server = activeServer();
-      if (!server) return ['Rust+: kein Server gekoppelt'];
       const target = pickTarget();
-      if (!target) return ['Rust+: keine gültige Kopplung für diesen Server'];
-      if (connectedAt === undefined) return [`Rust+: nicht verbunden: ${reason}`];
+      const why = problem();
+      if (why) return [`Rust+: ${why}`];
+      if (!server || !target || connectedAt === undefined) return [];
       const lines = [`Server: ${server.name}`];
       if (players) lines.push(`Spieler: ${players.players}/${players.maxPlayers}`);
       lines.push(`Haupt-Account: ${memberName(target.fingerprint) ?? target.fingerprint}`);
