@@ -1,12 +1,13 @@
 ---
 id: RCP-0005
 title: Raid-Alarm aufs Handy
-status: in-progress
+status: done
 type: feature
 priority: 1
 depends_on: [RCP-0003, RCP-0004]
 created: 2026-12-06
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0005: Raid-Alarm aufs Handy
@@ -87,3 +88,15 @@ Wir bauen auf kein serverseitiges plugin auf. Es soll so generisch wie möglich 
 
 - Einheit mit Fakes wie in RCP-0003 (Chat mit `send`-IDs und `edit`, auslösbare Pushes, Relay mit steuerbarer `getTeamInfo`-Antwort bzw. ohne Antwort, Verlauf), steuerbarer Uhr, echter SQLite.
 - Integration gegen echtes Piscord (`RC_TEST_PISCORD_REPO`): `send` liefert die Nachrichten-ID, `edit` ändert den Inhalt.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0005-alarm`: `src/alarms.ts` (Alarmnachricht, Duplikate 10 s, Ergänzung per `edit` bis 2 min, DM-Ersatz, verpasste Alarme mit Lebendmarke `aliveAt` in `rust_state`, gehaltene Pushes bis zum Ende des Verlaufsimports, `!rust alarm test`), `ServerLink.team()` (aktive Verbindung oder kurzzeitige Verbindung, 5 s), `ChatPort.send` liefert die ID, `ChatPort.edit` (Piscord `message.edit`), `AppOptions.timeZone`.
+- Auslegungen: Uhrzeit = Eingang des Pushs; Ergänzung ersetzt die Zeile `Ausgelöst: …`; Fremdtexte (Alarmname, Text, Servername, Spielernamen) über `safe()` begrenzt und `<@` neutralisiert; Lebendmarke erst nach der Meldung verpasster Alarme und nur nach erfolgreichem Start; scheitert die erste Zustellung, löst die nächste Auslösung eine neue Nachricht aus; ohne Ziel antwortet `!rust alarm test` mit „niemand zu erreichen“.
+- Tests: `test/rcp-0005-alarm.test.ts` (Tester, 49), `test/rcp-0005-alarm-integration.test.ts` (Tester, 3, gegen echtes Piscord: `send`-ID, `edit`), `test/rcp-0005-alarm-start-race.test.ts`, `test/rcp-0005-fixrunde.test.ts` (Fix-Runden; Gegenprobe jeweils rot vor dem Fix).
+- Fix-Runde 1 (Gegenprobe): Lebendmarke beim Stopp, Push-Duplikat während des Verlaufsimports. Review 1 (opus): REQUEST_CHANGES (Lebendmarke nach Fehlstart, gescheiterte Erstzustellung sperrte den Alarm, Marke vor Meldung, gehaltene Pushes, Erwähnungs-Injection, nits) → Fix-Runde 2. Review 2 (opus): APPROVE; zwei should-fix und ein nit danach behoben.
+- Auf `ship/RCP-0005`: Format, Lint, Typecheck, Build Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 249/249 grün.
+- piscord-test: Start ok, Lebendmarke geschrieben; `!rust alarm test` mit Absage für Nutzer, „kein Server gekoppelt“ für Admin ohne Server, `!rust alarm` mit Aufrufhilfe.
+- Nicht geprüft: echter Alarm vom Smart Alarm im Spiel bis aufs Handy (braucht gekoppelten Account und Pairing im Spiel – Live-Test mit Patrick). Offen (nit): Fakes in `test/rcp-0005-alarm-start-race.test.ts` per `as never`; kein Test für Fehler beim ersten Schreiben der Lebendmarke.
