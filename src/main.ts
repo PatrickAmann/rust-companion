@@ -13,6 +13,7 @@ import { FacepunchRelay } from './rustplus/relay.js';
 const TICK_INTERVAL_MS = 10 * 60_000;
 const BM_POLL_INTERVAL_MS = 60_000;
 const INFO_INTERVAL_MS = 60_000;
+const TEAM_INTERVAL_MS = 15_000;
 
 let config;
 try {
@@ -65,12 +66,16 @@ const bmTimer = config.bmToken ? setInterval(() => void bmPoll(), BM_POLL_INTERV
 const infoTick = () => app.infoTick().catch((e: unknown) => log('info', `Aktualisierung fehlgeschlagen: ${String(e)}`));
 const infoTimer = setInterval(() => void infoTick(), INFO_INTERVAL_MS);
 
+const teamTick = () => app.teamTick().catch((e: unknown) => log('team', `Aktualisierung fehlgeschlagen: ${String(e)}`));
+const teamTimer = setInterval(() => void teamTick(), TEAM_INTERVAL_MS);
+
 let stopping = false;
 async function shutdown(code: number): Promise<never> {
   stopping = true;
   clearInterval(tickTimer);
   clearInterval(bmTimer);
   clearInterval(infoTimer);
+  clearInterval(teamTimer);
   try {
     await app.stop();
     db.$client.close();
@@ -100,6 +105,7 @@ app.start().then(
     log('app', 'bereit');
     if (bmTimer) void bmPoll();
     void infoTick();
+    void teamTick();
   },
   (e: unknown) => {
     if (stopping) return;

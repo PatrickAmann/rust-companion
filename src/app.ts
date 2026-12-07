@@ -11,6 +11,7 @@ import { channelRoles, accounts, serverPlayers } from './db/schema.js';
 import { createInfo } from './info.js';
 import { createLog } from './log.js';
 import { createServerLink } from './servers.js';
+import { createTeam } from './team.js';
 import {
   CODE_PATTERN,
   codeFromInput,
@@ -48,6 +49,8 @@ export interface App {
   bmPoll(): Promise<void>;
   /** Aktualisiert die Karte „Server“ im Kanal `info`; `main.ts` ruft es beim Start und alle 60 s auf */
   infoTick(): Promise<void>;
+  /** Verfolgt das Team (Karte „Team“ im Kanal `info`, Ereignisse im Kanal `team`); `main.ts` ruft es beim Start und alle 15 s auf */
+  teamTick(): Promise<void>;
   /** Kanal der Rolle: ausdrückliche Zuordnung, sonst sichtbarer Kanal `rust-<rolle>`, sonst `undefined` */
   channelFor(role: ChannelRole): number | undefined;
 }
@@ -99,7 +102,11 @@ export function createApp(opts: AppOptions): App {
     log,
     memberName: (fingerprint) => chat.memberName(fingerprint),
     formatDuration,
-    onConnected: () => void infoTick().catch(failed('Info-Karte')),
+    onConnected: () => {
+      void infoTick().catch(failed('Info-Karte'));
+      void teamTick().catch(failed('Team'));
+    },
+    onBroadcast: (b) => team.broadcast(b),
   });
 
   const alarms = createAlarms({
@@ -138,6 +145,18 @@ export function createApp(opts: AppOptions): App {
     log,
   });
   const infoTick = () => (closing ? Promise.resolve() : info.tick());
+
+  const team = createTeam({
+    db,
+    chat,
+    servers,
+    channelFor: (role) => channelFor(role),
+    formatDuration,
+    now,
+    timeZone: opts.timeZone ?? 'Europe/Berlin',
+    log,
+  });
+  const teamTick = () => (closing ? Promise.resolve() : team.tick());
 
   let status = 'connecting';
   let startedAt = now();
@@ -383,6 +402,7 @@ export function createApp(opts: AppOptions): App {
       if (!name) return reply(m.channelId, 'Server unbekannt. Die Nummern stehen in `!rust server`.');
       log('app', `Server ${name} aktiv`);
       infoTick().catch(failed('Info-Karte'));
+      teamTick().catch(failed('Team'));
       return reply(m.channelId, `Server ${name} ist jetzt aktiv`);
     }
     const list = servers.list();
@@ -664,6 +684,7 @@ export function createApp(opts: AppOptions): App {
     tick: () => global(tick),
     bmPoll: () => battlemetrics.poll(),
     infoTick,
+    teamTick,
     channelFor,
   };
 }

@@ -95,10 +95,15 @@ class FakeChat {
   async send(channelId: number, content: string, extra?: Extra) {
     if (this.sendDelay) await sleep(this.sendDelay);
     const id = this.id++;
+    // Die Karte „Team“ (RCP-0012) liegt im selben Kanal, ist hier aber nicht Gegenstand
+    if (extra?.cards?.[0]?.title?.startsWith('Team') || content.startsWith('Team')) {
+      return id;
+    }
     this.sent.push({ id, channelId, content, ...(extra ? { extra } : {}) });
     return id;
   }
   async edit(messageId: number, content: string, extra?: Extra) {
+    if (extra?.cards?.[0]?.title?.startsWith('Team') || content.startsWith('Team')) return;
     const code = this.editErrors.get(messageId);
     if (code) throw Object.assign(new Error(code), { code });
     if (this.deleted.has(messageId)) throw Object.assign(new Error('NOT_FOUND'), { code: 'NOT_FOUND' });
