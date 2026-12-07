@@ -1,7 +1,8 @@
 import { and, eq } from 'drizzle-orm';
+import { CHANNEL_ROLES, channelByName, isChannelRole, type ChannelRole } from './channels.js';
 import type { ChatMessage, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
-import { accounts } from './db/schema.js';
+import { channelRoles, accounts } from './db/schema.js';
 import { createLog } from './log.js';
 import {
   CODE_PATTERN,
@@ -28,6 +29,8 @@ export interface App {
   stop(): Promise<void>;
   /** Prüft die Abläufe der Kopplungen (Erinnerung, Ablauf); `main.ts` ruft sie alle 10 min auf */
   tick(): Promise<void>;
+  /** Kanal der Rolle: ausdrückliche Zuordnung, sonst sichtbarer Kanal `rust-<rolle>`, sonst `undefined` */
+  channelFor(role: ChannelRole): number | undefined;
 }
 
 type Account = typeof accounts.$inferSelect;
@@ -36,6 +39,7 @@ const STATUS_COMMAND = /^!rust status(?!\S)/i;
 const LINK_COMMAND = /^!rust link(?!\S)/i;
 const UNLINK_COMMAND = /^!rust unlink(?!\S)/i;
 const ACCOUNTS_COMMAND = /^!rust accounts(?!\S)/i;
+const SETUP_COMMAND = /^!rust setup(?!\S)/i;
 const INVALID_CODE_TEXT = 'Code ungültig, abgelaufen oder schon benutzt. Hole mit `!rust link` einen neuen Link.';
 const PUSH_ID_LIMIT = 200;
 const STOP_WAIT_MS = 5_000;
@@ -254,6 +258,84 @@ export function createApp(opts: AppOptions): App {
     await reply(m.channelId, lines.join('\n'));
   }
 
+  function channelFor(role: ChannelRole): number | undefined {
+    const row = db.select().from(channelRoles).where(eq(channelRoles.role, role)).get();
+    return row?.channelId ?? channelByName(role, chat.channels())?.id;
+  }
+
+  async function handleSetup(m: ChatMessage): Promise<void> {
+    if (m.dm) return reply(m.channelId, '`!rust setup` geht nur in einem Kanal, nicht in einer DM.');
+    const words = m.content.trim().slice('!rust setup'.length).toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      const channels = chat.channels();
+      const assigned = new Map(
+        db
+          .select()
+          .from(channelRoles)
+          .all()
+          .map((r) => [r.role, r.channelId]),
+      );
+      const lines = CHANNEL_ROLES.map((role) => {
+        const explicit = channels.find((c) => c.id === assigned.get(role));
+        if (explicit) return `${role}: #${explicit.name}`;
+        const byName = channelByName(role, channels);
+        return byName ? `${role}: #${byName.name} (über Namen)` : `${role}: fehlt`;
+      });
+      return reply(m.channelId, lines.join('\n'));
+    }
+    const memberRole = chat.memberRole(m.author);
+    if (memberRole !== 'admin' && memberRole !== 'moderator') {
+      return reply(m.channelId, 'Kanäle zuordnen dürfen nur Admins und Moderatoren.');
+    }
+    const roles = words.filter(isChannelRole);
+    if (roles.length !== words.length) {
+      return reply(m.channelId, `unbekannte Rolle. Gültige Rollen: ${CHANNEL_ROLES.join(', ')}`);
+    }
+    await global(() => {
+      for (const role of roles) {
+        db.insert(channelRoles)
+          .values({ role, channelId: m.channelId })
+          .onConflictDoUpdate({ target: channelRoles.role, set: { channelId: m.channelId } })
+          .run();
+      }
+    });
+    log('app', `Kanal ${m.channelId} zugeordnet: ${roles.join(', ')}`);
+    await reply(m.channelId, `Kanal zugeordnet: ${[...new Set(roles)].join(', ')}`);
+  }
+
+  /** Läuft in der globalen Warteschlange: verschwundene Zuordnungen löschen, beim ersten Mal fehlende Rollen melden. */
+  let firstChannelCheck = true;
+  function checkChannels(): string[] {
+    const channels = chat.channels();
+    const notices: string[] = [];
+    const rows = db.select().from(channelRoles).all();
+    for (const row of rows) {
+      if (channels.some((c) => c.id === row.channelId)) continue;
+      db.delete(channelRoles).where(eq(channelRoles.role, row.role)).run();
+      log('app', `Kanal ${row.channelId} für ${row.role} nicht mehr sichtbar, Zuordnung gelöscht`);
+      notices.push(
+        `Der Kanal für \`${row.role}\` ist weg. Ordne einen neuen zu mit \`!rust setup ${row.role}\` in dem Kanal.`,
+      );
+    }
+    if (firstChannelCheck) {
+      firstChannelCheck = false;
+      const assigned = new Set(
+        db
+          .select()
+          .from(channelRoles)
+          .all()
+          .map((r) => r.role),
+      );
+      const missing = CHANNEL_ROLES.filter((r) => !assigned.has(r) && !channelByName(r, channels));
+      if (missing.length > 0) {
+        notices.push(
+          `Kanäle fehlen für: ${missing.join(', ')}. Lege Kanäle an und ordne sie mit \`!rust setup <rolle>\` zu (oder nenne sie \`rust-<rolle>\`).`,
+        );
+      }
+    }
+    return notices;
+  }
+
   /** Befehle eines Mitglieds mit Netzaufrufen laufen in dessen Kette; Status und Konten lesen nur. */
   function dispatch(m: ChatMessage): { task: () => Promise<void>; ownChain: boolean } | undefined {
     const text = m.content.trim();
@@ -270,6 +352,7 @@ export function createApp(opts: AppOptions): App {
     if (LINK_COMMAND.test(text)) return { ownChain: true, task: () => handleLink(m) };
     if (UNLINK_COMMAND.test(text)) return { ownChain: true, task: () => handleUnlink(m) };
     if (ACCOUNTS_COMMAND.test(text)) return { ownChain: false, task: () => handleAccounts(m) };
+    if (SETUP_COMMAND.test(text)) return { ownChain: false, task: () => handleSetup(m) };
     if (m.dm && (/code=/i.test(text) || CODE_PATTERN.test(text))) return { ownChain: true, task: () => handleCode(m) };
     return undefined;
   }
@@ -285,6 +368,16 @@ export function createApp(opts: AppOptions): App {
     if (!command) return;
     if (command.ownChain) inMemberChain(m.author, command.task);
     else void command.task().catch(failed('Befehl'));
+  });
+
+  chat.onChannels(() => {
+    if (closing) return;
+    global(checkChannels)
+      .then(async (notices) => {
+        const target = chat.channels().find((c) => c.kind === 'text');
+        if (target) for (const text of notices) await reply(target.id, text);
+      })
+      .catch(failed('Kanalprüfung'));
   });
 
   /** Läuft in der globalen Warteschlange: Statuswechsel synchron, danach die DMs. */
@@ -348,5 +441,6 @@ export function createApp(opts: AppOptions): App {
       await chat.close();
     },
     tick: () => global(tick),
+    channelFor,
   };
 }

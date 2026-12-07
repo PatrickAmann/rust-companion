@@ -8,6 +8,14 @@ export interface ChatMessage {
   dm: boolean;
 }
 
+export interface ChatChannel {
+  id: number;
+  name: string;
+  kind: 'text' | 'voice';
+}
+
+export type MemberRole = 'admin' | 'moderator' | 'user' | 'guest';
+
 /** Schnittstelle zur Chat-Plattform; die Bot-Logik kennt nur diesen Port. */
 export interface ChatPort {
   connect(): Promise<void>;
@@ -17,6 +25,12 @@ export interface ChatPort {
   openDm(fingerprint: string): Promise<number>;
   /** aktueller Piscord-Nickname */
   memberName(fingerprint: string): string | undefined;
+  /** vom Bot sichtbare Kanäle ohne DMs, in der Reihenfolge der Kanalliste */
+  channels(): ChatChannel[];
+  /** Piscord-Rolle des Mitglieds */
+  memberRole(fingerprint: string): MemberRole | undefined;
+  /** nach jedem Welcome und bei `channel.created`/`channel.updated`/`channel.deleted` */
+  onChannels(cb: () => void): void;
   onMessage(cb: (m: ChatMessage) => void): void;
   onStatus(cb: (s: string) => void): void;
 }

@@ -68,3 +68,7 @@ sudo systemctl restart rust-companion@<instanz>
 ## 6. Rust+-Accounts koppeln
 
 Mitglieder koppeln ihren Rust+-Account selbst: `!rust link` in einem Kanal, den der Bot sieht. Der Bot schickt per DM den Facepunch-Login-Link; die Adresse von `app.playrust.com` mit `#code=…` zurück in die DM einfügen. `!rust unlink` entfernt die Kopplung, `!rust accounts` listet sie. Die Kopplung gilt 14 Tage; 3 Tage vor Ablauf erinnert der Bot per DM. Token und Push-Zugangsdaten liegen in `rust-companion.sqlite` (Ordner mit Rechten 0700; sichern wie `bot.key`).
+
+## 7. Kanäle zuordnen
+
+Der Bot legt keine Kanäle an. Lege in Piscord Kanäle an (z. B. `rust-info`, `rust-alarme`, `rust-events`, `rust-geraete`, `rust-team`); bei privaten Kanälen den Bot in die Zugangsliste aufnehmen, sonst sieht er sie nicht. Kanäle mit dem Namen `rust-<rolle>` nutzt der Bot von selbst. Alternativ schreibt ein Admin oder Moderator im gewünschten Kanal `!rust setup <rolle> [<rolle> …]` (Rollen `info`, `alarme`, `events`, `geraete`, `team`); `!rust setup` ohne Rolle zeigt die Zuordnung. Fehlende Rollen meldet der Bot beim Start einmal im ersten Textkanal.

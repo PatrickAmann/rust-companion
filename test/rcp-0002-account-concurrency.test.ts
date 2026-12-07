@@ -37,6 +37,13 @@ class FakeChat implements ChatPort {
   memberName(fingerprint: string) {
     return fingerprint === ALICE ? 'Alice' : fingerprint === BOB ? 'Bob' : undefined;
   }
+  channels() {
+    return [];
+  }
+  memberRole() {
+    return undefined;
+  }
+  onChannels() {}
   onMessage(cb: (m: ChatMessage) => void) {
     this.msgCbs.push(cb);
   }
