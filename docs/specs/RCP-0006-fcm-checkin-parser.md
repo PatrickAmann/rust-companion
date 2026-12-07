@@ -44,3 +44,4 @@ piscord-test ist am laufen und über `ssh piscord-test` zu erreichen. Verifizier
 
 - Unverändert: `parseCheckinResponse(buf: Uint8Array): { androidId: string; securityToken: string }` in `src/rustplus/fcm.ts` (Dezimalstrings der fixed64-Felder 7 und 8, vorzeichenlos); Fehler als `Error` bei abgeschnittener Antwort oder fehlenden Feldern 7/8.
 - Testdaten: nachgebaute Antworten im Aufbau der echten (Felder 1 varint, 3 varint, 7 fixed64, 8 fixed64, 11 string Länge 31, 12 bytes Länge ≥ 128, also mit zweibytiger Längenangabe), keine echten Zugangsdaten im Repo.
+- Abmeldung (gemessen 2026-12-07: `POST /api/push/unregister` → HTTP 405): `FacepunchPush.unregister(token, creds)` schickt wie die Rust+-Web-App `DELETE https://companion-rust.facepunch.com/api/push/unregister` mit JSON-Body `{ AuthToken, DeviceId }` (dieselbe `DeviceId` wie bei der Registrierung, aus `creds`), Header `Accept`/`Content-Type: application/json`. Prüfbar ohne Netz über einen ersetzten `fetch`.
