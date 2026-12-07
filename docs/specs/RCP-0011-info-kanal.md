@@ -1,11 +1,12 @@
 ---
 id: RCP-0011
 title: Info-Kanal mit Live-Karte „Server“
-status: ready
+status: in-progress
 type: feature
 priority: 2
 depends_on: [RCP-0010]
 created: 2026-12-07
+started: 2026-12-07
 ---
 
 # RCP-0011: Info-Kanal mit Live-Karte „Server“
@@ -44,3 +45,69 @@ Zielbild: `docs/mockups/`.
 
 - Rust+ `getInfo` liefert `name`, `map`, `mapSize`, `wipeTime` (s), `players`, `maxPlayers`, `queuedPlayers`, `seed`, `salt` (`proto/rustplus.proto`, `AppInfo`). `getTime` liefert `dayLengthMinutes`, `timeScale`, `sunrise`, `sunset`, `time` (`AppTime`).
 - A2S: `tools/a2s_probe.py`; FPS und Entities stehen in `A2S_RULES` (`fps`, `ent_cnt`, siehe `docs/RESEARCH-datenquellen.md`). Battlemetrics liefert `ip`, `port` und `portQuery` (Live-Befund RCP-0008).
+
+## Live-Befunde (2026-12-07)
+
+- Battlemetrics liefert für RustForNoobs `ip` 168.100.161.54, `port` 28019 und `portQuery` 28020.
+- A2S gegen `168.100.161.54:28020` (`tools/a2s_probe.py`):
+  - INFO enthält `name`, `players` 99 und `max` 150.
+  - RULES enthält `fps` „105“, `fps_avg` „106“ und `ent_cnt` „209000“.
+  - RULES braucht eine Challenge, Antworten können geteilt ankommen (Split-Pakete im Source-Format).
+
+## Schnittstelle RCP-0011-info
+
+**Rust+ (`src/servers.ts`)**
+
+- `ServerLink.request(body: Record<string, unknown>): Promise<Record<string, unknown>>` schickt über die bestehende Verbindung zum aktiven Server und liefert die Antwort, z. B. `{ getInfo: {} }` → `{ info: {...} }` bzw. `{ getTime: {} }` → `{ time: {...} }`. Ohne Verbindung wirft sie `RustPlusError('UNAVAILABLE')`.
+
+**A2S (`src/a2s.ts`, Port; echte Umsetzung mit `node:dgram`, im Test ein Fake)**
+
+- `interface A2s { rules(host: string, port: number): Promise<Record<string, string>> }`.
+  - Challenge und Split-Pakete wie in `tools/a2s_probe.py`.
+  - Nach 3 s Abbruch mit Fehler.
+- `AppOptions.a2s?: A2s`. `main.ts` übergibt die echte Umsetzung.
+
+**Battlemetrics (`src/battlemetrics`, `src/bm.ts`)**
+
+- `BmServer` bekommt `ip?: string` und `queryPort?: number` (aus `attributes.ip` und `attributes.portQuery`).
+- `BmModule.address(relayId: string): { ip: string; queryPort: number } | undefined` gibt die Adresse aus dem letzten erfolgreichen Abruf zurück. Sie gilt nur für den aktiven Server mit Zuordnung, ohne neue Anfrage.
+
+**Info-Karte (`src/info.ts`, neu; `App.infoTick(): Promise<void>`)**
+
+- `main.ts` ruft `infoTick` nach dem Start und danach alle 60 s auf. Die App ruft es außerdem nach `connected` und nach jedem Wechsel des aktiven Servers.
+- Ein Tick ohne Kanal `info` oder ohne aktiven Server tut nichts.
+- Ist der Server verbunden, holt der Tick `getInfo` und `getTime`. Mit `a2s` und `bm.address(...)` kommt `a2s.rules(ip, queryPort)` dazu; ein Fehler dabei lässt nur diese Zeile weg und wird höchstens einmal je Zustandswechsel protokolliert (`info`).
+- Ohne Verbindung gilt der letzte Stand im Speicher, dazu der Grund aus `statusLines()` (Zeile `Rust+: …`).
+- Die Nachricht wird über `rust_state` (Schlüssel `infoMessage`, JSON `{ channelId, messageId, relayId }`) gemerkt:
+  - Gleicher Kanal: Der Tick bearbeitet die Nachricht.
+  - Wirft das Bearbeiten, oder ist der Kanal ein anderer: Er sendet eine neue Nachricht und merkt sie sich.
+- **Mit Karten** (`capabilities` enthält `cards`), eine Karte:
+  - `title`: `Server: <Name>`.
+  - Felder:
+    - `Spieler`: `<players>/<maxPlayers> · Queue <queuedPlayers>`
+    - `Wipe`: `<DD.MM. HH:MM> (vor <dauer>)`
+    - `Im Spiel`: `<HH:MM> · Tag in <dauer>` bzw. `Nacht in <dauer>`
+    - `Karte`: `<mapSize> · Seed <seed>`
+    - nur mit A2S: `Leistung`: `<fps> FPS · <ent_cnt> Entities`
+  - `<dauer>` ist `formatDuration`.
+  - Die Echtzeit bis Sonnenaufgang bzw. -untergang ist `(Spielstunden bis dahin) × dayLengthMinutes / 24` Minuten. „Tag in“ gilt, wenn die Uhrzeit zwischen `sunset` und `sunrise` liegt (Nacht), sonst „Nacht in“.
+  - `footer`: `Aktualisiert HH:MM`. Ohne Verbindung stattdessen `Letzter Stand HH:MM`, dazu ein Feld `Rust+` mit dem Grund und `tone: 'warning'`, sonst `tone: 'info'`.
+  - Zeitzone wie die Alarme (`AppOptions.timeZone`); Zahlen mit Tausenderpunkt (`de-DE`).
+- **Ohne Karten:** derselbe Inhalt als Text, erste Zeile `Server: <Name>`, danach je Feld `<Name>: <Wert>`, zuletzt die Fußzeile.
+- Werte aus Rust+ und A2S laufen durch `neutral()`.
+
+**Tests**
+
+- Einheit mit Fake-Relay (Antworten für `getInfo`/`getTime`), Fake-`A2s`, Fake-`Battlemetrics`, Fake-Chat mit und ohne `cards`, steuerbarer Uhr und echter SQLite. Abzudecken:
+  - Karte und Text;
+  - Bearbeiten statt neu senden;
+  - Neustart mit gemerkter Nachricht;
+  - Kanalwechsel;
+  - gelöschte Nachricht (Bearbeiten wirft);
+  - ohne Verbindung;
+  - mit und ohne A2S, A2S-Fehler;
+  - Wechsel des aktiven Servers;
+  - die Rechnung für Tag und Nacht;
+  - kein Kanal `info`.
+- A2S-Parser ohne Netz: RULES-Antwort, Challenge, Split-Pakete, Timeout (mit Fake-Socket oder lokalem UDP-Server).
+- Live (Orchestrator): Karte auf piscord-test im Kanal `info`, mit A2S von RustForNoobs.
