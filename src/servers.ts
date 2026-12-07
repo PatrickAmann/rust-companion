@@ -55,6 +55,8 @@ export interface ServerLink {
   connected(): boolean;
   /** SteamID des Accounts der bestehenden Verbindung zum aktiven Server; ohne Verbindung `undefined` */
   playerId(): string | undefined;
+  /** Zeitpunkt (`now()`) der bestehenden Verbindung zum aktiven Server; ohne Verbindung `undefined` */
+  connectedSince(): number | undefined;
   stop(): void;
 }
 
@@ -362,6 +364,7 @@ export function createServerLink(opts: {
       return conn.request(body);
     },
     playerId: () => (conn && connectedAt !== undefined ? connPlayerId : undefined),
+    connectedSince: () => (conn && connectedAt !== undefined && activeServer() !== undefined ? connectedAt : undefined),
     connected: () => connectedAt !== undefined && activeServer() !== undefined && pickTarget() !== undefined,
     statusLines() {
       const server = activeServer();

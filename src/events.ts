@@ -51,6 +51,7 @@ export function createEvents(opts: {
   let epoch = 0;
   let map: { size: number; monuments: Monument[] } | undefined;
   let prev: Marker[] | undefined;
+  let since: number | undefined;
   let queue: Promise<void> = Promise.resolve();
 
   const reset = () => {
@@ -93,7 +94,7 @@ export function createEvents(opts: {
     };
     const out: string[] = [];
     for (const m of added('CargoShip')) out.push(`${time} Cargo Ship ist erschienen${pos(m)}`);
-    for (let i = removed('CargoShip').length; i > 0; i--) out.push(`${time} Cargo Ship hat die Karte verlassen`);
+    for (const _ of removed('CargoShip')) out.push(`${time} Cargo Ship hat die Karte verlassen`);
     for (const m of added('PatrolHelicopter')) out.push(`${time} Patrol Helicopter ist erschienen${pos(m)}`);
     const explosions = added('Explosion');
     for (const heli of removed('PatrolHelicopter')) {
@@ -109,7 +110,7 @@ export function createEvents(opts: {
     for (const m of added('CH47')) out.push(`${time} Chinook ist erschienen${pos(m)}`);
     for (const m of added('Crate')) {
       const rig = monuments
-        .filter((o) => o.token in RIGS && dist(o, m) <= RIG_RADIUS_M)
+        .filter((o) => Object.hasOwn(RIGS, o.token) && dist(o, m) <= RIG_RADIUS_M)
         .sort((a, b) => dist(a, m) - dist(b, m))[0];
       if (rig) out.push(`${time} Verschlossene Kiste an der ${RIGS[rig.token]}${pos(m)}`);
     }
@@ -117,23 +118,38 @@ export function createEvents(opts: {
   }
 
   async function run(): Promise<void> {
-    if (!servers.active() || !servers.connected()) return;
+    const connectedSince = servers.connectedSince();
+    if (!servers.active() || !servers.connected() || connectedSince === undefined) return;
+    // Neue Verbindung, auch wenn `connected()` noch nicht gelaufen ist
+    if (connectedSince !== since) {
+      reset();
+      since = connectedSince;
+    }
     const started = epoch;
+    let text: string[];
     try {
-      const known = map ?? (await loadMap());
+      if (!map) {
+        const loaded = await loadMap();
+        if (epoch !== started) return;
+        map = loaded;
+      }
       const markers = await fetchMarkers();
       // Neue Verbindung oder Serverwechsel während der Abfrage: der Stand gehört nicht mehr dazu
       if (epoch !== started) return;
-      map = known;
       const before = prev;
       prev = markers;
       if (!before) return;
-      const text = lines(before, markers, known.size, known.monuments);
-      const channelId = channelFor();
-      if (text.length === 0 || channelId === undefined) return;
-      await chat.send(channelId, text.join('\n'));
+      text = lines(before, markers, map.size, map.monuments);
     } catch (e) {
       log('events', `Abfrage fehlgeschlagen: ${String(e)}`);
+      return;
+    }
+    const channelId = channelFor();
+    if (text.length === 0 || channelId === undefined) return;
+    try {
+      await chat.send(channelId, text.join('\n'));
+    } catch (e) {
+      log('events', `Senden fehlgeschlagen: ${String(e)}`);
     }
   }
 
