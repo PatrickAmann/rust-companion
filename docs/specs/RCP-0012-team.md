@@ -142,3 +142,7 @@ Zielbild: `docs/mockups/`.
   - Runde 2: APPROVE. Der should-fix (Serverwechsel synchron erfassen) ist umgesetzt, Zwischenprüfung grün.
   - Offen (nit): `mapSize` als einzelner Wert statt Map je Server.
 - Auf `ship/RCP-0012`: Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 691/691 grün.
+- Live auf piscord-test (Text, Piscord ohne `cards`):
+  - Karte in `#rust-info`: `Team: 1 von 2 online`, `.psY: online seit 17:29 · lebt · gekoppelt`, Leader markiert.
+  - Ereignis in `#rust-team`: `17:29 .psY ist online`.
+  - Noch nicht live: Tod mit Planquadrat (Rasterformel), Respawn, Leader-Wechsel, Beitritt/Austritt.

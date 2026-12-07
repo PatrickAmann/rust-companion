@@ -99,3 +99,7 @@ Zielbild: `docs/mockups/`.
   - nit: Piscord-Name begrenzen, leeren Namen durch Fingerprint ersetzen; `channelFor()` erst nach der Inhaltsprüfung.
   - Hinweis für eine Folge-Spec: Begrenzung von `sendTeamMessage` gegen Spam (Rust+-Tokens des Haupt-Accounts).
 - Auf `ship/RCP-0013`: Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 718/718 grün.
+- Live auf piscord-test:
+  - Piscord → Spiel: „Test der Teamchat-Brücke, bitte ignorieren“ kam im Spiel als `[Prüfer] …` an; kein Echo in `#rust-team`.
+  - Spiel → Piscord: `test` im Spiel erschien als `.psY: test`.
+  - Noch nicht live: Längengrenze (128), Echo mit Emoji/`<…>`.
