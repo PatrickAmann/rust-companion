@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { UdpA2s } from './a2s.js';
 import { createApp } from './app.js';
 import { BattlemetricsApi } from './battlemetrics/api.js';
 import { ConfigError, loadConfig } from './config.js';
@@ -11,6 +12,7 @@ import { FacepunchRelay } from './rustplus/relay.js';
 
 const TICK_INTERVAL_MS = 10 * 60_000;
 const BM_POLL_INTERVAL_MS = 60_000;
+const INFO_INTERVAL_MS = 60_000;
 
 let config;
 try {
@@ -50,6 +52,7 @@ const app = createApp({
   push: new FacepunchPush(),
   relay: new FacepunchRelay(),
   bm: config.bmToken ? new BattlemetricsApi(config.bmToken) : undefined,
+  a2s: new UdpA2s(),
   version,
 });
 const tickTimer = setInterval(() => {
@@ -59,11 +62,15 @@ const tickTimer = setInterval(() => {
 const bmPoll = () => app.bmPoll().catch((e: unknown) => log('bm', `Abruf fehlgeschlagen: ${String(e)}`));
 const bmTimer = config.bmToken ? setInterval(() => void bmPoll(), BM_POLL_INTERVAL_MS) : undefined;
 
+const infoTick = () => app.infoTick().catch((e: unknown) => log('info', `Aktualisierung fehlgeschlagen: ${String(e)}`));
+const infoTimer = setInterval(() => void infoTick(), INFO_INTERVAL_MS);
+
 let stopping = false;
 async function shutdown(code: number): Promise<never> {
   stopping = true;
   clearInterval(tickTimer);
   clearInterval(bmTimer);
+  clearInterval(infoTimer);
   try {
     await app.stop();
     db.$client.close();
@@ -92,6 +99,7 @@ app.start().then(
   () => {
     log('app', 'bereit');
     if (bmTimer) void bmPoll();
+    void infoTick();
   },
   (e: unknown) => {
     if (stopping) return;

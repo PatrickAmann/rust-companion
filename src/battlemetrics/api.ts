@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import {
   BattlemetricsError,
   type Battlemetrics,
@@ -36,11 +37,16 @@ const time = (v: unknown) => {
 };
 
 function toServer(r: Resource): BmServer {
+  const ip = str(r.attributes?.ip);
+  const queryPort = num(r.attributes?.portQuery);
+  const validAddress = isIP(ip) !== 0 && Number.isInteger(queryPort) && queryPort >= 1 && queryPort <= 65535;
   return {
     id: str(r.id),
     name: str(r.attributes?.name),
     players: num(r.attributes?.players),
     maxPlayers: num(r.attributes?.maxPlayers),
+    // ip und queryPort bilden eine Adresse (A2S schickt UDP dorthin): nur gemeinsam und nur wenn beide gültig
+    ...(validAddress ? { ip, queryPort } : {}),
   };
 }
 

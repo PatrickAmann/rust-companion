@@ -2,11 +2,13 @@ import { and, eq } from 'drizzle-orm';
 import { CHANNEL_ROLES, channelByName, isChannelRole, type ChannelRole } from './channels.js';
 import type { Card, ChatMessage, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
+import type { A2s } from './a2s.js';
 import { createAlarms } from './alarms.js';
 import { cardModes, fitCards, lineField } from './cards.js';
 import type { Battlemetrics } from './battlemetrics/ports.js';
 import { createBm } from './bm.js';
 import { channelRoles, accounts, serverPlayers } from './db/schema.js';
+import { createInfo } from './info.js';
 import { createLog } from './log.js';
 import { createServerLink } from './servers.js';
 import {
@@ -27,6 +29,8 @@ export interface AppOptions {
   relay: RustPlusRelay;
   /** Battlemetrics; ohne sie ist das Modul aus */
   bm?: Battlemetrics;
+  /** Steam-Server-Abfrage für FPS und Entities der Info-Karte (mit Battlemetrics-Adresse) */
+  a2s?: A2s;
   version: string;
   now?: () => number;
   /** Zeitzone der Uhrzeiten in Alarmen (Standard `Europe/Berlin`) */
@@ -42,6 +46,8 @@ export interface App {
   tick(): Promise<void>;
   /** Holt einmal die Battlemetrics-Daten; `main.ts` ruft es beim Start und alle 60 s auf. Ohne `bm` oder aktiven Server ohne Wirkung. */
   bmPoll(): Promise<void>;
+  /** Aktualisiert die Karte „Server“ im Kanal `info`; `main.ts` ruft es beim Start und alle 60 s auf */
+  infoTick(): Promise<void>;
   /** Kanal der Rolle: ausdrückliche Zuordnung, sonst sichtbarer Kanal `rust-<rolle>`, sonst `undefined` */
   channelFor(role: ChannelRole): number | undefined;
 }
@@ -93,6 +99,7 @@ export function createApp(opts: AppOptions): App {
     log,
     memberName: (fingerprint) => chat.memberName(fingerprint),
     formatDuration,
+    onConnected: () => void infoTick().catch(failed('Info-Karte')),
   });
 
   const alarms = createAlarms({
@@ -117,6 +124,20 @@ export function createApp(opts: AppOptions): App {
     now,
     log,
   });
+
+  const info = createInfo({
+    db,
+    chat,
+    servers,
+    bm: { address: (relayId) => battlemetrics.address(relayId) },
+    a2s: opts.a2s,
+    channelFor: () => channelFor('info'),
+    formatDuration,
+    now,
+    timeZone: opts.timeZone ?? 'Europe/Berlin',
+    log,
+  });
+  const infoTick = () => (closing ? Promise.resolve() : info.tick());
 
   let status = 'connecting';
   let startedAt = now();
@@ -361,6 +382,7 @@ export function createApp(opts: AppOptions): App {
       const name = servers.use(n);
       if (!name) return reply(m.channelId, 'Server unbekannt. Die Nummern stehen in `!rust server`.');
       log('app', `Server ${name} aktiv`);
+      infoTick().catch(failed('Info-Karte'));
       return reply(m.channelId, `Server ${name} ist jetzt aktiv`);
     }
     const list = servers.list();
@@ -641,6 +663,7 @@ export function createApp(opts: AppOptions): App {
     },
     tick: () => global(tick),
     bmPoll: () => battlemetrics.poll(),
+    infoTick,
     channelFor,
   };
 }
