@@ -18,7 +18,8 @@ type Account = typeof accounts.$inferSelect;
 type Sent = { messageId: number }[];
 
 interface Counted {
-  content: string;
+  /** baut die Nachricht mit den Gegner-Angaben für den Zeitpunkt `at` */
+  build: (at: number) => string;
   count: number;
   last: number;
   /** abgeschlossen, sobald die erste Nachricht gesendet (oder gescheitert) ist */
@@ -52,8 +53,10 @@ export function createAlarms(opts: {
   now: () => number;
   log: Log;
   timeZone: string;
+  /** Gegner-Zeilen für die Nachricht (RCP-0009) */
+  enemies?: (relayId: string, at: number, hhmm: (ms: number) => string) => string[];
 }): Alarms {
-  const { db, chat, servers, channelFor, now, log, timeZone } = opts;
+  const { db, chat, servers, channelFor, now, log, timeZone, enemies } = opts;
   const timeFormat = new Intl.DateTimeFormat('de-DE', {
     timeZone,
     hour: '2-digit',
@@ -127,18 +130,36 @@ export function createAlarms(opts: {
     return { sent };
   }
 
-  function body(head: string, text: string, at: number, fingerprints: string[], online: string): string {
+  /** Gegner-Zeilen; ein Fehler darf den Alarm nicht aufhalten */
+  function enemyLines(relayId: string, at: number): string[] {
+    try {
+      return enemies?.(relayId, at, hhmm) ?? [];
+    } catch (e) {
+      failed('Gegner-Angaben')(e);
+      return [];
+    }
+  }
+
+  function body(
+    head: string,
+    text: string,
+    at: number,
+    fingerprints: string[],
+    online: string,
+    enemy: string[],
+  ): string {
     return [
       head,
       `${text} (${hhmm(at)})`,
       ...(fingerprints.length ? [`Team: ${fingerprints.map((f) => `<@${f}>`).join(' ')}`] : []),
       `Online im Spiel: ${online}`,
+      ...enemy,
     ].join('\n');
   }
 
   async function amend(c: Counted): Promise<void> {
     const sent = await c.sent;
-    const content = `${c.content}\nAusgelöst: ${c.count}×, zuletzt ${hhmm(c.last)}`;
+    const content = `${c.build(c.last)}\nAusgelöst: ${c.count}×, zuletzt ${hhmm(c.last)}`;
     await Promise.all(sent.map((s) => chat.edit(s.messageId, content).catch(failed('Ergänzung'))));
   }
 
@@ -174,12 +195,14 @@ export function createAlarms(opts: {
     }
     const name = serverName(relayId, p.body.name);
     for (const [k, c] of counted) if (t - c.last > AMEND_MS) counted.delete(k);
-    const entry: Counted = { content: '', count: 1, last: t, sent: Promise.resolve([]), edits: Promise.resolve() };
+    // build ist nur Platzhalter: amend liest es erst nach `await c.sent`, wo es gesetzt ist
+    const entry: Counted = { build: () => '', count: 1, last: t, sent: Promise.resolve([]), edits: Promise.resolve() };
     counted.set(key, entry);
     entry.sent = (async () => {
       const { fingerprints, online } = await mentions(relayId, account.fingerprint);
-      entry.content = body(`Raid-Alarm: ${title} auf ${name}`, text, t, fingerprints, online);
-      return (await deliver(entry.content, fingerprints)).sent;
+      entry.build = (at) =>
+        body(`Raid-Alarm: ${title} auf ${name}`, text, t, fingerprints, online, enemyLines(relayId, at));
+      return (await deliver(entry.build(t), fingerprints)).sent;
     })()
       .catch((e: unknown) => {
         failed('Alarmnachricht')(e);
@@ -216,6 +239,7 @@ export function createAlarms(opts: {
         now(),
         fingerprints,
         online,
+        enemyLines(relayId, now()),
       );
       const { sent, channelId } = await deliver(content, fingerprints);
       return { channelId, delivered: sent.length };
