@@ -103,6 +103,7 @@ Zielbild: `docs/mockups/`.
 - Eine neue Nachricht wird nur gesendet, wenn die gemerkte fehlt. Das ist der Fall bei einem Piscord-Fehler `NOT_FOUND` oder `FORBIDDEN` beim Bearbeiten, wenn der Kanal ein anderer ist, oder wenn die Darstellung wechselt (Karte ↔ Text; der Modus wird in `infoMessage` als `cards: boolean` gemerkt). Andere Fehler beim Bearbeiten (z. B. Zeitüberschreitung, Rate-Limit) brechen den Tick ab. Der nächste Tick bearbeitet erneut.
 - Grenzen von Tag und Nacht: Genau bei `sunrise` gilt Tag („Nacht in …“ bis `sunset`), genau bei `sunset` Nacht („Tag in …“ bis `sunrise`).
 - `Wipe … (vor <dauer>)` wird bei jedem Aufbau der Karte aus der gespeicherten `wipeTime` neu berechnet, auch ohne Verbindung.
+- Live-Befund: Kartengröße und Seed stehen ohne Tausenderpunkt (`Karte: 3750 · Seed 7950`); der Tausenderpunkt gilt nur für Mengen (Spieler, Entities).
 - A2S nimmt nur Antworten von der abgefragten Adresse an. Komprimierte Split-Antworten werden mit einem Fehler abgelehnt; die Zeile `Leistung` entfällt dann.
 
 **Tests**
