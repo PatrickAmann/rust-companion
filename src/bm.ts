@@ -14,6 +14,8 @@ const UNAVAILABLE_MAX_MS = 15 * 60_000;
 const STALE_MS = 5 * 60_000;
 const RECENT_LOGIN_MS = 30 * 60_000;
 const PLAYER_LINES = 40;
+/** Grund ohne Zuordnung (`BmModule.listReason`) */
+export const NO_MAPPING = 'kein Server zugeordnet';
 const MAX_CARDS = 10;
 const MATCHES_SHOWN = 5;
 /** Reine Ziffern darunter sind Listennummern, darüber BM-Spieler-IDs */
@@ -57,6 +59,11 @@ export interface BmModule {
   players(): string;
   /** `players` als Karte; `undefined`, wo die Antwort ein Text ohne Liste ist */
   playersCard(): Card | undefined;
+  /** Letzter Stand des aktiven, zugeordneten Servers ohne Anfrage; `undefined` ohne Modul, Zuordnung oder Abruf */
+  onlineList():
+    { serverName: string; at: number; players: { name: string; duration: string; groups: string[] }[] } | undefined;
+  /** Grund, warum `onlineList` keine Daten hat */
+  listReason(): string;
   track(args: string): Promise<string>;
   untrack(args: string): string;
   tracked(): string;
@@ -281,7 +288,7 @@ export function createBm(opts: {
   function reason(): string {
     const server = active();
     if (problem) return PROBLEM_TEXT[problem];
-    if (!server || !mappingOf(server.relayId)) return 'kein Server zugeordnet';
+    if (!server || !mappingOf(server.relayId)) return NO_MAPPING;
     return 'noch keine Daten';
   }
 
@@ -404,6 +411,20 @@ export function createBm(opts: {
       if (!list) return reason();
       return [list.title, ...list.lines, ...(list.more ? [list.more] : []), ...list.stale].join('\n');
     },
+
+    onlineList() {
+      const s = data();
+      if (!bm || !s) return undefined;
+      const groups = new Map<string, Set<string>>();
+      for (const r of trackedRows()) groups.set(r.bmPlayerId, (groups.get(r.bmPlayerId) ?? new Set()).add(r.groupName));
+      return {
+        serverName: s.serverName,
+        at: s.at,
+        players: s.players.map((p) => ({ name: p.name, duration: duration(p), groups: [...(groups.get(p.id) ?? [])] })),
+      };
+    },
+
+    listReason: reason,
 
     playersCard() {
       const list = playerList();
