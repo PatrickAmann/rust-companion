@@ -91,4 +91,6 @@ Button hat den Hinweis gezeigt – das ist ziemlich räudig so. Können wir bei 
   - Gegenprobe: die fünf neuen Tests rot auf dem Stand vor dem Fix.
   - Runde 2 (Delta): APPROVE. Klarstellung: Entfernen löscht die Karte direkt im Druck. Offen (nit): `fetchState` kann nach dem Entfernen einen Stand wieder anlegen; doppeltes `clipUnits` bei der Vorbelegung.
 - Auf `ship/RCP-0016`: Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=<Piscord-main 7a130e7> pnpm test` 886/886 grün.
-- Live: nach Piscord 0.30.0 auf piscord-test.
+- Live auf piscord-test (Piscord 0.30.0, Bot 0.3.0 aus dem Release):
+  - Gerät 2 per Button umbenannt („Main Base“), Gerät 1 (nicht erreichbar) per Button mit Rückfrage entfernt; Karte gelöscht.
+  - Mit einem Client vor 0.30.0 lehnt der Server den Druck ab („Das hat nicht geklappt.“), wie in PSC-0018 vorgesehen; nach dem Client-Update funktioniert es.
