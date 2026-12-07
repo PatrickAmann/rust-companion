@@ -28,7 +28,7 @@
   },
   "dependencies": {
     "@liamcottle/push-receiver": "0.0.4",
-    "@piscord/bot": "file:vendor/piscord-bot-0.27.0.tgz",
+    "@piscord/bot": "file:vendor/piscord-bot-0.28.0.tgz",
     "better-sqlite3": "13.0.3",
     "drizzle-orm": "0.45.4",
     "protobufjs": "8.8.1",

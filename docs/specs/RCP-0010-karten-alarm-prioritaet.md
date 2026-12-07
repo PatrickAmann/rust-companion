@@ -1,11 +1,12 @@
 ---
 id: RCP-0010
 title: Karten und Alarm-Priorität aus Piscord übernehmen
-status: ready
+status: in-progress
 type: feature
 priority: 1
 depends_on: [RCP-0009]
 created: 2026-12-07
+started: 2026-12-07
 ---
 
 # RCP-0010: Karten und Alarm-Priorität aus Piscord übernehmen
@@ -42,3 +43,87 @@ Zielbild: `docs/mockups/`.
   - PSC-0016 Alarm: `message.send { priority: 'alarm' }`, nur für Bots.
   - Beide sind `done`, ein Piscord-Release damit steht aus. piscord-test und piscord-prod brauchen eine Piscord-Version mit diesen Specs.
 - Das Tarball von `@piscord/bot` wird mit `scripts/update-piscord-bot.sh` aktualisiert.
+
+## Schnittstelle RCP-0010-karten
+
+**Abhängigkeit:** `vendor/piscord-bot-0.28.0.tgz` wurde aus Piscord-`main` gebaut (Commit 7472fbd, enthält PSC-0015/16). Die Version heißt noch 0.28.0, das Release steht aus. piscord-test läuft mit Piscord 0.28.0 **ohne** Karten. Dort greift der Rückfall auf Text.
+
+**ChatPort (`src/chat.ts`)**
+
+- Typen:
+  - `CardField = { name: string; value: string; wide?: true }`
+  - `CardTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'`
+  - `Card = { title: string; text?: string; fields?: CardField[]; footer?: string; timestamp?: number; tone?: CardTone }`
+- `send(channelId: number, content: string, extra?: { cards?: Card[]; alarm?: boolean }): Promise<number>`
+- `edit(messageId: number, content: string, extra?: { cards?: Card[] }): Promise<void>`
+  - `cards` ersetzt die Karten; fehlt `extra`, bleiben vorhandene Karten unverändert.
+  - `content` darf neben Karten leer sein.
+- Optional `capabilities?(): ReadonlySet<string>`: die Fähigkeiten des Piscord-Servers aus dem Welcome (`capabilities`). Fehlt die Methode, gilt die Menge als leer.
+- Die Fakes der bestehenden Tests haben keine `capabilities`. Für sie bleibt alles beim bisherigen Text, die bestehenden Tests bleiben unverändert.
+- `PiscordChat` (`src/piscord-chat.ts`):
+  - merkt sich `capabilities` je Welcome;
+  - reicht `cards` und `priority: 'alarm'` an `message.send`/`message.edit` durch;
+  - wirft nicht, wenn `extra` fehlt.
+
+**Regel (App-weit)**
+
+- Liefert `capabilities()` den Wert `cards`, senden bzw. bearbeiten die unten genannten Stellen Karten. Sonst senden sie den bisherigen Text, Zeichen für Zeichen wie heute.
+- `alarm: true` wird nur gesetzt, wenn `capabilities()` den Wert `alarms` enthält. Mit `alarms`, aber ohne `cards`, geht der bisherige Text mit Alarm-Priorität raus.
+- Karten werden vor dem Senden auf die Grenzen von Piscord gekürzt: 10 Karten, Titel 256 Zeichen, Text 4000, 25 Felder, Feldname 256, Feldwert 1024, Fußzeile 256, gesamt 12 000 Zeichen. Gekürzte Werte enden mit `…`. Dafür gibt es einen reinen Helfer `fitCards(cards: Card[]): Card[]` in `src/cards.ts` (exportiert).
+
+**Raid-Alarm (`src/alarms.ts`), wenn Karten gehen**
+
+- **Raid-Alarm (Push):**
+  - `content`: die Erwähnungen `<@fp> …`, durch Leerzeichen getrennt, oder `''`.
+  - Karte:
+    - `title`: `Raid-Alarm: <Alarmname> auf <Server>`
+    - `text`: der Alarmtext
+    - `tone: 'danger'`, `timestamp: <Push-Zeit>`
+    - Felder in dieser Reihenfolge: `Uhrzeit` (`HH:MM`), `Online im Spiel`, dann je Zeile aus `enemies` ein Feld. Feldname ist der Teil vor dem ersten `: `, der Rest der Wert, `wide: true`.
+  - Im Kanal `alarme` mit `alarm` (siehe Regel).
+- **Ergänzung:**
+  - bearbeitet `content` und Karten;
+  - zusätzliches Feld `Ausgelöst` mit dem Wert `<n>×, zuletzt HH:MM`;
+  - frische `enemies`-Felder wie in RCP-0009.
+- **`!rust alarm test`:** wie der Raid-Alarm, mit diesen Abweichungen:
+  - `title`: `TEST – Raid-Alarm auf <Server>`
+  - `text`: `Das ist ein Test, kein Angriff.`
+  - `tone: 'info'`
+  - Im Kanal mit `alarm`.
+- **Verpasste Alarme:**
+  - eine Karte mit `title` `Verpasste Alarme (Bot lief nicht)`, `tone: 'warning'`, kein `alarm`;
+  - `text`: die bisherigen Zeilen `HH:MM <Titel> auf <Server>: <Text>`, durch Zeilenumbrüche getrennt.
+- **DM (kein Kanal `alarme`):** dieselbe Karte, `content` `''`, kein `alarm`.
+
+**Befehle (`src/app.ts`, `src/bm.ts`), wenn Karten gehen**
+
+- `!rust status`: eine Karte mit `title` `rust-companion <version>`.
+  - Jede bisherige Zeile der Form `<Name>: <Wert>` wird ein Feld.
+  - Die übrigen Teile der ersten Zeile (Laufzeit, Piscord-Status) werden Felder `Laufzeit` und `Piscord`.
+  - `tone`: `success` bei bestehender Verbindung zum Rust-Server, `warning` ohne, `neutral` ohne Server.
+- `!rust players`:
+  - eine Karte mit `title` `Online (Battlemetrics): <n> auf <BM-Name>`;
+  - `text`: die bisherigen nummerierten Zeilen;
+  - `footer`: `… <n> weitere` und/oder `Stand vor <dauer>`, falls vorhanden.
+  - Bisherige Antworten ohne Liste („Battlemetrics ist nicht eingerichtet“, „noch keine Daten“ usw.) bleiben Text.
+- `!rust tracked`:
+  - je Gruppe eine Karte mit `title` `Tracker „<g>“: <x> von <y> online` und `text` mit den nummerierten Zeilen; die Nummerierung bleibt fortlaufend;
+  - `tone`: `warning`, wenn jemand online ist, sonst `neutral`;
+  - Hinweise wie `Stand vor …` oder `Battlemetrics: <Grund>` stehen in der Fußzeile der ersten Karte;
+  - mehr als 10 Gruppen: Die 10. Karte heißt `… und <n> weitere Gruppen`.
+  - „keine Spieler getrackt“ bleibt Text.
+- Alle übrigen Antworten und Meldungen bleiben Text, darunter Login, Logout und Namenswechsel.
+
+**Tests**
+
+- Einheit mit Fake-Chat, der `capabilities` steuerbar anbietet und `extra` (Karten, `alarm`) aufzeichnet, steuerbarer Uhr und echter SQLite.
+- Abzudecken:
+  - Raid-Alarm, Ergänzung, Test-Alarm, verpasste Alarme, DM;
+  - `status`, `players`, `tracked` als Karten;
+  - die Rückfälle: ohne `cards`, mit `alarms` und ohne `cards`, ohne beides (Text Zeichen für Zeichen wie bisher);
+  - `fitCards`-Grenzen;
+  - Neutralisierung in Karten.
+- `PiscordChat`: Durchreichen von `cards` und `priority` per Fake-`PiscordBot`, falls ohne Netz möglich, sonst im Integrationstest gegen ein Piscord aus `RC_TEST_PISCORD_REPO`, das auf `main` Karten kann.
+- Live (Orchestrator):
+  - auf piscord-test (Piscord 0.28.0, ohne Karten) der Rückfall auf Text;
+  - Karten und Alarm-Priorität, sobald dort ein Piscord mit PSC-0015/16 läuft.
