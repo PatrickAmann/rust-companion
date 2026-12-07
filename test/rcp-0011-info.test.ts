@@ -411,7 +411,7 @@ describe('RCP-0011-info Karte', () => {
       Spieler: '12/100 · Queue 3',
       Wipe: '03.12. 18:30 (vor 88 h 30 min)',
       'Im Spiel': '12:00 · Nacht in 15 min',
-      Karte: '3.500 · Seed 12.345',
+      Karte: '3500 · Seed 12345',
     });
     expect(card.footer).toBe('Aktualisiert 11:00');
     expect(card.tone).toBe('info');
@@ -428,7 +428,7 @@ describe('RCP-0011-info Karte', () => {
       'Spieler: 12/100 · Queue 3',
       'Wipe: 03.12. 18:30 (vor 88 h 30 min)',
       'Im Spiel: 12:00 · Nacht in 15 min',
-      'Karte: 3.500 · Seed 12.345',
+      'Karte: 3500 · Seed 12345',
       'Aktualisiert 11:00',
     ]);
   });
@@ -592,7 +592,7 @@ describe('RCP-0011-info ohne Verbindung', () => {
     const f = fieldMap(card);
     expect(f['Rust+']).toContain('server offline');
     expect(f['Spieler']).toBe('12/100 · Queue 3');
-    expect(f['Karte']).toBe('3.500 · Seed 12.345');
+    expect(f['Karte']).toBe('3500 · Seed 12345');
   });
 
   it('[AK ohne Verbindung] Textmodus: Zeile „Rust+: …“ mit Grund, zuletzt „Letzter Stand“', async () => {
@@ -929,7 +929,7 @@ describe('RCP-0011-info Klarstellungen: Gleichzeitigkeit, Fehler, Grenzen', () =
       const card = cardOf(latest(env));
       const f = fieldMap(card);
       expect(f['Spieler']).toBe('12/100 · Queue 3');
-      expect(f['Karte']).toBe('3.500 · Seed 12.345');
+      expect(f['Karte']).toBe('3500 · Seed 12345');
       expect(f['Rust+']).toBeDefined();
       expect(card.tone).toBe('warning');
     },
