@@ -1,11 +1,12 @@
 ---
 id: RCP-0025
 title: "`!time` im Teamchat des Spiels"
-status: ready
+status: in-progress
 type: feature
 priority: 2
 depends_on: [RCP-0013, RCP-0023]
 created: 2026-12-07
+started: 2026-12-07
 ---
 
 # RCP-0025: `!time` im Teamchat des Spiels
@@ -28,3 +29,15 @@ Außerdem ging !time ingame eben nicht.
 
 - Weitere Befehle im Spielchat (z. B. `!pop`, `!events`) – eigene Spec.
 - Befehle im globalen Chat oder Clan-Chat.
+
+## Schnittstelle RCP-0025-spielbefehl
+
+- `createTeamChat` bekommt die Option `commands?: { time(): Promise<string> }`; `app.ts` übergibt `gameTime.command`.
+- Ein Broadcast `teamMessage`, dessen `message` nach `trim()` genau `!time` ist (Groß-/Kleinschreibung egal), löst – unabhängig vom Kanal `team` und von der Echo-Prüfung – `commands.time()` aus. Die Antwort geht über denselben Weg wie Nachrichten aus Piscord ins Spiel (`sendTeamMessage`, `printable`, Kürzung auf 128 Zeichen, Echo-Eintrag), aber ohne Präfix `[<Name>]`.
+- Fehler (`time()` wirft, Senden scheitert) werden protokolliert (`teamchat`), im Spiel erscheint dann nichts.
+- Die Weiterleitung der Nachricht `!time` in den Kanal `team` bleibt wie bisher. Die Antwort des Bots kommt als Echo nicht in den Kanal.
+- Nur Nachrichten aus dem Team des aktiven Servers (Broadcasts der Verbindung); Echos eigener Bot-Nachrichten lösen nie einen Befehl aus.
+
+**Tests**
+
+- Einheit wie `test/rcp-0013-teamchat.test.ts`: `!time`/`!TIME`/` !time ` im Spiel → `sendTeamMessage` mit der Ausgabe von `!time`; ohne Kanal `team`; `!timex`/`!time jetzt` nichts; Antwort ohne Echo im Kanal; Fehler von `time()` und beim Senden; Weiterleitung von `!time` in den Kanal bleibt.
