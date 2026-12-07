@@ -1,12 +1,13 @@
 ---
 id: RCP-0016
 title: Geräte per Button umbenennen und entfernen
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: [RCP-0015]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0016: Geräte per Button umbenennen und entfernen
@@ -73,3 +74,21 @@ Button hat den Hinweis gezeigt – das ist ziemlich räudig so. Können wir bei 
 - Einheit wie `test/rcp-0015-geraete.test.ts` (Fake-Chat mit `buttons` und `buttonInputs`, Interaktionen mit `value`): Buttons mit und ohne `buttonInputs` (je Gerätetyp, auch leere Reihe), Umbenennen und Entfernen nicht gesperrt bei „nicht erreichbar“ und ohne Verbindung, Umbenennen per Druck (Staff, Nicht-Staff, leerer/fehlender Wert, 50 Zeichen, Neutralisierung), Entfernen per Druck (Staff, Nicht-Staff, Karte gelöscht), alte Karte/anderer Kanal, Befehle unverändert.
 - `PiscordChat` gegen echtes Piscord (nur mit `RC_TEST_PISCORD_REPO`, Piscord mit PSC-0018): Button mit `input`, Druck mit Wert kommt als `Interaction.value` an; Button mit `confirm`.
 - Live (Orchestrator): nach Piscord 0.30.0 auf piscord-test Umbenennen und Entfernen per Button.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Vorarbeit: `@piscord/bot` 0.29.0 aus Piscord-main 7a130e7 (PSC-0018) eingebunden (51000f1).
+- Einheit `RCP-0016-buttons`:
+  - `src/chat.ts`/`src/cards.ts`: `Button.input`/`confirm`, `Interaction.value`, `cardModes().buttonInputs`; `src/piscord-chat.ts` reicht schon alles durch.
+  - `src/devices.ts`: Buttons „Umbenennen“ (Eingabe, vorausgefüllt) und „Entfernen“ (Bestätigung), nie gesperrt, nur mit `buttonInputs`; Druck wirkt sofort auf das gedrückte Gerät (`renameEntity`/`removeEntity`, auch von den Befehlen genutzt); leere Reihe beim Bearbeiten als `buttons: null`.
+  - `src/rustplus/ports.ts`: `clipUnits`; `printable` kürzt damit ohne Surrogatpaare zu teilen.
+  - `src/app.ts`: `isStaff` an `createDevices`.
+- Tests: Tester `test/rcp-0016-geraete-buttons.test.ts` (43), `test/rcp-0016-piscord.test.ts` (5, gegen Piscord mit PSC-0018); Implementierer `test/rcp-0016-impl-buttons.test.ts`. Angepasst an die gewollte Änderung (laut Review nicht abschwächend): `test/rcp-0015-geraete.test.ts`, `test/rcp-0015-impl-devices.test.ts`.
+- Review (opus):
+  - Runde 1: REQUEST_CHANGES. Echte Fehler: alte Buttons blieben beim Wegfall von `buttonInputs` stehen; Druck wartete auf die Warteschlange und wirkte über die Nummer (Doppelklick oder Serverwechsel hätte ein anderes Gerät entfernt); Vorbelegung mit Emoji über 50 UTF-16-Einheiten (Piscord lehnt die Karte ab); Vorbelegung neutralisiert. Klarstellungen in der Spec.
+  - Gegenprobe: die fünf neuen Tests rot auf dem Stand vor dem Fix.
+  - Runde 2 (Delta): APPROVE. Klarstellung: Entfernen löscht die Karte direkt im Druck. Offen (nit): `fetchState` kann nach dem Entfernen einen Stand wieder anlegen; doppeltes `clipUnits` bei der Vorbelegung.
+- Auf `ship/RCP-0016`: Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=<Piscord-main 7a130e7> pnpm test` 886/886 grün.
+- Live: nach Piscord 0.30.0 auf piscord-test.
