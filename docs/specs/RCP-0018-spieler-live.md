@@ -1,11 +1,12 @@
 ---
 id: RCP-0018
 title: Spielerliste als Live-Karte im Info-Kanal
-status: ready
+status: in-progress
 type: feature
 priority: 2
 depends_on: []
 created: 2026-12-07
+started: 2026-12-07
 ---
 
 # RCP-0018: Spielerliste als Live-Karte im Info-Kanal
@@ -33,3 +34,27 @@ Wo finde ich: Die Karte, die Playerliste und die anderen Features?
 - Spielerliste ohne Battlemetrics (A2S liefert keine echten Namen).
 - Buttons an der Liste (z. B. „Tracken“).
 - Änderungen an `!rust players`.
+
+## Schnittstelle RCP-0018-spieler
+
+**Battlemetrics (`src/bm.ts`)**
+
+- Neu: `BmModule.onlineList(): { serverName: string; at: number; players: { name: string; duration: string; groups: string[] }[] } | undefined` – letzter Stand des aktiven, zugeordneten Servers ohne neue Anfrage (wie `players()`), Reihenfolge wie `!rust players` (längste Sitzung zuerst), `duration` wie dort (`formatDuration`, ggf. `mind. …`), `groups` die Tracker-Gruppen des Spielers (leer, wenn nicht getrackt). `undefined` ohne Modul, ohne Zuordnung oder ohne Abruf.
+- Neu: `BmModule.listReason(): string` – Grund wie in `players()` ohne Daten (z. B. `kein Server zugeordnet`, `noch keine Daten`, Pause wegen Limit/Ausfall).
+
+**Spieler-Karte (`src/players.ts`, neu; `App.playersTick(): Promise<void>`)**
+
+- `app.ts` ruft `playersTick` nach jedem `bmPoll()` (auch bei Fehler) sowie nach `connected`, Serverwechsel und `!rust bm` auf; Ticks laufen nacheinander. Ohne BM-Modul (`opts.bm` fehlt) oder ohne Kanal `info` tut der Tick nichts.
+- Nachricht gemerkt in `rust_state`, Schlüssel `playersMessage`, JSON `{ channelId, messageId, relayId, cards }`; Neusenden/Bearbeiten/Fehler genau wie `infoMessage` (RCP-0011 samt Klarstellungen). Bearbeitet wird nur, wenn sich der Inhalt ändert.
+- Gibt es keine Zuordnung für den aktiven Server (und es gab nie eine Liste), sendet der Tick nichts; eine schon vorhandene Nachricht zeigt dann den Grund.
+- **Mit Karten**, eine Karte:
+  - `title`: `Spieler online: <n> · <serverName>`.
+  - `text`: je Spieler eine Zeile `<name> – <duration>`, getrackte mit ` (getrackt: <Gruppe>, <Gruppe>)`. Namen und Gruppen durch `neutral()`. Passt die nächste Zeile nicht mehr in 3800 Zeichen, endet der Text mit `… und <rest> weitere`.
+  - `footer`: `Battlemetrics <HH:MM>` (Zeit `at`, Zeitzone der App). Ist der Stand älter als 5 min: `Letzter Stand <HH:MM>` und `tone: 'warning'`, sonst `tone: 'info'`.
+  - Ohne Liste (Grund): `title` `Spieler online`, `text` = `listReason()`, `tone: 'warning'`, kein Footer.
+- **Ohne Karten:** derselbe Inhalt als Text (Titel, Zeilen, Fußzeile).
+- Leere Liste (0 online): `text` `Niemand online.`
+
+**Tests**
+
+- Einheit mit Fake-`Battlemetrics`, Fake-Chat mit/ohne `cards`, steuerbarer Uhr, echter SQLite: Karte und Text; Reihenfolge und Markierung getrackter Spieler; Kürzung mit `… und n weitere`; veralteter Stand; ohne Zuordnung/Grund; Bearbeiten nur bei Änderung; Neustart mit gemerkter Nachricht; Kanalwechsel; gelöschte Nachricht; ohne Modul und ohne Kanal `info`; Neutralisierung; Tick nach `bmPoll` auch bei Fehler.
