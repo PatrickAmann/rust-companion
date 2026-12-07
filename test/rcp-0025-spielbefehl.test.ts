@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
-import type { ChatMessage } from '../src/chat.js';
+import type { ChatMessage, ChatPort } from '../src/chat.js';
+import type { ServerLink } from '../src/servers.js';
+import { createTeamChat } from '../src/teamchat.js';
 import { openDb } from '../src/db/index.js';
 import { RustPlusError } from '../src/rustplus/ports.js';
 import type { PushNotification } from '../src/rustplus/ports.js';
@@ -384,7 +386,21 @@ describe('RCP-0025-spielbefehl !time im Spiel', () => {
     expect(env.relay.order).toEqual([]);
     env.relay.failSend = null;
     env.relay.game('!time');
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
+    // order enthält nur erfolgreich gesendete Texte (sentTexts zählt auch den gescheiterten Versuch)
+    await vi.waitFor(() => expect(env.relay.order).toHaveLength(1));
+  });
+
+  it('[Review] mehrere !time kurz hintereinander: nur eine Antwort, solange eine aussteht', async () => {
+    const env = await ready();
+    env.relay.game('!time');
+    env.relay.game('!time');
+    env.relay.game('!TIME');
+    await vi.waitFor(() => expect(env.relay.order).toHaveLength(1));
+    await settle();
+    expect(env.relay.order).toHaveLength(1);
+    // danach wird wieder geantwortet
+    env.relay.game('!time');
+    await vi.waitFor(() => expect(env.relay.order).toHaveLength(2));
   });
 
   it('[Schnittstelle] !time aus Piscord (Kanal team) geht weiterhin nicht ins Spiel', async () => {
@@ -392,5 +408,75 @@ describe('RCP-0025-spielbefehl !time im Spiel', () => {
     env.chat.say('!time');
     await settle();
     expect(env.relay.all('sendTeamMessage')).toHaveLength(0);
+  });
+});
+
+describe('RCP-0025 createTeamChat direkt', () => {
+  const setup = (time: () => Promise<string>) => {
+    const logs: string[] = [];
+    const requests: Record<string, unknown>[] = [];
+    const chat = { send: async () => 1, memberName: () => 'Alice' } as unknown as ChatPort;
+    const servers = {
+      connected: () => true,
+      statusLines: () => [],
+      playerId: () => ME,
+      request: async (body: Record<string, unknown>) => {
+        requests.push(body);
+        return {};
+      },
+    } as unknown as ServerLink;
+    const tc = createTeamChat({
+      chat,
+      servers,
+      channelFor: () => TEAM,
+      commands: { time },
+      now: () => T0,
+      log: (area, text) => logs.push(`${area} ${text}`),
+    });
+    const game = (message: string) =>
+      tc.broadcast({ teamMessage: { message: { steamId: OTHER_STEAM, name: 'Carl', message } } });
+    return { tc, logs, requests, game };
+  };
+
+  it('[Schnittstelle] time() wirft: Protokoll teamchat, nichts im Spiel, danach geht es weiter', async () => {
+    let fail = true;
+    const env = setup(async () => {
+      if (fail) throw new Error('zeit kaputt');
+      return '12:00 – 30 Minuten bis Nacht';
+    });
+    env.game('!time');
+    await vi.waitFor(() =>
+      expect(env.logs.some((l) => l.startsWith('teamchat') && l.includes('zeit kaputt'))).toBe(true),
+    );
+    expect(env.requests).toEqual([]);
+    fail = false;
+    env.game('!time');
+    await vi.waitFor(() =>
+      expect(env.requests).toEqual([{ sendTeamMessage: { message: '12:00 – 30 Minuten bis Nacht' } }]),
+    );
+  });
+
+  it('[AK2] zu lange Antwort wird auf 128 Zeichen gekürzt', async () => {
+    const env = setup(async () => 'x'.repeat(300));
+    env.game('!time');
+    await vi.waitFor(() => expect(env.requests).toHaveLength(1));
+    const msg = (env.requests[0]!.sendTeamMessage as { message: string }).message;
+    expect(msg.length).toBeLessThanOrEqual(128);
+    expect(msg.endsWith('…')).toBe(true);
+  });
+
+  it('[Review] !time-Antwort und Kanal→Spiel-Nachricht bleiben in Eingangsreihenfolge', async () => {
+    let release!: (v: string) => void;
+    const env = setup(() => new Promise<string>((r) => (release = r)));
+    env.game('!time');
+    env.tc.message({ channelId: TEAM, messageId: 1, author: ALICE, content: 'hallo', dm: false });
+    await sleep(20);
+    expect(env.requests).toEqual([]);
+    release('08:00 – 20 Minuten bis Nacht');
+    await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+    expect(env.requests.map((r) => (r.sendTeamMessage as { message: string }).message)).toEqual([
+      '08:00 – 20 Minuten bis Nacht',
+      '[Alice] hallo',
+    ]);
   });
 });

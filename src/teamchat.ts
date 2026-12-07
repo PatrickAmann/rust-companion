@@ -29,6 +29,8 @@ export function createTeamChat(opts: {
   /** ins Spiel gesendete Texte, die als Echo zurückkommen können */
   let sent: { steamId: string; text: string; at: number }[] = [];
   let queue: Promise<void> = Promise.resolve();
+  /** eine `!time`-Antwort steht aus: weitere `!time` bis dahin ignorieren (Spam) */
+  let timePending = false;
 
   const prune = (t: number) => {
     sent = sent.filter((s) => t - s.at <= ECHO_MS);
@@ -86,7 +88,14 @@ export function createTeamChat(opts: {
         sent.splice(echo, 1);
         return;
       }
-      if (commands && raw.trim().toLowerCase() === '!time') enqueue(() => answerTime(commands.time));
+      if (commands && !timePending && raw.trim().toLowerCase() === '!time') {
+        timePending = true;
+        enqueue(() =>
+          answerTime(commands.time).finally(() => {
+            timePending = false;
+          }),
+        );
+      }
       const text = neutral(raw, 500);
       const channelId = channelFor();
       if (!text || channelId === undefined) return;
