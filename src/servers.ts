@@ -1,0 +1,275 @@
+// Server, Geräte, aktiver Server, Haupt-Account und die Verbindung zum aktiven Server über das Relay.
+import { and, asc, eq } from 'drizzle-orm';
+import type { Db } from './db/index.js';
+import { accounts, devices, rustState, serverPlayers, servers } from './db/schema.js';
+import type { Log } from './log.js';
+import { printable, type RelayConnection, type RustPlusAuth, type RustPlusRelay } from './rustplus/ports.js';
+
+const RECONNECT_DELAYS_MS = [5_000, 15_000, 60_000];
+const DEVICE_TYPES: Record<number, string> = { 1: 'Smart Switch', 2: 'Smart Alarm', 3: 'Storage Monitor' };
+
+type Account = typeof accounts.$inferSelect;
+type Target = { relayId: string; fingerprint: string; playerId: string; playerToken: string; token: string };
+
+export type Pairing = { kind: 'server'; name: string } | { kind: 'device'; type: string; name: string; server: string };
+
+export interface ServerLink {
+  /** Übernimmt `server`/`entity` aus Push oder Verlauf; `undefined` bei anderem oder unvollständigem Inhalt */
+  store(account: Account, body: Record<string, unknown>): Pairing | undefined;
+  /** Übernimmt die Pairings aus Facepunchs Verlauf (ohne DM), danach neu auswählen */
+  importHistory(account: Account): Promise<void>;
+  list(): { name: string; active: boolean }[];
+  /** Wechselt den aktiven Server (1-basiert); liefert dessen Namen oder `undefined` */
+  use(n: number): string | undefined;
+  /** Setzt den Haupt-Account, wenn er eine aktive Kopplung mit Spieler-Token für den aktiven Server hat */
+  setMain(fingerprint: string): boolean;
+  /** Löscht die Spieler-Token eines Accounts (Entkoppeln, Neukopplung) */
+  forget(fingerprint: string): void;
+  /** Wählt Server und Haupt-Account neu und verbindet bei Änderung neu */
+  reselect(): void;
+  /** Zeilen für `!rust status` */
+  statusLines(): string[];
+  stop(): void;
+}
+
+export function createServerLink(opts: {
+  db: Db;
+  auth: RustPlusAuth;
+  relay: RustPlusRelay;
+  now: () => number;
+  log: Log;
+  memberName: (fingerprint: string) => string | undefined;
+  formatDuration: (ms: number) => string;
+}): ServerLink {
+  const { db, auth, relay, now, log, memberName, formatDuration } = opts;
+
+  let stopped = false;
+  let generation = 0;
+  let currentKey: string | undefined;
+  let conn: RelayConnection | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let attempt = 0;
+  let connectedAt: number | undefined;
+  let players: { players: number; maxPlayers: number } | undefined;
+  let reason = 'verbindet';
+
+  const getState = (key: string) => db.select().from(rustState).where(eq(rustState.key, key)).get()?.value;
+  const setState = (key: string, value: string) =>
+    db.insert(rustState).values({ key, value }).onConflictDoUpdate({ target: rustState.key, set: { value } }).run();
+  const serverRows = () => db.select().from(servers).orderBy(asc(servers.id)).all();
+  const serverName = (relayId: string) => db.select().from(servers).where(eq(servers.relayId, relayId)).get()?.name;
+
+  function activeServer() {
+    const relayId = getState('activeServer');
+    return relayId ? db.select().from(servers).where(eq(servers.relayId, relayId)).get() : undefined;
+  }
+
+  /** Aktive Kopplungen mit Spieler-Token für den Server, früheste zuerst */
+  function candidates(relayId: string): Target[] {
+    return db
+      .select({ account: accounts, player: serverPlayers })
+      .from(serverPlayers)
+      .innerJoin(accounts, eq(accounts.fingerprint, serverPlayers.fingerprint))
+      .where(and(eq(serverPlayers.relayId, relayId), eq(accounts.status, 'active')))
+      .orderBy(asc(accounts.linkedAt), asc(serverPlayers.id))
+      .all()
+      .filter((c) => c.account.expiresAt > now())
+      .map((c) => ({
+        relayId,
+        fingerprint: c.account.fingerprint,
+        playerId: c.player.playerId,
+        playerToken: c.player.playerToken,
+        token: c.account.token,
+      }));
+  }
+
+  function pickTarget(): Target | undefined {
+    const server = activeServer();
+    if (!server) return undefined;
+    const all = candidates(server.relayId);
+    const main = getState('mainAccount');
+    return all.find((c) => c.fingerprint === main) ?? all[0];
+  }
+
+  function teardown(): void {
+    generation += 1;
+    clearTimeout(timer);
+    timer = undefined;
+    conn?.close();
+    conn = undefined;
+    connectedAt = undefined;
+    players = undefined;
+  }
+
+  function open(target: Target): void {
+    const gen = generation;
+    let ended = false;
+    const onClosed = (raw: string) => {
+      if (gen !== generation || ended) return;
+      ended = true;
+      const why = printable(raw, 80) || 'getrennt';
+      conn?.close();
+      conn = undefined;
+      connectedAt = undefined;
+      players = undefined;
+      reason = why;
+      const delay = RECONNECT_DELAYS_MS[attempt] ?? RECONNECT_DELAYS_MS[RECONNECT_DELAYS_MS.length - 1]!;
+      attempt += 1;
+      log('rustplus', `Verbindung zu ${target.relayId} geschlossen (${why}), neuer Versuch in ${delay / 1000} s`);
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (gen === generation) reselect(true);
+      }, delay);
+    };
+    reason = 'verbindet';
+    try {
+      conn = relay.connect(
+        { serverId: target.relayId, token: target.token, playerId: target.playerId, playerToken: target.playerToken },
+        {
+          status(s, why) {
+            if (gen !== generation) return;
+            if (s === 'closed') return onClosed(why ?? 'getrennt');
+            if (s === 'connecting') return;
+            connectedAt = now();
+            log('rustplus', `Verbunden mit ${target.relayId}`);
+            // erst nach der Rückkehr von `relay.connect`, denn erst dann steht `conn`
+            void Promise.resolve()
+              .then(() => conn?.request({ getInfo: {} }))
+              .then(
+                (res) => {
+                  if (gen !== generation) return;
+                  const info = res?.info as { players?: unknown; maxPlayers?: unknown } | undefined;
+                  if (!info) return onClosed('Server antwortet nicht');
+                  attempt = 0;
+                  players = { players: Number(info.players ?? 0), maxPlayers: Number(info.maxPlayers ?? 0) };
+                },
+                (e: unknown) => {
+                  if (gen !== generation || ended) return;
+                  log('rustplus', `getInfo fehlgeschlagen: ${String(e)}`);
+                  onClosed('Server antwortet nicht');
+                },
+              );
+          },
+          broadcast() {},
+        },
+      );
+    } catch (e) {
+      onClosed(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  function reselect(force = false): void {
+    if (stopped) return;
+    const target = pickTarget();
+    const key =
+      target && JSON.stringify([target.relayId, target.fingerprint, target.playerId, target.playerToken, target.token]);
+    if (!force && key === currentKey) return;
+    teardown();
+    currentKey = key;
+    if (!force) attempt = 0;
+    if (target) open(target);
+  }
+
+  function store(account: Account, body: Record<string, unknown>): Pairing | undefined {
+    const relayId = typeof body.id === 'string' ? body.id : '';
+    if (!relayId) return undefined;
+    // Der Account kann seit dem Netzaufruf (Verlauf) entkoppelt oder ersetzt worden sein
+    const row = db.select().from(accounts).where(eq(accounts.fingerprint, account.fingerprint)).get();
+    if (!row || row.steamId !== account.steamId) return undefined;
+    if (body.type === 'server') {
+      const name = (typeof body.name === 'string' && printable(body.name, 100)) || relayId;
+      const playerId = String(body.playerId ?? '');
+      const playerToken = String(body.playerToken ?? '');
+      if (!/^\d+$/.test(playerId) || !/^-?\d+$/.test(playerToken)) return undefined;
+      db.transaction((tx) => {
+        tx.insert(servers)
+          .values({ relayId, name })
+          .onConflictDoUpdate({ target: servers.relayId, set: { name } })
+          .run();
+        tx.insert(serverPlayers)
+          .values({ fingerprint: account.fingerprint, relayId, playerId, playerToken })
+          .onConflictDoUpdate({
+            target: [serverPlayers.fingerprint, serverPlayers.relayId],
+            set: { playerId, playerToken },
+          })
+          .run();
+      });
+      if (!activeServer()) setState('activeServer', relayId);
+      return { kind: 'server', name };
+    }
+    if (body.type === 'entity') {
+      const entityId = String(body.entityId ?? '');
+      if (!/^\d+$/.test(entityId)) return undefined;
+      const type = DEVICE_TYPES[Number(body.entityType)] ?? 'Gerät';
+      const name = (typeof body.entityName === 'string' && printable(body.entityName, 100)) || type;
+      db.insert(devices)
+        .values({ relayId, entityId, type, name })
+        .onConflictDoUpdate({ target: [devices.relayId, devices.entityId], set: { type, name } })
+        .run();
+      return {
+        kind: 'device',
+        type,
+        name,
+        server: serverName(relayId) ?? (typeof body.name === 'string' ? printable(body.name, 100) : relayId),
+      };
+    }
+    return undefined;
+  }
+
+  return {
+    store(account, body) {
+      const stored = store(account, body);
+      if (stored) reselect();
+      return stored;
+    },
+    async importHistory(account) {
+      try {
+        const entries = await auth.history(account.token);
+        for (const e of [...entries].sort((a, b) => a.at - b.at)) store(account, e.body);
+        reselect();
+      } catch (e) {
+        log('rustplus', `Verlauf für ${account.steamId} nicht lesbar: ${String(e)}`);
+      }
+    },
+    list() {
+      const active = getState('activeServer');
+      return serverRows().map((s) => ({ name: s.name, active: s.relayId === active }));
+    },
+    use(n) {
+      const server = serverRows()[n - 1];
+      if (!server) return undefined;
+      setState('activeServer', server.relayId);
+      reselect();
+      return server.name;
+    },
+    setMain(fingerprint) {
+      const server = activeServer();
+      if (!server || !candidates(server.relayId).some((c) => c.fingerprint === fingerprint)) return false;
+      setState('mainAccount', fingerprint);
+      reselect();
+      return true;
+    },
+    forget(fingerprint) {
+      db.delete(serverPlayers).where(eq(serverPlayers.fingerprint, fingerprint)).run();
+      reselect();
+    },
+    reselect: () => reselect(),
+    statusLines() {
+      const server = activeServer();
+      if (!server) return ['Rust+: kein Server gekoppelt'];
+      const target = pickTarget();
+      if (!target) return ['Rust+: keine gültige Kopplung für diesen Server'];
+      if (connectedAt === undefined) return [`Rust+: nicht verbunden: ${reason}`];
+      const lines = [`Server: ${server.name}`];
+      if (players) lines.push(`Spieler: ${players.players}/${players.maxPlayers}`);
+      lines.push(`Haupt-Account: ${memberName(target.fingerprint) ?? target.fingerprint}`);
+      lines.push(`verbunden seit ${formatDuration(now() - connectedAt)}`);
+      return lines;
+    },
+    stop() {
+      stopped = true;
+      teardown();
+      currentKey = undefined;
+    },
+  };
+}

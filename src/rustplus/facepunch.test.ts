@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { codeFromInput, tokenExpiry, tokenSteamId } from './facepunch.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { codeFromInput, FacepunchAuth, tokenExpiry, tokenSteamId } from './facepunch.js';
 
 describe('codeFromInput', () => {
   it('liest den Code aus dem Fragment', () => {
@@ -35,5 +35,30 @@ describe('tokenSteamId', () => {
   });
   it('liefert null ohne SteamID', () => {
     expect(tokenSteamId(token('{}'))).toBeNull();
+  });
+});
+
+describe('FacepunchAuth.history', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const stubFetch = (body: unknown) =>
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(body), { status: 200 }));
+
+  it('übernimmt gültige Einträge und überspringt Nicht-Objekte', async () => {
+    stubFetch([
+      null,
+      'text',
+      { notificationId: 'n1', date: '2026-12-07T10:00:00Z', title: 't', body: 'm', data: '{"type":"server","id":"x"}' },
+      { notificationId: 'n2', data: 'kein json' },
+    ]);
+    const entries = await new FacepunchAuth().history('tok');
+    expect(entries.map((e) => e.id)).toEqual(['n1', 'n2']);
+    expect(entries[0]).toMatchObject({ at: Date.parse('2026-12-07T10:00:00Z'), message: 'm' });
+    expect(entries[0]!.body).toEqual({ type: 'server', id: 'x' });
+    expect(entries[1]!.body).toEqual({});
+  });
+
+  it('eine Antwort, die kein Array ist, ist UNAVAILABLE', async () => {
+    stubFetch({ error: 'x' });
+    await expect(new FacepunchAuth().history('tok')).rejects.toMatchObject({ code: 'UNAVAILABLE' });
   });
 });

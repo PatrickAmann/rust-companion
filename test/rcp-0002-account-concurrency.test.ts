@@ -79,6 +79,9 @@ class FakeAuth implements RustPlusAuth {
     if (this.hangSteamName.has(steamId)) return hang();
     return steamId === STEAM_A ? 'SteamAlice' : 'SteamBob';
   }
+  async history() {
+    return [];
+  }
 }
 
 class FakePush implements RustPlusPush {

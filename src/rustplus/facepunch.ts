@@ -7,6 +7,7 @@ import {
   codeFromInput,
   CODE_PATTERN,
   RustPlusError,
+  type HistoryEntry,
   type PushCredentials,
   type PushNotification,
   type RustPlusAuth,
@@ -128,6 +129,28 @@ export class FacepunchAuth implements RustPlusAuth {
       throw new RustPlusError('UNAVAILABLE', 'login/exchange: unerwartete Antwort');
     }
     return { steamId, token, expiresAt };
+  }
+
+  async history(token: string): Promise<HistoryEntry[]> {
+    const data = await postJson(`${API}/api/history/read`, { AuthToken: token }, FACEPUNCH_HEADERS);
+    if (!Array.isArray(data)) throw new RustPlusError('UNAVAILABLE', 'history/read: unerwartete Antwort');
+    const objects = data.filter((e): e is Record<string, unknown> => !!e && typeof e === 'object' && !Array.isArray(e));
+    return objects.map((raw) => {
+      let body: Record<string, unknown> = {};
+      try {
+        const parsed: unknown = JSON.parse(String(raw.data ?? ''));
+        if (parsed && typeof parsed === 'object') body = parsed as Record<string, unknown>;
+      } catch {
+        // Eintrag ohne lesbares `data`
+      }
+      return {
+        id: String(raw.notificationId ?? ''),
+        at: Date.parse(String(raw.date ?? '')) || 0,
+        title: String(raw.title ?? ''),
+        message: String(raw.body ?? ''),
+        body,
+      };
+    });
   }
 
   async steamName(steamId: string): Promise<string | null> {

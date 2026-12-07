@@ -1,5 +1,5 @@
 // Neue Tabellen kommen mit den Specs, die sie brauchen. Danach `pnpm db:generate` und die Migration in drizzle/ einchecken.
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { integer, primaryKey, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core';
 
 /** Gekoppelte Rust+-Accounts; enthält Geheimnisse (Token, Push-Zugangsdaten), nur im Datenordner. */
 export const accounts = sqliteTable('accounts', {
@@ -17,10 +17,51 @@ export const accounts = sqliteTable('accounts', {
   /** zuletzt empfangene Push-IDs (höchstens 200), damit Google sie nach einem Neustart nicht erneut zustellt */
   pushIds: text('push_ids', { mode: 'json' }).$type<string[]>().notNull().default([]),
   reminded: integer('reminded', { mode: 'boolean' }).notNull().default(false),
+  /** Zeitpunkt der Account-Kopplung (ms seit Epoche); bestimmt den Haupt-Account */
+  linkedAt: integer('linked_at').notNull().default(0),
 });
 
 /** Ausdrückliche Kanalzuordnung je Rolle (Rolle -> Piscord-Kanal-ID); höchstens ein Kanal je Rolle. */
 export const channelRoles = sqliteTable('channel_roles', {
   role: text('role').primaryKey(),
   channelId: integer('channel_id').notNull(),
+});
+
+/** Gekoppelte Rust-Server; die Reihenfolge der `id` ist die Nummerierung in `!rust server`. */
+export const servers = sqliteTable('servers', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  /** ID des Facepunch-Relays (`body.id` der Pairing-Pushes) */
+  relayId: text('relay_id').notNull().unique(),
+  name: text('name').notNull(),
+});
+
+/** Spieler-Token eines Accounts für einen Server; `id` hält die Reihenfolge der Kopplung. Enthält Geheimnisse. */
+export const serverPlayers = sqliteTable(
+  'server_players',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    fingerprint: text('fingerprint').notNull(),
+    relayId: text('relay_id').notNull(),
+    playerId: text('player_id').notNull(),
+    playerToken: text('player_token').notNull(),
+  },
+  (t) => [unique().on(t.fingerprint, t.relayId)],
+);
+
+/** Gekoppelte Geräte (Smart Switch, Smart Alarm, Storage Monitor). */
+export const devices = sqliteTable(
+  'devices',
+  {
+    relayId: text('relay_id').notNull(),
+    entityId: text('entity_id').notNull(),
+    type: text('type').notNull(),
+    name: text('name').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.relayId, t.entityId] })],
+);
+
+/** Zustand: `activeServer` (Relay-ID) und `mainAccount` (Fingerprint). */
+export const rustState = sqliteTable('rust_state', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
 });

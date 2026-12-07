@@ -25,6 +25,35 @@ export interface RustPlusAuth {
   /** `input`: Adresse mit `#code=`/`?code=` oder der Code selbst; `expiresAt` in ms seit Epoche */
   exchange(input: string): Promise<{ steamId: string; token: string; expiresAt: number }>;
   steamName(steamId: string): Promise<string | null>;
+  /** Facepunchs Benachrichtigungsverlauf des Accounts; Fehler als `RustPlusError('UNAVAILABLE')` */
+  history(token: string): Promise<HistoryEntry[]>;
+}
+
+export interface HistoryEntry {
+  id: string;
+  /** ms seit Epoche */
+  at: number;
+  title: string;
+  message: string;
+  /** geparstes `data` */
+  body: Record<string, unknown>;
+}
+
+export interface RelayConnection {
+  /** Schickt einen `AppRequest` (`seq`, `playerId`, `playerToken` werden ergänzt); Fehlerantwort oder 10 s ohne Antwort: `RustPlusError('UNAVAILABLE')` */
+  request(body: Record<string, unknown>): Promise<Record<string, unknown>>;
+  close(): void;
+}
+
+export interface RustPlusRelay {
+  /** Kein eigenes Wiederverbinden: nach Abbruch `status('closed', reason)` */
+  connect(
+    opts: { serverId: string; token: string; playerId: string; playerToken: string },
+    events: {
+      status(s: 'connecting' | 'connected' | 'closed', reason?: string): void;
+      broadcast(b: Record<string, unknown>): void;
+    },
+  ): RelayConnection;
 }
 
 export interface RustPlusPush {
@@ -54,4 +83,12 @@ export function codeFromInput(input: string): string {
     // keine Adresse, also der Code selbst
   }
   return trimmed;
+}
+
+/** Text für Anzeige und Speicherung: eine druckbare Zeile, höchstens `max` Zeichen */
+export function printable(text: string, max: number): string {
+  return text
+    .replace(/[\p{C}\s]+/gu, ' ')
+    .trim()
+    .slice(0, max);
 }

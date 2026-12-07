@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import type { ChatMessage, ChatPort } from '../src/chat.js';
 import { openDb } from '../src/db/index.js';
-import type { RustPlusAuth, RustPlusPush } from '../src/rustplus/ports.js';
+import type { RustPlusAuth, RustPlusPush, RustPlusRelay } from '../src/rustplus/ports.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ISO = '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z';
@@ -57,7 +57,8 @@ async function setup(version = '1.2.3') {
   const db = openDb(':memory:');
   const auth = {} as RustPlusAuth;
   const push = {} as RustPlusPush;
-  const app = createApp({ chat, db, auth, push, version, now: () => t, log: (l: string) => logs.push(l) });
+  const relay = {} as RustPlusRelay;
+  const app = createApp({ chat, db, auth, push, relay, version, now: () => t, log: (l: string) => logs.push(l) });
   await app.start();
   return { chat, app, logs, advance: (ms: number) => (t += ms) };
 }
