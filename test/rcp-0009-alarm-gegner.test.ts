@@ -8,6 +8,7 @@ import { createAlarms } from '../src/alarms.js';
 import { createApp } from '../src/app.js';
 import type { ChatMessage } from '../src/chat.js';
 import { openDb } from '../src/db/index.js';
+import { accounts } from '../src/db/schema.js';
 import { BattlemetricsError } from '../src/battlemetrics/ports.js';
 import type { Battlemetrics, BmOnlinePlayer, BmPlayerStatus, BmServer } from '../src/battlemetrics/ports.js';
 import { RustPlusError } from '../src/rustplus/ports.js';
@@ -324,7 +325,7 @@ const pl = (env: Env, id: string, name: string, minutesAgo: number | null): BmOn
   sessionStart: minutesAgo === null ? null : env.time.t - minutesAgo * MIN,
 });
 
-/** Pairing, Zuordnung durch exakten Namenstreffer, erster Abruf bei T0 (Cleo ohne bekannten Sitzungsbeginn) */
+/** Pairing, Zuordnung durch exakten Namenstreffer, erster Abruf bei T0+2 s (pairing stellt die Uhr 2 s vor; Cleo ohne bekannten Sitzungsbeginn) */
 async function ready(env: Env) {
   await pairing(env);
   env.bm.searchResults = [{ id: BMID, name: BMNAME, players: 4, maxPlayers: 200 }];
@@ -407,11 +408,11 @@ describe('RCP-0009-alarm Gegnerzeile', () => {
       ['1001', 'Anna', 110],
       ['1004', 'Anton', 40],
       ['1002', 'Bernd', 50],
-      ['1003', 'Cleo', null], // seit T0 gesehen: mind. 20 min
+      ['1003', 'Cleo', null], // zuerst gesehen bei T0+2 s (pairing stellt die Uhr 2 s vor): 19 min 58 s -> mind. 19 min
     ]);
     const msg = await raid(env);
     expect(lineWith(msg, GEGNER)).toBe(
-      `${GEGNER} Farm 2 von 2: Bernd (50 min), Cleo (mind. 20 min); Raid 2 von 3: Anna (1 h 50 min), Anton (40 min)`,
+      `${GEGNER} Farm 2 von 2: Bernd (50 min), Cleo (mind. 19 min); Raid 2 von 3: Anna (1 h 50 min), Anton (40 min)`,
     );
     expect(afterOnline(msg)).toBe(lineWith(msg, GEGNER));
     expect(lines(msg)[0]).toBe('Raid-Alarm: Alarm auf RustForNoobs');
@@ -772,19 +773,21 @@ describe('RCP-0009-alarm enemies über createAlarms', () => {
   // Einziger Weg für „enemies wirft“: createAlarms direkt. Einzige Attrappe ist ServerLink (nur `team`);
   // Datenbank echt, Chat Fake wie sonst.
   function direct(enemies: (relayId: string, at: number, hhmm: (ms: number) => string) => string[]) {
+    const clock = { t: T0 };
     const chat = new FakeChat();
     const logs: [string, string][] = [];
+    const db = openDb(newDbFile());
     const alarms = createAlarms({
-      db: openDb(newDbFile()),
+      db,
       chat,
       servers: { team: async () => undefined } as never,
       channelFor: () => ALARM,
-      now: () => T0,
+      now: () => clock.t,
       log: (area: string, text: string) => logs.push([area, text]),
       timeZone: 'Europe/Berlin',
       enemies,
     } as never);
-    return { chat, logs, alarms };
+    return { chat, logs, alarms, db, clock };
   }
 
   it('[AK enemies wirft] Fehler wird unter „alarm“ protokolliert, der Alarm geht ohne die Zeilen raus', async () => {
@@ -798,6 +801,49 @@ describe('RCP-0009-alarm enemies über createAlarms', () => {
     expect(lineWith(chat.to(ALARM)[0]!, 'Online im Spiel:')).toBeDefined();
     expect(chat.to(ALARM)[0]).not.toContain('kaputt-xyz');
     expect(logs.some(([area, text]) => area === 'alarm' && text.includes('kaputt-xyz'))).toBe(true);
+  });
+
+  it('[AK enemies wirft] auch bei Raid-Alarm-Push und Ergänzung: Nachrichten ohne Gegner-Zeilen, Fehler unter „alarm“', async () => {
+    const { chat, logs, alarms, db, clock } = direct(() => {
+      throw new Error('kaputt-push');
+    });
+    db.insert(accounts)
+      .values({
+        fingerprint: ALICE,
+        steamId: '76561190000000001',
+        steamName: 'Alice',
+        token: 'tok',
+        expiresAt: T0 + 365 * 24 * 60 * MIN,
+        push: {},
+        status: 'active',
+        linkedAt: 1,
+      })
+      .run();
+    const account = db.select().from(accounts).get()!;
+    const push = {
+      id: 'pid-1',
+      channel: 'alarm',
+      title: 'Alarm',
+      message: ALARM_TEXT,
+      body: { type: 'alarm', id: 'relay-1', name: 'RustForNoobs' },
+    };
+    alarms.onPush(account, push as never);
+    await vi.waitFor(() => expect(chat.to(ALARM)).toHaveLength(1));
+    const first = chat.to(ALARM)[0]!;
+    expect(lines(first)[0]).toBe('Raid-Alarm: Alarm auf RustForNoobs');
+    expect(lineWith(first, 'Online im Spiel:')).toBeDefined();
+    noEnemyLines(first);
+    expect(first).not.toContain('kaputt-push');
+    expect(logs.some(([area, text]) => area === 'alarm' && text.includes('kaputt-push'))).toBe(true);
+
+    clock.t = T0 + 61_000; // > 60 s: Ergänzung statt Duplikat
+    alarms.onPush(account, { ...push, id: 'pid-2' } as never);
+    await vi.waitFor(() => expect(chat.edits.length).toBeGreaterThan(0));
+    const edited = chat.edits.at(-1)!.content;
+    expect(edited).toContain('Ausgelöst: 2×');
+    noEnemyLines(edited);
+    expect(edited).not.toContain('kaputt-push');
+    expect(chat.to(ALARM)).toHaveLength(1);
   });
 
   it('[AK Schnittstelle] enemies bekommt Relay-ID, Zeitpunkt und hhmm (Alarm-Zeitzone); Zeilen stehen nach „Online im Spiel“', async () => {
