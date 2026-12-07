@@ -1,12 +1,13 @@
 ---
 id: RCP-0023
 title: "`!time`: Uhrzeit im Spiel und Zeit bis zum nächsten Tag-/Nacht-Wechsel"
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: []
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0023: `!time` – Uhrzeit im Spiel und Zeit bis zum nächsten Tag-/Nacht-Wechsel
@@ -47,3 +48,13 @@ Außerdem !time implementieren, um die aktuelle Ingame-Zeit anzuzeigen. Dazu bit
 **Tests**
 
 - Einheit mit Fake-Relay (`getTime` mit steuerbarer Spielzeit), steuerbarer Uhr, echter SQLite: Phase Tag/Nacht und Grenzen; Messung über mehrere Ticks, Wechsel über Mitternacht, Lücken > 5 min verworfen, Phasenwechsel zwischen Proben verworfen; bekannt erst ab 5 min; Ausgabeformate (Minuten, „1 Minute“, gemessen wird noch); ohne Verbindung und Fehler; Speicherung über Neustart; je Server getrennt; `!time` in Kanal und DM; `!timex` ohne Antwort; Hilfe enthält `!time`.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0023-zeit`: `src/gametime.ts` (Messung je Phase, `rust_state.gameTime` je Server, `!time`), `src/servers.ts` (`ServerLink.reason()`), `src/app.ts` (Befehl, `App.timeTick`), `src/main.ts` (30-s-Takt), `src/help.ts` (`!time` in Gruppe Server).
+- Festlegungen: Ein Wechsel der Verbindung verwirft nur die letzte Probe; eine Rate von 0 gilt als unbekannt; ein Rückschritt der Spielzeit (außer über Mitternacht in der Nacht) und Messungen länger als die Phase werden verworfen.
+- Tests: Tester `test/rcp-0023-zeit.test.ts` (27); `test/rcp-0017-hilfe.test.ts` um `!time` ergänzt (gewollte Änderung, nicht abgeschwächt).
+- Review (opus): Runde 1 REQUEST_CHANGES – Gleitkommafehler bei den Minuten (17:23 statt 17:24), Zeitsprünge hätten die gespeicherte Rate dauerhaft verfälscht; dazu `reason()` statt Zerlegen der Statuszeile. Runde 2 (Delta) APPROVE. Offen (nit): doppelte Prüfung in `statusLines()`; fehlende sunrise/sunset verwerfen die Probe über Mitternacht.
+- Auf `ship/RCP-0023` (Konflikt in `CLAUDE.md` gelöst): Format, Lint und Typecheck Exit 0; `RC_TEST_RELEASE=1 RC_TEST_PISCORD_REPO=… pnpm test` 1142/1142 grün.
