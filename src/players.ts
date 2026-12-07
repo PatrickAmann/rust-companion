@@ -116,6 +116,7 @@ export function createPlayers(opts: {
     let footer: string | undefined;
     let fields: { name: string; value: string }[] | undefined;
     let tone: 'info' | 'warning' = 'warning';
+    const cards = cardModes(chat).cards;
     if (list) {
       title = `Spieler online: ${list.players.length} · ${list.serverName}`;
       const shownPlayers = list.players.slice(0, MAX_SHOWN).map((p) => {
@@ -124,7 +125,7 @@ export function createPlayers(opts: {
       });
       const cut = list.players.length - shownPlayers.length;
       if (list.players.length === 0) text = 'Niemand online.';
-      else if (cardModes(chat).cards) {
+      else if (cards) {
         const cols = columns(shownPlayers);
         fields = cols.fields;
         text = cut + cols.dropped > 0 ? moreLine(cut + cols.dropped) : '';
@@ -134,7 +135,6 @@ export function createPlayers(opts: {
       tone = stale ? 'warning' : 'info';
     }
 
-    const cards = cardModes(chat).cards;
     const content = cards ? '' : [title, text, ...(footer ? [footer] : [])].join('\n');
     const extra = cards
       ? { cards: fitCards([{ title, text, ...(fields && { fields }), ...(footer && { footer }), tone }]) }
