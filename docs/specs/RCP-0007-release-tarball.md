@@ -1,12 +1,13 @@
 ---
 id: RCP-0007
 title: Release als Tarball über GitHub, Installation auf dem Piscord-Host
-status: in-progress
+status: done
 type: chore
 priority: 1
 depends_on: []
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0007: Release als Tarball über GitHub, Installation auf dem Piscord-Host
@@ -114,3 +115,9 @@ Deploy-Spec planen
   - Erster Release-Tag `v0.1.0` (öffentlich, nur nach OK), dabei Workflow erstmals real; danach piscord-test umstellen (Akzeptanzkriterium) und Spec auf `done`.
   - Tarball nicht bitgenau reproduzierbar: pnpm-Shims in `node_modules/**/.bin` enthalten den Pfad des Build-Ordners, dazu `.pnpm-workspace-state-v1.json`; zur Laufzeit unerheblich.
   - Action-Versionen (`@v4`) nicht auf aktuelle Majors gehoben, nicht per SHA gepinnt; `runuser`-Zweig und https-Optionen nur von Hand geprüft.
+
+**2026-12-07 – abgeschlossen**
+
+- Release `v0.1.0` per Tag: Workflow-Lauf 47790900059 grün (`build`, `publish`); Assets `install.sh`, Tarball (13 991 543 Byte), `.sha256`. Heruntergeladen: Prüfsumme ok, `dist/main.js` startet (Exit 2 ohne Konfiguration).
+- piscord-test umgestellt: Node 22.23.5 aus den offiziellen Binaries (Prüfsumme geprüft) unter `/opt/node22`, Link `/usr/local/bin/node`; Daten gesichert nach `/var/lib/rust-companion/test.bak-rcp0007`; `install.sh` aus dem Release (wget, curl fehlt dort) hat installiert und den Drop-in-Hinweis gegeben; Drop-ins entfernt. Unit läuft mit `/usr/local/bin/node /opt/rust-companion/dist/main.js`; `!rust status`, `!rust server`, `!rust setup` zeigen dieselbe Kopplung, denselben Server, Haupt-Account und dieselben Kanäle wie vorher.
+
