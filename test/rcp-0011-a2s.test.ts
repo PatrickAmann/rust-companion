@@ -56,7 +56,7 @@ function split(payload: Buffer, parts: number, id = 0x1234): Buffer[] {
     const chunk = payload.subarray(n * size, (n + 1) * size);
     const head = Buffer.alloc(12);
     Buffer.from([0xfe, 0xff, 0xff, 0xff]).copy(head, 0);
-    head.writeInt32LE(id, 4);
+    head.writeInt32LE(id | 0, 4);
     head.writeUInt8(parts, 8);
     head.writeUInt8(n, 9);
     head.writeInt16LE(chunk.length, 10);
@@ -72,7 +72,12 @@ afterEach(() => {
 
 /** UDP-Server auf 127.0.0.1; `handle` bekommt jede Anfrage und antwortet über `reply` */
 async function udpServer(
-  handle: (req: Buffer, reply: (...packets: Buffer[]) => void, n: number) => void,
+  handle: (
+    req: Buffer,
+    reply: (...packets: Buffer[]) => void,
+    n: number,
+    from: { port: number; address: string },
+  ) => void,
 ): Promise<{ port: number; requests: Buffer[] }> {
   const sock = dgram.createSocket('udp4');
   servers.push(sock);
@@ -85,6 +90,7 @@ async function udpServer(
         for (const p of packets) sock.send(p, rinfo.port, rinfo.address);
       },
       requests.length,
+      rinfo,
     );
   });
   await new Promise<void>((resolve) => sock.bind(0, '127.0.0.1', resolve));
@@ -171,5 +177,53 @@ describe('RCP-0011-a2s Parser', () => {
     const start = Date.now();
     await expect(a2s.rules('127.0.0.1', srv.port)).rejects.toBeInstanceOf(Error);
     expect(Date.now() - start).toBeLessThan(4_500);
+  }, 8_000);
+});
+
+/** zweiter lokaler UDP-Socket, der an den Port des Clients sendet (fremder Absender) */
+async function foreignSender(): Promise<(packets: Buffer[], to: { port: number; address: string }) => void> {
+  const sock = dgram.createSocket('udp4');
+  servers.push(sock);
+  await new Promise<void>((resolve) => sock.bind(0, '127.0.0.1', resolve));
+  return (packets, to) => {
+    for (const p of packets) sock.send(p, to.port, to.address);
+  };
+}
+
+describe('RCP-0011-a2s Klarstellungen: Absender, Kompression, Fragmente', () => {
+  it('[Klarstellung Absender] Antwort eines fremden Absenders wird ignoriert, die echte kommt an', async () => {
+    const foreign = await foreignSender();
+    const srv = await udpServer((_req, reply, _n, from) => {
+      foreign([rulesBody({ fps: '1', ent_cnt: '1' })], from);
+      setTimeout(() => reply(rulesBody(RULES)), 100);
+    });
+    const a2s = await realA2s();
+    await expect(a2s.rules('127.0.0.1', srv.port)).resolves.toEqual(RULES);
+  });
+
+  it('[Klarstellung Absender] antwortet nur der fremde Absender: Fehler (Timeout)', async () => {
+    const foreign = await foreignSender();
+    const srv = await udpServer((_req, _reply, _n, from) => {
+      foreign([rulesBody({ fps: '1', ent_cnt: '1' })], from);
+    });
+    const a2s = await realA2s();
+    await expect(a2s.rules('127.0.0.1', srv.port)).rejects.toBeInstanceOf(Error);
+  }, 8_000);
+
+  it('[Klarstellung Kompression] Split-Antwort mit gesetztem Kompressionsbit ergibt einen Fehler', async () => {
+    const srv = await udpServer((_req, reply) => reply(...split(rulesBody(RULES), 2, 0x80001234)));
+    const a2s = await realA2s();
+    await expect(a2s.rules('127.0.0.1', srv.port)).rejects.toBeInstanceOf(Error);
+  }, 8_000);
+
+  it('[Klarstellung Fragmente] Fragmentnummer >= total wird verworfen, kein falsches Ergebnis', async () => {
+    const srv = await udpServer((_req, reply) => {
+      const parts = split(rulesBody(RULES), 2);
+      const bad = Buffer.from(parts[1]!);
+      bad.writeUInt8(2, 9); // Nummer 2 bei total 2
+      reply(parts[0]!, bad);
+    });
+    const a2s = await realA2s();
+    await expect(a2s.rules('127.0.0.1', srv.port)).rejects.toBeInstanceOf(Error);
   }, 8_000);
 });
