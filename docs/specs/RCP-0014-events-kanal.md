@@ -71,7 +71,7 @@ Zielbild: `docs/mockups/`.
 **Klarstellungen nach dem Review (2026-12-07)**
 
 - Nur ein Fehler von `getInfo`/`getMap` lässt den nächsten Tick die Karte neu holen. Schlägt nur `getMapMarkers` fehl, bleiben `mapSize` und Monumente der Verbindung gemerkt.
-- Neue Verbindung sicher erkennen: `ServerLink.connectedSince(): number | undefined` liefert den Zeitpunkt (`now()`) der bestehenden Verbindung zum aktiven Server, ohne Verbindung `undefined`. Das Modul merkt sich den Wert; ändert er sich, gilt der Tick als erster Stand einer neuen Verbindung (Stand, `mapSize` und Monumente verworfen), auch wenn `events.connected()` noch nicht gelaufen ist.
+- Neue Verbindung sicher erkennen: `ServerLink.connectionId(): number | undefined` liefert eine Kennung der bestehenden Verbindung zum aktiven Server, die bei jeder neuen Verbindung wächst (Zähler, kein Zeitpunkt: zwei Verbindungen können denselben `now()` haben), ohne Verbindung `undefined`. Das Modul merkt sich den Wert; ändert er sich, gilt der Tick als erster Stand einer neuen Verbindung (Stand, `mapSize` und Monumente verworfen), auch wenn `events.connected()` noch nicht gelaufen ist.
 - Sendefehler werden als `Senden fehlgeschlagen: …` protokolliert, Abfragefehler als `Abfrage fehlgeschlagen: …`.
 
 **Tests**
