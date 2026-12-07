@@ -6,12 +6,10 @@ import type { ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
 import { rustState } from './db/schema.js';
 import type { Log } from './log.js';
-import { neutral } from './rustplus/ports.js';
 
 const STATE_KEY = 'playersMessage';
 const MAX_TEXT = 3800;
 const STALE_MS = 5 * 60_000;
-const NAME_MAX = 60;
 
 interface Stored {
   channelId: number;
@@ -45,11 +43,18 @@ export function createPlayers(opts: {
 
   /** Zeilen so weit, dass Text samt „… und <rest> weitere“ in `MAX_TEXT` passt */
   function fit(lines: string[]): string {
-    if (lines.join('\n').length <= MAX_TEXT) return lines.join('\n');
-    const withMore = (k: number) => [...lines.slice(0, k), `… und ${lines.length - k} weitere`].join('\n');
-    let k = lines.length;
-    while (k > 0 && withMore(k).length > MAX_TEXT) k--;
-    return withMore(k);
+    const more = (rest: number) => `… und ${rest} weitere`;
+    let used = 0;
+    let k = 0;
+    // Zeile k passt, wenn alle Zeilen bis k samt Restzeile (für den Rest nach k) noch hineinpassen
+    while (k < lines.length) {
+      const next = used + lines[k]!.length + 1;
+      const isLast = k === lines.length - 1;
+      if (next - 1 > MAX_TEXT || (!isLast && next + more(lines.length - k - 1).length > MAX_TEXT)) break;
+      used = next;
+      k++;
+    }
+    return k === lines.length ? lines.join('\n') : [...lines.slice(0, k), more(lines.length - k)].join('\n');
   }
 
   const readStored = (): Stored | undefined => {
@@ -84,14 +89,14 @@ export function createPlayers(opts: {
     let footer: string | undefined;
     let tone: 'info' | 'warning' = 'warning';
     if (list) {
-      title = `Spieler online: ${list.players.length} · ${neutral(list.serverName, 100)}`;
+      title = `Spieler online: ${list.players.length} · ${list.serverName}`;
       text =
         list.players.length === 0
           ? 'Niemand online.'
           : fit(
               list.players.map((p) => {
-                const g = p.groups.map((x) => neutral(x, NAME_MAX)).join(', ');
-                return `${neutral(p.name, NAME_MAX)} – ${p.duration}${g ? ` (getrackt: ${g})` : ''}`;
+                const g = p.groups.join(', ');
+                return `${p.name} – ${p.duration}${g ? ` (getrackt: ${g})` : ''}`;
               }),
             );
       const stale = now() - list.at > STALE_MS;

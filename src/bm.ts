@@ -424,7 +424,10 @@ export function createBm(opts: {
       };
     },
 
-    listReason: reason,
+    listReason() {
+      const server = active();
+      return !server || !mappingOf(server.relayId) ? NO_MAPPING : reason();
+    },
 
     playersCard() {
       const list = playerList();
