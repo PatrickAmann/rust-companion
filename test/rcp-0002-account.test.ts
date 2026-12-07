@@ -92,6 +92,9 @@ class FakeAuth implements RustPlusAuth {
   async steamName(steamId: string) {
     return this.names.get(steamId) ?? null;
   }
+  async history() {
+    return [];
+  }
 }
 
 class FakePush implements RustPlusPush {

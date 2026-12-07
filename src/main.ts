@@ -6,6 +6,7 @@ import { openDb } from './db/index.js';
 import { log } from './log.js';
 import { PiscordChat } from './piscord-chat.js';
 import { FacepunchAuth, FacepunchPush } from './rustplus/facepunch.js';
+import { FacepunchRelay } from './rustplus/relay.js';
 
 const TICK_INTERVAL_MS = 10 * 60_000;
 
@@ -40,7 +41,14 @@ const chat = new PiscordChat({
   botCode: config.botCode,
   log,
 });
-const app = createApp({ chat, db, auth: new FacepunchAuth(), push: new FacepunchPush(), version });
+const app = createApp({
+  chat,
+  db,
+  auth: new FacepunchAuth(),
+  push: new FacepunchPush(),
+  relay: new FacepunchRelay(),
+  version,
+});
 const tickTimer = setInterval(() => {
   app.tick().catch((e: unknown) => log('app', `Prüfung der Kopplungen fehlgeschlagen: ${String(e)}`));
 }, TICK_INTERVAL_MS);

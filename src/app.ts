@@ -2,8 +2,9 @@ import { and, eq } from 'drizzle-orm';
 import { CHANNEL_ROLES, channelByName, isChannelRole, type ChannelRole } from './channels.js';
 import type { ChatMessage, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
-import { channelRoles, accounts } from './db/schema.js';
+import { channelRoles, accounts, serverPlayers } from './db/schema.js';
 import { createLog } from './log.js';
+import { createServerLink } from './servers.js';
 import {
   CODE_PATTERN,
   codeFromInput,
@@ -11,6 +12,7 @@ import {
   type PushNotification,
   type RustPlusAuth,
   type RustPlusPush,
+  type RustPlusRelay,
 } from './rustplus/ports.js';
 
 export interface AppOptions {
@@ -18,6 +20,7 @@ export interface AppOptions {
   db: Db;
   auth: RustPlusAuth;
   push: RustPlusPush;
+  relay: RustPlusRelay;
   version: string;
   now?: () => number;
   /** bekommt fertige Zeilen `<ISO-Zeitstempel> <bereich>: <text>` */
@@ -40,6 +43,8 @@ const LINK_COMMAND = /^!rust link(?!\S)/i;
 const UNLINK_COMMAND = /^!rust unlink(?!\S)/i;
 const ACCOUNTS_COMMAND = /^!rust accounts(?!\S)/i;
 const SETUP_COMMAND = /^!rust setup(?!\S)/i;
+const SERVER_COMMAND = /^!rust server(?!\S)/i;
+const MAIN_COMMAND = /^!rust main(?!\S)/i;
 const INVALID_CODE_TEXT = 'Code ungültig, abgelaufen oder schon benutzt. Hole mit `!rust link` einen neuen Link.';
 const PUSH_ID_LIMIT = 200;
 const STOP_WAIT_MS = 5_000;
@@ -60,9 +65,19 @@ const DATE_FORMAT = new Intl.DateTimeFormat('de-DE', {
 const formatDate = (ms: number) => DATE_FORMAT.format(ms);
 
 export function createApp(opts: AppOptions): App {
-  const { chat, db, auth, push, version } = opts;
+  const { chat, db, auth, push, relay, version } = opts;
   const now = opts.now ?? Date.now;
   const log = createLog(opts.log ?? ((line: string) => process.stdout.write(`${line}\n`)), now);
+
+  const servers = createServerLink({
+    db,
+    auth,
+    relay,
+    now,
+    log,
+    memberName: (fingerprint) => chat.memberName(fingerprint),
+    formatDuration,
+  });
 
   let status = 'connecting';
   let startedAt = now();
@@ -114,6 +129,14 @@ export function createApp(opts: AppOptions): App {
     const pushIds = [...row.pushIds, p.id].slice(-PUSH_ID_LIMIT);
     db.update(accounts).set({ pushIds }).where(eq(accounts.fingerprint, account.fingerprint)).run();
     log('rustplus', `Push ${p.channel} für ${account.steamId}`);
+    if (p.channel !== 'pairing') return;
+    const pairing = servers.store(account, p.body);
+    if (!pairing) return;
+    const text =
+      pairing.kind === 'server'
+        ? `Server gekoppelt: ${pairing.name}`
+        : `${pairing.type} gekoppelt: ${pairing.name} (Server ${pairing.server})`;
+    sendDm(account.fingerprint, text).catch(failed('Pairing-DM'));
   }
 
   /** Startet den Push-Empfang im Hintergrund, ohne auf den Port zu warten. */
@@ -212,7 +235,9 @@ export function createApp(opts: AppOptions): App {
       db.transaction((tx) => {
         tx.delete(accounts).where(eq(accounts.fingerprint, m.author)).run();
         tx.insert(accounts).values(row).run();
+        tx.delete(serverPlayers).where(eq(serverPlayers.fingerprint, m.author)).run();
       });
+      servers.reselect();
       stopListen(m.author);
       startListen(row);
       return { conflict: false as const, previous };
@@ -227,6 +252,7 @@ export function createApp(opts: AppOptions): App {
       m.channelId,
       `Gekoppelt: ${steamName} (SteamID ${login.steamId}), gültig bis ${formatDate(login.expiresAt)}`,
     );
+    await servers.importHistory(row);
   }
 
   async function handleUnlink(m: ChatMessage): Promise<void> {
@@ -234,6 +260,7 @@ export function createApp(opts: AppOptions): App {
       const found = db.select().from(accounts).where(eq(accounts.fingerprint, m.author)).get();
       if (!found) return undefined;
       db.delete(accounts).where(eq(accounts.fingerprint, found.fingerprint)).run();
+      servers.forget(found.fingerprint);
       stopListen(found.fingerprint);
       return found;
     });
@@ -256,6 +283,37 @@ export function createApp(opts: AppOptions): App {
       return `${chat.memberName(a.fingerprint) ?? a.fingerprint}: ${a.steamName}, ${until}`;
     });
     await reply(m.channelId, lines.join('\n'));
+  }
+
+  const isStaff = (fingerprint: string) => {
+    const role = chat.memberRole(fingerprint);
+    return role === 'admin' || role === 'moderator';
+  };
+
+  async function handleServer(m: ChatMessage): Promise<void> {
+    const words = m.content.trim().slice('!rust server'.length).trim().split(/\s+/).filter(Boolean);
+    if (words[0]?.toLowerCase() === 'use') {
+      if (!isStaff(m.author)) return reply(m.channelId, 'Den Server wechseln dürfen nur Admins und Moderatoren.');
+      const n = /^\d+$/.test(words[1] ?? '') ? Number(words[1]) : 0;
+      const name = servers.use(n);
+      if (!name) return reply(m.channelId, 'Server unbekannt. Die Nummern stehen in `!rust server`.');
+      log('app', `Server ${name} aktiv`);
+      return reply(m.channelId, `Server ${name} ist jetzt aktiv`);
+    }
+    const list = servers.list();
+    if (list.length === 0) return reply(m.channelId, 'keine Server');
+    await reply(m.channelId, list.map((s, i) => `${i + 1}. ${s.name}${s.active ? ' (aktiv)' : ''}`).join('\n'));
+  }
+
+  async function handleMain(m: ChatMessage): Promise<void> {
+    if (!isStaff(m.author)) return reply(m.channelId, 'Den Haupt-Account setzen dürfen nur Admins und Moderatoren.');
+    const target = /<@([^>\s]+)>/.exec(m.content)?.[1];
+    if (!target) return reply(m.channelId, 'Aufruf: `!rust main @Mitglied`');
+    if (!servers.setMain(target)) {
+      return reply(m.channelId, 'keine Kopplung: das Mitglied hat keine aktive Kopplung für den aktiven Server.');
+    }
+    log('app', `Haupt-Account ${target}`);
+    await reply(m.channelId, `Haupt-Account: ${chat.memberName(target) ?? target}`);
   }
 
   function channelFor(role: ChannelRole): number | undefined {
@@ -355,7 +413,10 @@ export function createApp(opts: AppOptions): App {
         task: () =>
           reply(
             m.channelId,
-            `rust-companion ${version}, läuft seit ${formatDuration(now() - startedAt)}, Piscord: ${status}`,
+            [
+              `rust-companion ${version}, läuft seit ${formatDuration(now() - startedAt)}, Piscord: ${status}`,
+              ...servers.statusLines(),
+            ].join('\n'),
           ),
       };
     }
@@ -363,6 +424,8 @@ export function createApp(opts: AppOptions): App {
     if (UNLINK_COMMAND.test(text)) return { ownChain: true, task: () => handleUnlink(m) };
     if (ACCOUNTS_COMMAND.test(text)) return { ownChain: false, task: () => handleAccounts(m) };
     if (SETUP_COMMAND.test(text)) return { ownChain: false, task: () => handleSetup(m) };
+    if (SERVER_COMMAND.test(text)) return { ownChain: false, task: () => handleServer(m) };
+    if (MAIN_COMMAND.test(text)) return { ownChain: false, task: () => handleMain(m) };
     if (m.dm && (/code=/i.test(text) || CODE_PATTERN.test(text))) return { ownChain: true, task: () => handleCode(m) };
     return undefined;
   }
@@ -404,6 +467,7 @@ export function createApp(opts: AppOptions): App {
       if (account.expiresAt <= t) {
         db.update(accounts).set({ status: 'expired' }).where(same).run();
         stopListen(account.fingerprint);
+        servers.reselect();
         log('rustplus', `Kopplung ${account.steamId} abgelaufen`);
         messages.push(() =>
           sendDm(
@@ -432,9 +496,15 @@ export function createApp(opts: AppOptions): App {
     async start() {
       startedAt = now();
       await chat.connect();
-      for (const account of db.select().from(accounts).where(eq(accounts.status, 'active')).all()) {
-        if (account.expiresAt > now()) startListen(account);
-      }
+      const active = db
+        .select()
+        .from(accounts)
+        .where(eq(accounts.status, 'active'))
+        .all()
+        .filter((a) => a.expiresAt > now());
+      servers.reselect();
+      for (const account of active) startListen(account);
+      await Promise.all(active.map((a) => servers.importHistory(a)));
       await global(tick).catch(failed('Prüfung der Kopplungen'));
     },
     async stop() {
@@ -448,6 +518,7 @@ export function createApp(opts: AppOptions): App {
         }),
       ]);
       clearTimeout(timer);
+      servers.stop();
       for (const fingerprint of [...listeners.keys()]) stopListen(fingerprint);
       await chat.close();
     },
