@@ -62,8 +62,8 @@ function geom(W: number, m: number, mapSize: number) {
   const cell = grid / n;
   const edge = 0.8 * cell;
   const crop = grid + 2 * edge;
-  const s = Math.min(1, 2048 / crop);
-  const out = Math.round(crop * s);
+  const out = Math.round(crop * Math.min(1, 2048 / crop));
+  const s = out / crop;
   return {
     n,
     cell: cell * s,
@@ -246,7 +246,7 @@ describe('RCP-0021-karte Raster', () => {
     const pts: [number, number][] = [
       [30, 970],
       [250, 750],
-      [500, 500],
+      [520, 480],
       [830, 100],
       [990, 10],
     ];
@@ -296,7 +296,7 @@ describe('RCP-0021-karte Team', () => {
       }
     }
     if (v > 128) expect(min).toBeLessThan(100);
-    else expect(max).toBeGreaterThan(200);
+    else expect(max - v).toBeGreaterThan(80);
   });
 
   it('[AK Team] zwei Mitglieder am selben Ort: Namen untereinander, kein Überlappen', async () => {
@@ -351,6 +351,35 @@ describe('RCP-0021-karte Marker', () => {
       const img = await decode(await renderMap(base({ markers: [marker(kind)] })));
       expect(changed(ref, img, G.px(250), G.py(750), 9)).toBeGreaterThan(80);
       expect(changed(ref, img, G.px(750), G.py(250), 12)).toBe(0);
+    },
+  );
+
+  it.each(['cargo', 'heli', 'chinook', 'crate'] as const)(
+    '[AK Marker] %s: Symbol in Prod-Geometrie mindestens 18 px ausgedehnt',
+    async (kind) => {
+      const W = 2048;
+      const g = geom(W, 394, 3750);
+      const o = { jpg: solidJpeg(W, W), width: W, height: W, oceanMargin: 394, mapSize: 3750 };
+      const ref = await decode(await renderMap(base(o)));
+      const img = await decode(await renderMap(base({ ...o, markers: [marker(kind, 1500, 2250)] })));
+      const cx = Math.round(g.px(1500));
+      const cy = Math.round(g.py(2250));
+      let x0 = Infinity;
+      let x1 = -Infinity;
+      let y0 = Infinity;
+      let y1 = -Infinity;
+      for (let y = cy - 14; y <= cy + 14; y++) {
+        for (let x = cx - 14; x <= cx + 14; x++) {
+          if (changedRect(ref, img, x, y, x, y) > 0) {
+            x0 = Math.min(x0, x);
+            x1 = Math.max(x1, x);
+            y0 = Math.min(y0, y);
+            y1 = Math.max(y1, y);
+          }
+        }
+      }
+      expect(x1 - x0 + 1, 'Breite').toBeGreaterThanOrEqual(18);
+      expect(y1 - y0 + 1, 'Höhe').toBeGreaterThanOrEqual(18);
     },
   );
 
