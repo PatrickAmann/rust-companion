@@ -245,6 +245,7 @@ export function createMap(opts: {
       } catch (e) {
         if (!gone(e)) throw e;
         log('map', `Nachricht fehlt: ${String(e)}`);
+        store({ ...stored, why });
       }
       return;
     }
