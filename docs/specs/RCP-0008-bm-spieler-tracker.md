@@ -192,6 +192,7 @@ Echte Umsetzung: `new BattlemetricsApi(token, fetchImpl = fetch)` gegen `https:/
   - Während einer Limit-Pause lösen auch Befehle keine Anfrage aus. Die Antwort lautet dann „Battlemetrics: Limit erreicht“. Eine manuelle Zuordnung hebt die Pause nicht auf.
   - „offline seit“ zählt höchstens ab dem letzten erfolgreichen Abruf, bei dem der Spieler online war, auch über Neustarts hinweg.
   - Liefert Battlemetrics für den zugeordneten Server `NOT_FOUND`, lautet der Grund „zugeordneter Server unbekannt“, mit Hinweis auf `!rust bm <id>`.
+- Live-Prüfung (2026-12-07): Ein Aus- und Wiedereinloggen zwischen zwei Abrufen sieht der Bot nicht als Lücke. Battlemetrics beginnt dabei aber eine neue Sitzung, der Sitzungsbeginn springt nach vorn. Ist ein getrackter Spieler in beiden Abrufen online und liegt der neue Sitzungsbeginn mehr als 1 min nach dem alten, meldet der Bot `Logout: <name> (<Gruppe>) nach <dauer der alten Sitzung>` und danach `Login: <name> (<Gruppe>)`.
 - Tracker gelten für die BM-Spieler-ID, unabhängig vom Server. Ausgewertet werden sie immer gegen den BM-Server des aktiven Rust-Servers. `!rust unlink` ändert an den Trackern nichts.
 
 **Tests**
