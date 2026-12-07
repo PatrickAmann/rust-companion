@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { ChatMessage, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
 import { accounts } from './db/schema.js';
@@ -38,7 +38,7 @@ const UNLINK_COMMAND = /^!rust unlink(?!\S)/i;
 const ACCOUNTS_COMMAND = /^!rust accounts(?!\S)/i;
 const INVALID_CODE_TEXT = 'Code ungültig, abgelaufen oder schon benutzt. Hole mit `!rust link` einen neuen Link.';
 const PUSH_ID_LIMIT = 200;
-const PORT_TIMEOUT_MS = 60_000;
+const STOP_WAIT_MS = 5_000;
 const REMINDER_MS = 3 * 24 * 3_600_000;
 
 export function formatDuration(ms: number): string {
@@ -55,15 +55,6 @@ const DATE_FORMAT = new Intl.DateTimeFormat('de-DE', {
 });
 const formatDate = (ms: number) => DATE_FORMAT.format(ms);
 
-/** Ein hängender Port darf die Warteschlange nicht blockieren. */
-function bounded<T>(promise: Promise<T>): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new RustPlusError('UNAVAILABLE', 'Zeitüberschreitung')), PORT_TIMEOUT_MS);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
-
 export function createApp(opts: AppOptions): App {
   const { chat, db, auth, push, version } = opts;
   const now = opts.now ?? Date.now;
@@ -72,12 +63,27 @@ export function createApp(opts: AppOptions): App {
   let status = 'connecting';
   let startedAt = now();
   const listeners = new Map<string, { stopped: boolean; handle?: { stop(): Promise<void> } }>();
-  // Kopplungsvorgänge nacheinander abarbeiten, damit sich zwei Nachrichten nicht überholen
+  let closing = false;
+  // Zwei Ebenen: Die Befehle eines Mitglieds laufen samt Netzaufrufen nacheinander in dessen Kette;
+  // die globale Warteschlange ordnet nur die DB-Phasen (better-sqlite3 ist synchron, kein await zwischen Lesen und
+  // Schreiben) und `tick`. Kein Netzaufruf läuft in ihr, ein hängender Port hält also nur ein Mitglied auf.
   let queue: Promise<void> = Promise.resolve();
-  const enqueue = (task: () => Promise<void>): Promise<void> => {
-    queue = queue.then(task).catch(failed('Befehl'));
-    return queue;
-  };
+  function global<T>(task: () => T | Promise<T>): Promise<T> {
+    const result = queue.then(task);
+    queue = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  }
+  const chains = new Map<string, Promise<void>>();
+  function inMemberChain(fingerprint: string, task: () => Promise<void>): void {
+    const next = (chains.get(fingerprint) ?? Promise.resolve()).then(task).catch(failed('Befehl'));
+    chains.set(fingerprint, next);
+    void next.then(() => {
+      if (chains.get(fingerprint) === next) chains.delete(fingerprint);
+    });
+  }
 
   const failed = (what: string) => (e: unknown) => log('app', `${what} fehlgeschlagen: ${String(e)}`);
 
@@ -122,19 +128,19 @@ export function createApp(opts: AppOptions): App {
       );
   }
 
-  async function stopListen(fingerprint: string): Promise<void> {
+  /** Beendet den Push-Empfang, ohne auf den Port zu warten. */
+  function stopListen(fingerprint: string): void {
     const entry = listeners.get(fingerprint);
     listeners.delete(fingerprint);
     if (!entry) return;
     entry.stopped = true;
-    await (entry.handle ? bounded(entry.handle.stop()) : Promise.resolve()).catch(failed('Push-Empfang beenden'));
+    entry.handle?.stop().catch(failed('Push-Empfang beenden'));
   }
 
-  /** Beendet Push-Empfang und meldet bei Facepunch ab (best effort). Liefert, ob die Abmeldung geklappt hat. */
-  async function release(account: Account): Promise<boolean> {
-    await stopListen(account.fingerprint);
+  /** Meldet bei Facepunch ab (best effort). Liefert, ob die Abmeldung geklappt hat. */
+  async function unregister(account: Account): Promise<boolean> {
     try {
-      await bounded(push.unregister(account.token, account.push));
+      await push.unregister(account.token, account.push);
       return true;
     } catch (e) {
       log('rustplus', `Abmeldung von ${account.steamId} fehlgeschlagen: ${String(e)}`);
@@ -155,9 +161,12 @@ export function createApp(opts: AppOptions): App {
 
   async function handleCode(m: ChatMessage): Promise<void> {
     if (!CODE_PATTERN.test(codeFromInput(m.content))) return reply(m.channelId, INVALID_CODE_TEXT);
+    const ownerOf = (steamId: string) => db.select().from(accounts).where(eq(accounts.steamId, steamId)).get();
+    const alreadyText = (steamId: string) =>
+      `Dieser Steam-Account ist bereits mit einem anderen Mitglied gekoppelt (${steamId}).`;
     let login;
     try {
-      login = await bounded(auth.exchange(m.content));
+      login = await auth.exchange(m.content);
     } catch (e) {
       if (e instanceof RustPlusError && e.code === 'CODE_INVALID') {
         return reply(m.channelId, INVALID_CODE_TEXT);
@@ -165,16 +174,12 @@ export function createApp(opts: AppOptions): App {
       log('rustplus', `Login fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`);
       return reply(m.channelId, 'Facepunch ist nicht erreichbar, bitte später erneut versuchen.');
     }
-    const owner = db.select().from(accounts).where(eq(accounts.steamId, login.steamId)).get();
-    if (owner && owner.fingerprint !== m.author) {
-      return reply(
-        m.channelId,
-        `Dieser Steam-Account ist bereits mit einem anderen Mitglied gekoppelt (${login.steamId}).`,
-      );
-    }
+    // Vorabprüfung, damit für einen fremden Steam-Account nichts registriert wird
+    const owner = ownerOf(login.steamId);
+    if (owner && owner.fingerprint !== m.author) return reply(m.channelId, alreadyText(login.steamId));
     let creds;
     try {
-      creds = await bounded(push.register(login.token));
+      creds = await push.register(login.token);
     } catch (e) {
       log('rustplus', `Push-Registrierung fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`);
       // Der Code ist verbraucht: neu anmelden
@@ -183,9 +188,7 @@ export function createApp(opts: AppOptions): App {
         'Push-Registrierung bei Facepunch nicht erreichbar. Der Code ist verbraucht, hole mit `!rust link` einen neuen Link.',
       );
     }
-    const steamName = (await bounded(auth.steamName(login.steamId)).catch(() => null)) ?? login.steamId;
-    const previous = db.select().from(accounts).where(eq(accounts.fingerprint, m.author)).get();
-    if (previous) await release(previous);
+    const steamName = (await auth.steamName(login.steamId).catch(() => null)) ?? login.steamId;
     const row: Account = {
       fingerprint: m.author,
       steamId: login.steamId,
@@ -197,11 +200,24 @@ export function createApp(opts: AppOptions): App {
       pushIds: [],
       reminded: false,
     };
-    db.transaction((tx) => {
-      tx.delete(accounts).where(eq(accounts.fingerprint, m.author)).run();
-      tx.insert(accounts).values(row).run();
+    // DB-Phase: Besitzer neu lesen, denn während der Netzaufrufe kann ein anderes Mitglied den Account gekoppelt haben
+    const result = await global(() => {
+      const current = ownerOf(login.steamId);
+      if (current && current.fingerprint !== m.author) return { conflict: true as const };
+      const previous = db.select().from(accounts).where(eq(accounts.fingerprint, m.author)).get();
+      db.transaction((tx) => {
+        tx.delete(accounts).where(eq(accounts.fingerprint, m.author)).run();
+        tx.insert(accounts).values(row).run();
+      });
+      stopListen(m.author);
+      startListen(row);
+      return { conflict: false as const, previous };
     });
-    startListen(row);
+    if (result.conflict) {
+      void unregister(row);
+      return reply(m.channelId, alreadyText(login.steamId));
+    }
+    if (result.previous) await unregister(result.previous);
     log('rustplus', `${login.steamId} gekoppelt`);
     await reply(
       m.channelId,
@@ -210,10 +226,15 @@ export function createApp(opts: AppOptions): App {
   }
 
   async function handleUnlink(m: ChatMessage): Promise<void> {
-    const account = db.select().from(accounts).where(eq(accounts.fingerprint, m.author)).get();
+    const account = await global(() => {
+      const found = db.select().from(accounts).where(eq(accounts.fingerprint, m.author)).get();
+      if (!found) return undefined;
+      db.delete(accounts).where(eq(accounts.fingerprint, found.fingerprint)).run();
+      stopListen(found.fingerprint);
+      return found;
+    });
     if (!account) return reply(m.channelId, 'Du bist nicht gekoppelt.');
-    const unregistered = await release(account);
-    db.delete(accounts).where(eq(accounts.fingerprint, account.fingerprint)).run();
+    const unregistered = await unregister(account);
     log('rustplus', `${account.steamId} entfernt`);
     await reply(
       m.channelId,
@@ -233,19 +254,23 @@ export function createApp(opts: AppOptions): App {
     await reply(m.channelId, lines.join('\n'));
   }
 
-  function dispatch(m: ChatMessage): (() => Promise<void>) | undefined {
+  /** Befehle eines Mitglieds mit Netzaufrufen laufen in dessen Kette; Status und Konten lesen nur. */
+  function dispatch(m: ChatMessage): { task: () => Promise<void>; ownChain: boolean } | undefined {
     const text = m.content.trim();
     if (STATUS_COMMAND.test(text)) {
-      return () =>
-        reply(
-          m.channelId,
-          `rust-companion ${version}, läuft seit ${formatDuration(now() - startedAt)}, Piscord: ${status}`,
-        );
+      return {
+        ownChain: false,
+        task: () =>
+          reply(
+            m.channelId,
+            `rust-companion ${version}, läuft seit ${formatDuration(now() - startedAt)}, Piscord: ${status}`,
+          ),
+      };
     }
-    if (LINK_COMMAND.test(text)) return () => handleLink(m);
-    if (UNLINK_COMMAND.test(text)) return () => handleUnlink(m);
-    if (ACCOUNTS_COMMAND.test(text)) return () => handleAccounts(m);
-    if (m.dm && (/code=/i.test(text) || CODE_PATTERN.test(text))) return () => handleCode(m);
+    if (LINK_COMMAND.test(text)) return { ownChain: true, task: () => handleLink(m) };
+    if (UNLINK_COMMAND.test(text)) return { ownChain: true, task: () => handleUnlink(m) };
+    if (ACCOUNTS_COMMAND.test(text)) return { ownChain: false, task: () => handleAccounts(m) };
+    if (m.dm && (/code=/i.test(text) || CODE_PATTERN.test(text))) return { ownChain: true, task: () => handleCode(m) };
     return undefined;
   }
 
@@ -255,34 +280,48 @@ export function createApp(opts: AppOptions): App {
   });
 
   chat.onMessage((m) => {
-    const task = dispatch(m);
-    if (!task) return;
-    void enqueue(task);
+    if (closing) return;
+    const command = dispatch(m);
+    if (!command) return;
+    if (command.ownChain) inMemberChain(m.author, command.task);
+    else void command.task().catch(failed('Befehl'));
   });
 
+  /** Läuft in der globalen Warteschlange: Statuswechsel synchron, danach die DMs. */
   async function tick(): Promise<void> {
     const t = now();
+    const messages: (() => Promise<void>)[] = [];
     for (const account of db.select().from(accounts).where(eq(accounts.status, 'active')).all()) {
+      const same = and(
+        eq(accounts.fingerprint, account.fingerprint),
+        eq(accounts.steamId, account.steamId),
+        eq(accounts.expiresAt, account.expiresAt),
+      );
       if (account.expiresAt <= t) {
-        db.update(accounts).set({ status: 'expired' }).where(eq(accounts.fingerprint, account.fingerprint)).run();
-        await stopListen(account.fingerprint);
+        db.update(accounts).set({ status: 'expired' }).where(same).run();
+        stopListen(account.fingerprint);
         log('rustplus', `Kopplung ${account.steamId} abgelaufen`);
-        await sendDm(
-          account.fingerprint,
-          `Deine Rust+-Kopplung (${account.steamName}) ist abgelaufen. Mit \`!rust link\` koppelst du neu.`,
-        ).catch(failed('Ablauf-DM'));
-      } else if (account.expiresAt - t <= REMINDER_MS && !account.reminded) {
-        try {
-          await sendDm(
+        messages.push(() =>
+          sendDm(
             account.fingerprint,
-            `Deine Rust+-Kopplung (${account.steamName}) läuft am ${formatDate(account.expiresAt)} ab. Zum Erneuern:\n${linkInstructions()}`,
-          );
-          db.update(accounts).set({ reminded: true }).where(eq(accounts.fingerprint, account.fingerprint)).run();
-        } catch (e) {
-          failed('Erinnerung')(e);
-        }
+            `Deine Rust+-Kopplung (${account.steamName}) ist abgelaufen. Mit \`!rust link\` koppelst du neu.`,
+          ).catch(failed('Ablauf-DM')),
+        );
+      } else if (account.expiresAt - t <= REMINDER_MS && !account.reminded) {
+        messages.push(async () => {
+          try {
+            await sendDm(
+              account.fingerprint,
+              `Deine Rust+-Kopplung (${account.steamName}) läuft am ${formatDate(account.expiresAt)} ab. Zum Erneuern:\n${linkInstructions()}`,
+            );
+            db.update(accounts).set({ reminded: true }).where(same).run();
+          } catch (e) {
+            failed('Erinnerung')(e);
+          }
+        });
       }
     }
+    for (const send of messages) await send();
   }
 
   return {
@@ -292,12 +331,22 @@ export function createApp(opts: AppOptions): App {
       for (const account of db.select().from(accounts).where(eq(accounts.status, 'active')).all()) {
         if (account.expiresAt > now()) startListen(account);
       }
-      await enqueue(tick);
+      await global(tick).catch(failed('Prüfung der Kopplungen'));
     },
     async stop() {
-      await Promise.all([...listeners.keys()].map(stopListen));
+      closing = true;
+      // Laufende Kopplungen höchstens 5 s abwarten, bevor `main` die Datenbank schließt
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        Promise.all(chains.values()),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, STOP_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+      for (const fingerprint of [...listeners.keys()]) stopListen(fingerprint);
       await chat.close();
     },
-    tick: () => enqueue(tick),
+    tick: () => global(tick),
   };
 }

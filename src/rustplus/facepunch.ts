@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { log } from '../log.js';
+import { registerFcm } from './fcm.js';
 import {
   codeFromInput,
   CODE_PATTERN,
@@ -34,9 +35,6 @@ const PUSH_KIND_EXPO_V2 = 3;
 const TIMEOUT_MS = 20_000;
 
 const require = createRequire(import.meta.url);
-const AndroidFCM = require('@liamcottle/push-receiver/src/android/fcm') as {
-  register(...args: string[]): Promise<{ gcm: { androidId: string; securityToken: string }; fcm: { token: string } }>;
-};
 interface PushData {
   appData?: { key: string; value: string }[];
   persistentId?: string;
@@ -81,6 +79,7 @@ async function postJson(
   body: unknown,
   headers: Record<string, string> = {},
   invalidStatuses: number[] = [],
+  outer?: AbortSignal,
 ): Promise<unknown> {
   const host = new URL(url).host;
   let res: Response;
@@ -89,7 +88,7 @@ async function postJson(
       method: 'POST',
       headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: outer ? AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), outer]) : AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (e) {
     throw new RustPlusError('UNAVAILABLE', `${host}: ${e instanceof Error ? e.message : String(e)}`);
@@ -162,62 +161,35 @@ function asCredentials(creds: PushCredentials): FacepunchPushCredentials {
 const REGISTER_TIMEOUT_MS = 60_000;
 
 export class FacepunchPush implements RustPlusPush {
-  /** Der FCM-Client der Bibliothek wiederholt Anfragen ohne Obergrenze: nach 60 s abbrechen. */
+  /** Alle Schritte teilen sich eine Zeitgrenze; danach ist jede Anfrage abgebrochen und nichts läuft weiter. */
   async register(token: string): Promise<PushCredentials> {
-    const state = { aborted: false };
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        state.aborted = true;
-        reject(new RustPlusError('UNAVAILABLE', `Push-Registrierung nach ${REGISTER_TIMEOUT_MS / 1000} s abgebrochen`));
-      }, REGISTER_TIMEOUT_MS);
-    });
-    try {
-      return await Promise.race([this.registerSteps(token, state), timeout]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  private async registerSteps(token: string, state: { aborted: boolean }): Promise<PushCredentials> {
-    let fcm;
-    try {
-      fcm = await AndroidFCM.register(
-        FIREBASE.apiKey,
-        FIREBASE.projectId,
-        FIREBASE.gcmSenderId,
-        FIREBASE.gmsAppId,
-        FIREBASE.androidPackageName,
-        FIREBASE.androidPackageCert,
-      );
-    } catch (e) {
-      throw new RustPlusError('UNAVAILABLE', `FCM-Registrierung: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    // Kam die FCM-Antwort erst nach dem Abbruch, darf nichts mehr bei Facepunch angelegt werden
-    if (state.aborted) throw new RustPlusError('UNAVAILABLE', 'Push-Registrierung abgebrochen');
-    const expo = (await postJson('https://exp.host/--/api/v2/push/getExpoPushToken', {
-      type: 'fcm',
-      deviceId: randomUUID(),
-      development: false,
-      appId: FIREBASE.androidPackageName,
-      deviceToken: fcm.fcm.token,
-      projectId: EXPO_PROJECT_ID,
-    })) as { data?: { expoPushToken?: string } } | null;
+    const signal = AbortSignal.timeout(REGISTER_TIMEOUT_MS);
+    const fcm = await registerFcm(FIREBASE, signal);
+    const expo = (await postJson(
+      'https://exp.host/--/api/v2/push/getExpoPushToken',
+      {
+        type: 'fcm',
+        deviceId: randomUUID(),
+        development: false,
+        appId: FIREBASE.androidPackageName,
+        deviceToken: fcm.fcm.token,
+        projectId: EXPO_PROJECT_ID,
+      },
+      {},
+      [],
+      signal,
+    )) as { data?: { expoPushToken?: string } } | null;
     const expoPushToken = expo?.data?.expoPushToken;
     if (!expoPushToken) throw new RustPlusError('UNAVAILABLE', 'Expo: kein Push-Token in der Antwort');
-    if (state.aborted) throw new RustPlusError('UNAVAILABLE', 'Push-Registrierung abgebrochen');
     const deviceId = randomUUID();
     await postJson(
       `${API}/api/push/register`,
       { AuthToken: token, DeviceId: deviceId, PushKind: PUSH_KIND_EXPO_V2, PushToken: expoPushToken },
       FACEPUNCH_HEADERS,
+      [],
+      signal,
     );
-    return {
-      androidId: String(fcm.gcm.androidId),
-      securityToken: String(fcm.gcm.securityToken),
-      expoPushToken,
-      deviceId,
-    };
+    return { androidId: fcm.gcm.androidId, securityToken: fcm.gcm.securityToken, expoPushToken, deviceId };
   }
 
   async unregister(token: string, creds: PushCredentials): Promise<void> {
@@ -270,6 +242,8 @@ export class FacepunchPush implements RustPlusPush {
       },
       (e: unknown) => log('rustplus', `Push-Verbindung fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`),
     );
+    // Restgrenze: stop() während eines checkIn-Wiederholversuchs der Bibliothek endet erst, wenn Google wieder erreichbar
+    // ist (sie wiederholt dort ohne Obergrenze und ohne Abbruchmöglichkeit); danach wird die Verbindung sofort geschlossen.
     return { stop: async () => stop() };
   }
 }
