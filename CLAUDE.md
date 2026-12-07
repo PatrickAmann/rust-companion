@@ -25,7 +25,7 @@ Vorher: `export PATH=$HOME/.local/node22/bin:$HOME/.local/bin:$PATH` (Node 22, p
 - Volle Testsuite: `pnpm test` (baut vorher; ~10 s, Stand RCP-0001)
 - Lint/Format ohne Schreibzugriff: `pnpm format:check && pnpm lint && pnpm typecheck` (~3 s)
 - Build: `pnpm build` (`tsc` → `dist/`, ~3 s); Start: `pnpm start` (Konfiguration über `RC_*`, siehe `deploy/README.md`)
-- Release-Tarball bauen: `scripts/build-release.sh [<ausgabeordner>]` (Standard `release/`; Tarball + `.sha256`, ~20 MB)
+- Release-Tarball bauen: `scripts/build-release.sh [<ausgabeordner>]` (Standard `release/`; Tarball + `.sha256`, ~14 MB)
 - Piscord-Tarball aktualisieren: `scripts/update-piscord-bot.sh <pfad-zum-piscord-repo>`
 - Neue Migration nach Schema-Änderung: `pnpm db:generate`
 - Integrationstest gegen echtes Piscord nur mit `RC_TEST_PISCORD_REPO=<piscord-checkout>`
