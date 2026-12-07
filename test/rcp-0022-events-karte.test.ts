@@ -343,7 +343,6 @@ async function step(env: Env, markers: Marker[], min = 5, relayId = 'relay-1') {
   await env.app.eventsTick();
   await settle();
 }
-const ev = (env: Env) => env.chat.to(EV);
 
 const CARGO = (id = 1, x = 1650, y = 1650): Marker => ({ id, type: 'CargoShip', x, y });
 const HELI = (id = 2, x = 1650, y = 1650): Marker => ({ id, type: 'PatrolHelicopter', x, y });
@@ -375,7 +374,8 @@ function fieldsOf(env: Env): { name: string; value: string }[] {
 }
 const val = (env: Env, name: string) => fieldsOf(env).find((f) => f.name === name)?.value;
 const eventValues = (env: Env) => NAMES.map((n) => val(env, n));
-const plain = (env: Env) => ev(env).filter((c) => !c.startsWith('Events'));
+const isCardSent = (s: Sent) => s.extra?.cards?.[0]?.title === 'Events' || s.content.startsWith('Events');
+const plain = (env: Env) => env.chat.sent.filter((s) => s.channelId === EV && !isCardSent(s)).map((s) => s.content);
 
 describe('RCP-0022-events Karte und Text', () => {
   it('[AK Zeilen] Karte „Events“ im Kanal events mit je einem Feld je Event in fester Reihenfolge, noch nie gesehen', async () => {
@@ -504,7 +504,7 @@ describe.each([
     await step(env, [CARGO(1, 1650, 1650)], 5);
     const first = `11:05 Cargo Ship ist erschienen (${g(1650, 1650)})`;
     expect(plain(env)).toEqual([first]);
-    expect(env.chat.sent.filter((s) => s.channelId === EV && !isCard(s) && s.extra?.cards)).toEqual([]);
+    expect(env.chat.sent.filter((s) => s.channelId === EV && !isCardSent(s) && s.extra?.cards)).toEqual([]);
     await step(env, [], 5);
     expect(plain(env)).toEqual([first, '11:10 Cargo Ship hat die Karte verlassen']);
   });
