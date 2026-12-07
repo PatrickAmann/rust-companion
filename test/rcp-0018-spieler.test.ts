@@ -246,7 +246,9 @@ class FakeBm implements Battlemetrics {
   searchResults: BmServer[] = [];
   players: BmOnlinePlayer[] = [];
   fail: BattlemetricsError | null = null;
+  searchError: BattlemetricsError | null = null;
   async searchServers() {
+    if (this.searchError) throw this.searchError;
     return this.searchResults;
   }
   async server(id: string) {
@@ -545,7 +547,7 @@ describe('RCP-0018-spieler Aktualisierung, veraltet, Grund', () => {
     expect(edits.at(-1)!.messageId).toBe(first.id);
     expect(card.title).toBe(`Spieler online: 4 · ${BMNAME}`);
     expect(card.footer).toBe('Battlemetrics 10:01');
-    expect(lines(card)).toContain('Neu – 1 min');
+    expect(lines(card)).toContain('Neu – 2 min');
   });
 
   it('[AK Aktualisierung] Spieler verschwindet: Liste ohne ihn', async () => {
@@ -654,6 +656,21 @@ describe('RCP-0018-spieler ohne Modul, Zuordnung, Kanal', () => {
     await ptick(env);
     expect(spieler(env)).toEqual([]);
   });
+
+  it.each(['UNAUTHORIZED', 'RATE_LIMITED'] as const)(
+    '[AK ohne Zuordnung] Suche scheitert mit %s: keine Spieler-Nachricht',
+    async (code) => {
+      const bm = new FakeBm();
+      bm.searchError = new BattlemetricsError(code, 'fehler');
+      const env = await boot({ ...UTC, caps: CARDS, bm });
+      await pairing(env);
+      await env.app.bmPoll();
+      await ptick(env);
+      await env.app.bmPoll();
+      await ptick(env);
+      expect(spieler(env)).toEqual([]);
+    },
+  );
 
   it('[AK ohne Kanal info] kein Kanal info: nirgends eine Spieler-Nachricht', async () => {
     const env = await ready({ noInfoChannel: true });
