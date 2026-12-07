@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "Rust+ companion bot for Piscord",
   "author": "Patrick Amann <mail@paddi.org>",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "packageManager": "pnpm@10.18.0",
   "engines": {
     "node": ">=22"

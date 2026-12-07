@@ -112,5 +112,5 @@ Folgepunkte aus PSC-0014 (Details in Piscords `docs/specs/PSC-0014-bot-paket.md`
 
 ## Offene Fragen an Patrick
 
-- Lizenz: eigenes Projekt unter welcher Lizenz? (GPL nur nötig, wenn wir RustPlusPlus-Code übernehmen.)
+- ~~Lizenz~~ entschieden 2026-12-07: MIT (`LICENSE`); kein RustPlusPlus-Code (GPL-3.0) übernehmen, sonst müsste das Projekt GPL werden.
 - Mehrere Rust-Server/Accounts pro Piscord-Server von Anfang an?
