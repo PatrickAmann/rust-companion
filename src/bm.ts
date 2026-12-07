@@ -22,6 +22,9 @@ const NOT_CONFIGURED = 'Battlemetrics ist nicht eingerichtet';
 type Row = typeof bmTracked.$inferSelect;
 type Problem = 'UNAUTHORIZED' | 'RATE_LIMITED' | 'UNAVAILABLE' | 'MAPPING_UNKNOWN';
 
+/** So weit muss der Sitzungsbeginn nach vorn springen, damit es als neue Sitzung gilt */
+const RELOG_MIN_MS = 60_000;
+
 const PROBLEM_TEXT: Record<Problem, string> = {
   UNAUTHORIZED: 'Token abgelehnt',
   RATE_LIMITED: 'Limit erreicht',
@@ -168,7 +171,13 @@ export function createBm(opts: {
       for (const p of next.players) {
         const rs = groupsOf(p.id);
         if (rs.length === 0) continue;
-        if (previous && !before.has(p.id)) messages.push(`Login: ${p.name} (${label(rs)})`);
+        const old = before.get(p.id);
+        if (previous && !old) messages.push(`Login: ${p.name} (${label(rs)})`);
+        // Aus- und Einloggen innerhalb eines Abruf-Intervalls: Battlemetrics beginnt eine neue Sitzung
+        if (old?.known && p.known && p.since - old.since > RELOG_MIN_MS) {
+          messages.push(`Logout: ${p.name} (${label(rs)}) nach ${formatDuration(p.since - old.since)}`);
+          messages.push(`Login: ${p.name} (${label(rs)})`);
+        }
         // Auch ohne Logout-Meldung (z. B. nach Neustart) bleibt „offline seit“ aktuell
         tx.update(bmTracked).set({ lastSeen: next.at }).where(eq(bmTracked.bmPlayerId, p.id)).run();
         const oldName = rs[0]!.name;
