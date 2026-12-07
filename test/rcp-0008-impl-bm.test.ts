@@ -14,13 +14,24 @@ function setup() {
   const clock = { t: Date.parse('2026-12-07T10:00:00Z') };
   const sent: string[] = [];
   const logs: string[] = [];
-  const state: { players: BmOnlinePlayer[]; error?: BattlemetricsError; calls: number } = { players: [], calls: 0 };
+  const state: {
+    players: BmOnlinePlayer[];
+    error?: BattlemetricsError;
+    searchError?: BattlemetricsError;
+    calls: number;
+    searches: number;
+    /** laufen am Anfang je eines `server()`-Aufrufs, der Reihe nach */
+    hooks: Array<() => Promise<void>>;
+  } = { players: [], calls: 0, searches: 0, hooks: [] };
   const bm: Battlemetrics = {
     async searchServers() {
+      state.searches++;
+      if (state.searchError) throw state.searchError;
       return [{ id: '42', name: 'Srv', players: 0, maxPlayers: 10 }];
     },
     async server() {
       state.calls++;
+      await state.hooks.shift()?.();
       if (state.error) throw state.error;
       return {
         server: { id: '42', name: 'Srv', players: state.players.length, maxPlayers: 10 },
@@ -103,14 +114,57 @@ describe('bm', () => {
     expect(state.calls).toBe(calls);
   });
 
-  it('unerwarteter Fehler zählt als „nicht erreichbar“, eine Log-Zeile', async () => {
-    const { mod, clock, logs, state } = setup();
+  it('Nicht-BM-Fehler wird geworfen, ist kein „nicht erreichbar“ und startet keinen Backoff', async () => {
+    const { mod, logs, state } = setup();
     state.error = new TypeError('kaputt') as unknown as BattlemetricsError;
+    await expect(mod.poll()).rejects.toThrow('kaputt');
+    expect(mod.statusLine()).not.toContain('nicht erreichbar');
+    expect(logs.filter((l) => l.includes('nicht erreichbar'))).toHaveLength(0);
+    const calls = state.calls;
+    await expect(mod.poll()).rejects.toThrow('kaputt');
+    expect(state.calls).toBe(calls + 1);
+  });
+
+  it('NOT_FOUND aus der Namenssuche ist „kein Treffer“; nächste Suche erst nach 10 min', async () => {
+    const { mod, clock, state } = setup();
+    state.searchError = new BattlemetricsError('NOT_FOUND', 'nix');
     await mod.poll();
+    expect(mod.statusLine()).toBe('Battlemetrics: kein Server zugeordnet');
+    clock.t += 60_000;
+    await mod.poll();
+    expect(state.searches).toBe(1);
     clock.t += 10 * 60_000;
     await mod.poll();
-    expect(mod.statusLine()).toBe('Battlemetrics: nicht erreichbar');
-    expect(logs.filter((l) => l.startsWith('bm: nicht erreichbar'))).toHaveLength(1);
+    expect(state.searches).toBe(2);
+  });
+
+  it('Pause eines gleichzeitigen Abrufs bleibt, wenn `bm` die Zuordnung setzt', async () => {
+    const { mod, state } = setup();
+    await mod.poll();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    state.hooks = [
+      () => gate,
+      async () => {
+        throw new BattlemetricsError('RATE_LIMITED', 'limit', 600_000);
+      },
+    ];
+    const command = mod.bm('a', '42');
+    await mod.poll();
+    const calls = state.calls;
+    release();
+    await command;
+    expect(state.calls).toBe(calls);
+    expect(mod.statusLine()).toContain('Limit erreicht');
+  });
+
+  it('Anführungszeichen mit Rest dahinter zeigen die Aufrufhilfe', async () => {
+    const { mod, state } = setup();
+    state.players = [{ id: '1', name: 'Anna', sessionStart: null }];
+    await mod.poll();
+    expect(await mod.track('1 "Raid" Team')).toContain('Aufruf:');
+    expect(mod.untrack('"Raid" Team alle')).toContain('Aufruf:');
+    expect(mod.tracked()).toBe('keine Spieler getrackt');
   });
 
   it('unbekannter zugeordneter Server: eigener Grund mit Hinweis', async () => {
@@ -129,11 +183,20 @@ describe('bm', () => {
     expect(mod.untrack('"Raid Team" alle')).toBe('Gruppe Raid Team entfernt (1 Spieler)');
   });
 
-  it('settled wartet auf laufenden Abruf', async () => {
-    const { mod } = setup();
+  it('settled bleibt offen, bis der laufende Abruf fertig ist', async () => {
+    const { mod, state } = setup();
+    await mod.poll();
+    let release!: () => void;
+    state.hooks = [() => new Promise<void>((r) => (release = r))];
     const run = mod.poll();
-    await mod.settled();
+    let done = false;
+    const settled = mod.settled().then(() => (done = true));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(done).toBe(false);
+    release();
+    await settled;
     await run;
+    expect(done).toBe(true);
   });
 });
 
