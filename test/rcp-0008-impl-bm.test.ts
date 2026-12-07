@@ -200,6 +200,47 @@ describe('bm', () => {
   });
 });
 
+describe('bm Relog', () => {
+  async function relogSetup(first: number | null, second: number | null, tracked = true) {
+    const { mod, clock, sent, state } = setup();
+    state.players = [{ id: '1', name: 'Anna', sessionStart: first === null ? null : clock.t + first }];
+    await mod.poll();
+    if (tracked) await mod.track('anna');
+    state.players = [{ id: '1', name: 'Anna', sessionStart: second === null ? null : clock.t + second }];
+    clock.t += 60_000;
+    await mod.poll();
+    return { mod, sent };
+  }
+
+  it('meldet Logout mit Dauer der alten Sitzung und danach Login', async () => {
+    const { sent } = await relogSetup(-10 * 60_000, 50_000);
+    expect(sent).toEqual(['Logout: Anna (Allgemein) nach 10 min', 'Login: Anna (Allgemein)']);
+  });
+
+  it('meldet einen Sprung unter 1 min nicht', async () => {
+    const { sent } = await relogSetup(-10 * 60_000, -10 * 60_000 + 60_000);
+    expect(sent).toEqual([]);
+  });
+
+  it('meldet für nicht getrackte Spieler nichts', async () => {
+    const { sent } = await relogSetup(-10 * 60_000, 50_000, false);
+    expect(sent).toEqual([]);
+  });
+
+  it('meldet beim ersten Abruf nichts', async () => {
+    const { mod, clock, sent, state } = setup();
+    await mod.track('https://www.battlemetrics.com/players/9');
+    state.players = [{ id: '9', name: 'Zed', sessionStart: clock.t - 10 * 60_000 }];
+    await mod.poll();
+    expect(sent).toEqual([]);
+  });
+
+  it('erkennt bei sessionStart null kein Relog', async () => {
+    expect((await relogSetup(null, 50_000)).sent).toEqual([]);
+    expect((await relogSetup(-10 * 60_000, null)).sent).toEqual([]);
+  });
+});
+
 describe('neutral', () => {
   it('entschärft Erwähnungen und kürzt', () => {
     expect(neutral('a\n<@5>', 10)).toBe('a <\u200b@5>');
