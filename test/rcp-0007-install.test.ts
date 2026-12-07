@@ -1,11 +1,22 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { realpathSync } from 'node:fs';
 
 const installSh = resolve('deploy/install.sh');
 const template = readFileSync(resolve('deploy/rust-companion@.service'), 'utf8');
@@ -86,7 +97,12 @@ beforeEach(() => {
   fakeNode = script(join(dir, 'node'), 'echo 22.5.0');
   fakeSystemctl = script(
     join(dir, 'systemctl'),
-    `echo "$*" >> '${calls}'\n[ "$1" = list-units ] && cat '${running}'\nexit 0`,
+    `echo "$*" >> '${calls}'
+if [ "$1" = list-units ]; then
+  case "$*" in *--state=running*) grep ' running ' '${running}' ;; *) cat '${running}' ;; esac
+fi
+[ "$1" = restart ] && [ -f '${running}.failing' ] && grep -q "$2" '${running}.failing' && exit 1
+exit 0`,
   );
 });
 
@@ -125,18 +141,90 @@ describe('deploy/install.sh mit lokalem Tarball', () => {
 
   it('startet nur laufende Instanzen neu und nennt sie', async () => {
     const tarball = buildTarball(join(work, `r-${Date.now()}`), '1.0.0');
-    writeFileSync(running, 'rust-companion@test.service loaded active running rust-companion test\n');
+    writeFileSync(
+      running,
+      'rust-companion@test.service loaded active running rust-companion test\n' +
+        'rust-companion@old.service loaded inactive dead rust-companion old\n',
+    );
     const r = await install([tarball]);
     expect(r.code, r.stderr).toBe(0);
     const log = readFileSync(calls, 'utf8');
-    expect(log).toContain('restart rust-companion@test.service');
-    expect(log.match(/^restart /gm)).toHaveLength(1);
+    expect(log.match(/^restart .*$/gm)).toEqual(['restart rust-companion@test.service']);
     expect(r.stdout).toContain('test');
 
     writeFileSync(calls, '');
     writeFileSync(running, '');
     expect((await install([tarball])).code).toBe(0);
     expect(readFileSync(calls, 'utf8')).not.toContain('restart');
+  });
+
+  it('ein fehlgeschlagener Neustart bricht die übrigen nicht ab, Exit 1 nennt die Instanz', async () => {
+    const tarball = buildTarball(join(work, `f-${Date.now()}`), '1.0.0');
+    writeFileSync(
+      running,
+      'rust-companion@a.service loaded active running x\nrust-companion@b.service loaded active running x\n',
+    );
+    writeFileSync(`${running}.failing`, 'rust-companion@a.service');
+    const r = await install([tarball]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('restart failed for: a');
+    expect(readFileSync(calls, 'utf8')).toContain('restart rust-companion@b.service');
+    expect(readFileSync(join(app(), 'VERSION'), 'utf8')).toBe('1.0.0\n');
+  });
+
+  it('weist auf ein Drop-in mit ExecStart hin, ohne es zu löschen', async () => {
+    const tarball = buildTarball(join(work, `o-${Date.now()}`), '1.0.0');
+    const dir = join(root, 'etc/systemd/system/rust-companion@test.service.d');
+    mkdirSync(dir, { recursive: true });
+    const conf = join(dir, 'override.conf');
+    writeFileSync(conf, '[Service]\nExecStart=\nExecStart=/opt/piscord/current/bin/node x.js\n');
+    const harmless = join(dir, 'env.conf');
+    writeFileSync(harmless, '[Service]\nEnvironment=A=b\n');
+    const r = await install([tarball]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stderr).toContain(`${conf} overrides ExecStart; remove it to use ${fakeNode}`);
+    expect(r.stderr).not.toContain(harmless);
+    expect(existsSync(conf)).toBe(true);
+  });
+
+  it('lehnt Node-Pfade mit Sonderzeichen ab', async () => {
+    const tarball = buildTarball(join(work, `q-${Date.now()}`), '1.0.0');
+    const odd = script(join(work, `no de-${Date.now()}`), 'echo 22.5.0');
+    const r = await install([tarball], { RC_NODE: odd });
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('Node path must be absolute');
+    expect(existsSync(app())).toBe(false);
+  });
+
+  it('lehnt Node unter /home ab (ProtectHome), Installation bleibt', async () => {
+    const home = homedir();
+    if (!realpathSync(home).startsWith('/home/')) return; // no real /home path available
+    const dir = mkdtempSync(join(home, '.rcp-0007-'));
+    try {
+      const homeNode = script(join(dir, 'node'), 'echo 22.5.0');
+      const v1 = buildTarball(join(work, `h1-${Date.now()}`), '1.0.0');
+      expect((await install([v1])).code).toBe(0);
+      const v2 = buildTarball(join(work, `h2-${Date.now()}`), '1.1.0');
+      const r = await install([v2], { RC_NODE: homeNode });
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain('ProtectHome');
+      expect(readFileSync(join(app(), 'VERSION'), 'utf8')).toBe('1.0.0\n');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('hinterlässt nach einem Abbruch keine Reste', async () => {
+    const dir = join(work, `z-${Date.now()}`);
+    const v1 = buildTarball(join(dir, 'a'), '1.0.0');
+    const v2 = buildTarball(join(dir, 'b'), '1.1.0');
+    expect((await install([v1])).code).toBe(0);
+    // daemon-reload fails after the swap: the new version stays, nothing else is left behind
+    const failing = script(join(dir, 'systemctl'), 'exit 1');
+    const r = await install([v2], { RC_SYSTEMCTL: failing });
+    expect(r.code).toBe(1);
+    expect(readdirSync(join(root, 'opt'))).toEqual(['rust-companion']);
+    expect(existsSync(join(root, 'etc/systemd/system/rust-companion@.service.new'))).toBe(false);
   });
 
   it('prüft eine daneben liegende .sha256: Abweichung bricht ab, Installation bleibt', async () => {
@@ -241,10 +329,23 @@ describe('deploy/install.sh mit Download', () => {
     expect(readFileSync(join(app(), 'VERSION'), 'utf8')).toBe('1.0.0\n');
   });
 
+  it('fehlende .sha256 beim Download bricht ab: Installation bleibt, kein systemctl', async () => {
+    const file = buildTarball(join(work, `ns-${Date.now()}`), '1.5.0');
+    files.set('/download/v1.5.0/rust-companion-1.5.0-linux-x64.tar.gz', readFileSync(file));
+    const local = buildTarball(join(work, `ns0-${Date.now()}`), '1.0.0');
+    expect((await install([local])).code).toBe(0);
+    writeFileSync(calls, '');
+    const r = await install(['--version', '1.5.0'], { RC_RELEASE_URL: base });
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('download failed');
+    expect(readFileSync(join(app(), 'VERSION'), 'utf8')).toBe('1.0.0\n');
+    expect(readFileSync(calls, 'utf8')).toBe('');
+  });
+
   it('unbekannte Version (404) endet mit Exit 1', async () => {
     const r = await install(['--version', '9.9.9'], { RC_RELEASE_URL: base });
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('Download');
+    expect(r.stderr).toContain('download failed');
     expect(existsSync(app())).toBe(false);
   });
 });

@@ -10,6 +10,8 @@ It is shipped as a release tarball on [GitHub Releases](https://github.com/Patri
 - `curl` or `wget` (only needed to download releases; not needed for a local tarball), `tar`, `sha256sum` (coreutils).
 - **Node.js in the major version the release was built with (currently 22).** Node is not part of the tarball and is not shared with Piscord: the service uses the `node` found on the host's `PATH` when you run the installer. The tarball contains a native module (`better-sqlite3`) bound to that major version; the installer refuses to install if `node` is missing or has a different major version.
 
+Debian 13 ships Node 20 through apt, which is too old: use one of the options below.
+
 ### Installing Node 22 on Debian/Ubuntu
 
 Option A, NodeSource (system package, updated through apt):
@@ -29,7 +31,7 @@ sudo tar -xJf node-v22.*-linux-x64.tar.xz -C /opt/node22 --strip-components=1
 sudo ln -sf /opt/node22/bin/node /usr/local/bin/node
 ```
 
-The installer writes the absolute path of the `node` it checked into the unit (`ExecStart`). To use a different binary, run it with `RC_NODE=/path/to/node`. After upgrading Node to a new major version, install a matching rust-companion release; within a major version, Node updates need no reinstall.
+The installer writes the absolute path of the `node` it checked into the unit (`ExecStart`). To use a different binary, run it with `RC_NODE=/path/to/node`. Under `sudo`, `secure_path` applies: Node must be in `/usr/local/bin` or `/usr/bin`, otherwise set `RC_NODE`. The path may only contain letters, digits and `/ . _ + -`. Node must not live under `/home`, `/root` or `/run/user` (the unit sets `ProtectHome=true`, the service would fail with 203/EXEC), and the user `rust-companion` must be allowed to execute it; the installer checks the version as that user. After upgrading Node to a new major version, install a matching rust-companion release; within a major version, Node updates need no reinstall.
 
 ## What gets installed where
 
@@ -57,7 +59,7 @@ sudo bash install.sh --version 0.1.0                       # a specific version
 sudo bash install.sh rust-companion-0.1.0-linux-x64.tar.gz # a local file; a .sha256 next to it is verified
 ```
 
-On any error (checksum mismatch, failed download, missing or wrong Node) the installer prints a message to stderr, exits with 1 and leaves the existing installation untouched. Wrong arguments exit with 2.
+On any error (checksum mismatch, failed download, missing or wrong Node) the installer prints a message to stderr, exits with 1 and leaves the existing installation untouched. If the installation succeeded but restarting an instance failed, the remaining instances are still restarted and the installer exits with 1 listing the failed ones. Wrong arguments exit with 2.
 
 Then, for each Piscord instance `<instance>`:
 
@@ -78,7 +80,7 @@ Then, for each Piscord instance `<instance>`:
    RC_BOT_CODE=<bot-code>
    ```
 
-   `RC_DATA_DIR` is created with mode `0700`. If a required variable is missing, the service exits with code 2 and is not restarted.
+   The installer creates `/var/lib/rust-companion`; the service creates `<instance>` inside it (mode `0700`). If a required variable is missing, the service exits with code 2 and is not restarted.
 
 3. Enable and start the service:
 
@@ -96,7 +98,7 @@ Then, for each Piscord instance `<instance>`:
 
 ## Update
 
-Run the installer again (`install.sh` or `install.sh --version <x.y.z>`). It replaces `/opt/rust-companion/`, rewrites the unit, runs `systemctl daemon-reload` and restarts every running `rust-companion@*` instance. Env files and data directories are not changed.
+Run the installer again (`install.sh` or `install.sh --version <x.y.z>`). It replaces `/opt/rust-companion/`, rewrites the unit, runs `systemctl daemon-reload` and restarts every running `rust-companion@*` instance. Env files and data directories are not changed. A drop-in from a manual installation (`/etc/systemd/system/rust-companion@*.service.d/*.conf`) that sets its own `ExecStart` keeps overriding the unit; the installer prints a note for each such file but never deletes it, so remove it yourself to use the installer's Node.
 
 ## Configuration
 
@@ -113,7 +115,7 @@ Installer variables (mainly for tests): `RC_INSTALL_ROOT` (prefix for all target
 Back up and protect these files (directory mode `0700`):
 
 - `<RC_DATA_DIR>/bot.key`: the bot's identity in Piscord. Losing it means creating the bot anew.
-- `<RC_DATA_DIR>/rust-companion.sqlite`: contains the Rust+ tokens and push credentials of linked accounts and the server player tokens.
+- `<RC_DATA_DIR>/rust-companion.sqlite`: contains the Rust+ tokens and push credentials of linked accounts and the server player tokens. Stop the service before copying the file, or use `sqlite3 <file> ".backup <target>"` while it runs.
 - `/etc/rust-companion/<instance>.env`: contains the bot code until it is removed.
 
 ## Linking Rust+ accounts

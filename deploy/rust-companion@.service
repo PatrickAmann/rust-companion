@@ -1,6 +1,6 @@
-# Vorlage: deploy/install.sh setzt in ExecStart den absoluten Pfad des Node des Hosts ein.
+# Template: deploy/install.sh puts the absolute path of the host's Node into ExecStart.
 [Unit]
-Description=rust-companion (Rust+ Companion-Bot für Piscord) %i
+Description=rust-companion (Rust+ companion bot for Piscord) %i
 After=network-online.target
 Wants=network-online.target
 
