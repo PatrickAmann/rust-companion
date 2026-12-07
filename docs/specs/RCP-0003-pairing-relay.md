@@ -1,12 +1,13 @@
 ---
 id: RCP-0003
 title: Server- und Geräte-Pairing, Verbindung über das Relay
-status: in-progress
+status: done
 type: feature
 priority: 1
 depends_on: [RCP-0002]
 created: 2026-12-06
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0003: Server- und Geräte-Pairing, Verbindung über das Relay
@@ -72,3 +73,16 @@ Erst mit Rust-companion weitermachen.
 - Einheit mit Fakes (`RustPlusAuth` inkl. `history`, `RustPlusPush` mit auslösbaren Pushes, `RustPlusRelay` mit steuerbaren Status/Antworten), steuerbarer Uhr, echter SQLite.
 - Relay-Protokoll ohne Netz: Kodieren eines `AppRequest` und Dekodieren eines `AppMessage` (u. a. `AppInfo` ohne `queuedPlayers`).
 - Live (nach dem Merge, Orchestrator): Verbindung zum RustForNoobs-Server mit dem Spike-Token und dem Spieler-Token aus Facepunchs Verlauf.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0003-relay`: `src/servers.ts` (Server, Spieler-Token, Geräte, aktiver Server, Haupt-Account, Verbindung mit Wiederverbinden 5/15/60 s), `src/rustplus/relay.ts` (`FacepunchRelay`, Protobuf aus `proto/rustplus.proto` von rustplus.js, MIT-Text in `proto/LICENSE-rustplus`; Keepalive 30 s/10 s), `history` in `src/rustplus/facepunch.ts`, Migrationen `0003`/`0004`. Neue Abhängigkeiten: `protobufjs`, `ws`.
+- Auslegungen: „am frühesten gekoppelt“ = Zeitpunkt der Account-Kopplung (`accounts.linked_at`); Erneuerung desselben Steam-Accounts behält Spieler-Token und Zeitpunkt, Entkoppeln und Steam-Wechsel löschen die Spieler-Token. `Server:` zeigt den Namen aus dem Pairing; scheitert `getInfo`, gilt die Verbindung als geschlossen („nicht verbunden: Server antwortet nicht“), der Backoff beginnt erst nach erfolgreichem `getInfo` neu. Broadcasts werden verworfen.
+- Tests: `test/rcp-0003-relay.test.ts` (Tester, 40), `test/rcp-0003-fixrunde.test.ts`, `src/rustplus/relay.test.ts` (Protokoll ohne Netz, Keepalive gegen lokalen ws-Server), `src/rustplus/facepunch.test.ts`.
+- Fix-Runde 1 (Gegenprobe): Haupt-Account-Reihenfolge. Review 1 (opus): REQUEST_CHANGES (Erneuerung löschte Spieler-Token; Keepalive, `getInfo`-Fehler, robuster Verlauf, MIT-Text, nits) → Fix-Runde 2. Review 2 (opus): APPROVE, zwei should-fix (doppeltes `onClosed`, Dateiendung des Lizenztexts) behoben.
+- Auf `ship/RCP-0003`: Format, Lint, Typecheck, Build Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 188/188 grün.
+- piscord-test: Migrationen beim Start ok; `!rust server` („keine Server“), `server use`/`main` mit Absage für Nutzer, Aufrufhilfe und „Server unbekannt“ für Admin, `!rust status` „Rust+: kein Server gekoppelt“.
+- Live mit Spike-Token gegen RustForNoobs: `history` 26 Einträge; Relay `connecting → connected`, `getInfo` (66/150), `getTeamInfo` in 201 ms (2 Mitglieder), `getEntityInfo` für beide Smart Alarms. protobufjs lässt Felder mit Standardwert weg (z. B. `isOnline: false`) – Leser müssen fehlende Felder als Standardwert lesen.
+- Offen: Pairing im Spiel und `!rust link` auf piscord-test brauchen Patricks Steam-Login (Live-Test am Morgen). nits: Ziel der laufenden Verbindung statt Neuberechnung in `statusLines`; zwei Migrationen ließen sich zusammenlegen; Port-Test für `seq`-Zuordnung/Fehlerantwort optional.
