@@ -1,12 +1,13 @@
 ---
 id: RCP-0010
 title: Karten und Alarm-Priorität aus Piscord übernehmen
-status: in-progress
+status: done
 type: feature
 priority: 1
 depends_on: [RCP-0009]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0010: Karten und Alarm-Priorität aus Piscord übernehmen
@@ -127,3 +128,39 @@ Zielbild: `docs/mockups/`.
 - Live (Orchestrator):
   - auf piscord-test (Piscord 0.28.0, ohne Karten) der Rückfall auf Text;
   - Karten und Alarm-Priorität, sobald dort ein Piscord mit PSC-0015/16 läuft.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- **Einheit `RCP-0010-karten`:**
+  - `src/chat.ts`: Typen `Card`, `extra`, `capabilities?`.
+  - `src/piscord-chat.ts`: Fähigkeiten aus dem Welcome; `cards` und `priority` werden durchgereicht.
+  - `src/cards.ts`: `fitCards` liefert nur für Piscord gültige Karten und kürzt an Graphem-Grenzen.
+  - `src/alarms.ts`:
+    - Raid-, Test- und verpasster Alarm als Karte.
+    - `alarm` nur im Kanal.
+    - Rückfall auf den bisherigen Text bei `BAD_REQUEST`.
+    - Die Ergänzung behält den Modus, in dem gesendet wurde.
+  - `src/app.ts` und `src/bm.ts`: Karten für status, players und tracked.
+  - `src/servers.ts`: `connected()`.
+  - `vendor/piscord-bot-0.28.0.tgz` aus Piscord-`main` (PSC-0015/16).
+- **Tests:**
+  - Tester: `test/rcp-0010-karten.test.ts`, `-fitcards`, `-piscord`.
+  - Implementierer: `test/rcp-0010-impl-*.test.ts`.
+  - Angepasst: `test/rcp-0001-geruest-integration.test.ts` liest die Karte; der alte Text-Zweig bleibt.
+  - Gegenproben der Fix-Runden auf dem alten Stand rot: 10 bzw. 6 bzw. 1.
+- **Review (opus):**
+  - Runde 1: REQUEST_CHANGES. Ein leerer Alarmtext bzw. ein leerer Online-Name hätte zu BAD_REQUEST geführt und den Alarm verloren; `fitCards` erzeugte leere Teile; Rückfall auf Text bei Ablehnung gefordert.
+  - Runde 2: APPROVE. Danach umgesetzt:
+    - Der Text bleibt bei leeren Namen Zeichen für Zeichen wie bisher.
+    - Eine Karte mit leerem Titel verwirft keine folgenden.
+    - Rückfall auch für verpasste Alarme.
+    - Die Ergänzung folgt dem Sendemodus.
+- **Testlauf auf `ship/RCP-0010`:** Format, Lint, Typecheck mit Exit 0. `RC_TEST_PISCORD_REPO=… pnpm test` 549/549 grün, mit Integrationstests gegen Piscord-`main` mit Karten.
+- **Live auf piscord-test (Piscord 0.28.0 ohne `cards`/`alarms`):** `!rust status`, `!rust tracked` und `!rust alarm test` antworten mit dem bisherigen Text, ohne Karten und ohne Priorität. Der Rückfall wirkt also.
+- **Offen:**
+  - Live-Prüfung von Karten und Alarm-Push, sobald ein Piscord-Release mit PSC-0015/16 auf piscord-test läuft.
+  - `@piscord/bot` nach diesem Release neu einbinden (Versionsname).
+  - nit aus dem Review: Eine Karte, die nur aus dem Titel `…` besteht, ist bei 1–2 Zeichen Restbudget möglich (gültig).
+
