@@ -5,10 +5,12 @@ import type { Db } from './db/index.js';
 import type { A2s } from './a2s.js';
 import { createAlarms } from './alarms.js';
 import { cardModes, fitCards, lineField } from './cards.js';
+import { helpCards, helpText } from './help.js';
 import type { Battlemetrics } from './battlemetrics/ports.js';
 import { createBm } from './bm.js';
 import { channelRoles, accounts, serverPlayers } from './db/schema.js';
 import { createInfo } from './info.js';
+import { createPlayers } from './players.js';
 import { createLog } from './log.js';
 import { createServerLink } from './servers.js';
 import { createDevices } from './devices.js';
@@ -18,6 +20,7 @@ import { createTeamChat } from './teamchat.js';
 import {
   CODE_PATTERN,
   codeFromInput,
+  neutral,
   printable,
   RustPlusError,
   type PushNotification,
@@ -55,6 +58,8 @@ export interface App {
   infoTick(): Promise<void>;
   /** Verfolgt das Team (Karte „Team“ im Kanal `info`, Ereignisse im Kanal `team`); `main.ts` ruft es beim Start und alle 15 s auf */
   teamTick(): Promise<void>;
+  /** Aktualisiert die Karte „Spieler online“ im Kanal `info`; `bmPoll`, `connected`, Serverwechsel und `!rust bm` rufen es auf. Ohne `bm` ohne Wirkung. */
+  playersTick(): Promise<void>;
   /** Meldet Ereignisse der Kartenmarker (Cargo Ship, Heli, Chinook, Oil-Rig-Kisten) im Kanal `events`; `main.ts` ruft es alle 15 s auf */
   eventsTick(): Promise<void>;
   /** Hält im Kanal `geraete` je Gerät des aktiven Servers eine Karte aktuell; `main.ts` ruft es alle 60 s auf, die App nach `connected`, Serverwechsel und Geräte-Kopplung */
@@ -65,6 +70,7 @@ export interface App {
 
 type Account = typeof accounts.$inferSelect;
 
+const HELP_COMMAND = /^!rust(?:\s+(?:help|hilfe))?\s*$/i;
 const STATUS_COMMAND = /^!rust status(?!\S)/i;
 const LINK_COMMAND = /^!rust link(?!\S)/i;
 const UNLINK_COMMAND = /^!rust unlink(?!\S)/i;
@@ -119,6 +125,7 @@ export function createApp(opts: AppOptions): App {
       teamchat.connected();
       void infoTick().catch(failed('Info-Karte'));
       void teamTick().catch(failed('Team'));
+      void playersTick().catch(failed('Spieler-Karte'));
       void devicesTick().catch(failed('Geräte'));
     },
     onBroadcast: (b) => {
@@ -164,6 +171,18 @@ export function createApp(opts: AppOptions): App {
     log,
   });
   const infoTick = () => (closing ? Promise.resolve() : info.tick());
+
+  const players = createPlayers({
+    db,
+    chat,
+    bm: { onlineList: () => battlemetrics.onlineList(), listReason: () => battlemetrics.listReason() },
+    active: () => servers.active(),
+    channelFor: () => channelFor('info'),
+    now,
+    timeZone: opts.timeZone ?? 'Europe/Berlin',
+    log,
+  });
+  const playersTick = () => (closing || !opts.bm ? Promise.resolve() : players.tick());
 
   const team = createTeam({
     db,
@@ -452,6 +471,7 @@ export function createApp(opts: AppOptions): App {
       events.switched();
       infoTick().catch(failed('Info-Karte'));
       teamTick().catch(failed('Team'));
+      playersTick().catch(failed('Spieler-Karte'));
       devicesTick().catch(failed('Geräte'));
       return reply(m.channelId, `Server ${name} ist jetzt aktiv`);
     }
@@ -517,6 +537,19 @@ export function createApp(opts: AppOptions): App {
     const channels = chat.channels();
     if (row && (!welcomed || channels.some((c) => c.id === row.channelId))) return row.channelId;
     return channelByName(role, channels)?.id;
+  }
+
+  async function handleHelp(m: ChatMessage): Promise<void> {
+    const channels = chat.channels();
+    const help = {
+      bm: opts.bm !== undefined,
+      channels: CHANNEL_ROLES.map((role) => {
+        const id = channelFor(role);
+        const name = channels.find((c) => c.id === id)?.name;
+        return { role, name: name === undefined ? undefined : neutral(name, 64) };
+      }),
+    };
+    return cardModes(chat).cards ? replyCards(m.channelId, helpCards(help)) : reply(m.channelId, helpText(help));
   }
 
   async function handleSetup(m: ChatMessage): Promise<void> {
@@ -619,6 +652,7 @@ export function createApp(opts: AppOptions): App {
               ),
       };
     }
+    if (HELP_COMMAND.test(text)) return { ownChain: false, task: () => handleHelp(m) };
     if (LINK_COMMAND.test(text)) return { ownChain: true, task: () => handleLink(m) };
     if (UNLINK_COMMAND.test(text)) return { ownChain: true, task: () => handleUnlink(m) };
     if (ACCOUNTS_COMMAND.test(text)) return { ownChain: false, task: () => handleAccounts(m) };
@@ -630,7 +664,13 @@ export function createApp(opts: AppOptions): App {
     if (DEVICE_COMMAND.test(text)) return { ownChain: false, task: () => handleDevice(m) };
     const argsOf = (word: string) => text.slice(`!rust ${word}`.length);
     if (BM_COMMAND.test(text)) {
-      return { ownChain: false, task: async () => reply(m.channelId, await battlemetrics.bm(m.author, argsOf('bm'))) };
+      return {
+        ownChain: false,
+        task: async () => {
+          await reply(m.channelId, await battlemetrics.bm(m.author, argsOf('bm')));
+          playersTick().catch(failed('Spieler-Karte'));
+        },
+      };
     }
     if (PLAYERS_COMMAND.test(text)) {
       return {
@@ -769,9 +809,10 @@ export function createApp(opts: AppOptions): App {
       await chat.close();
     },
     tick: () => global(tick),
-    bmPoll: () => battlemetrics.poll(),
+    bmPoll: () => battlemetrics.poll().finally(() => playersTick().catch(failed('Spieler-Karte'))),
     infoTick,
     teamTick,
+    playersTick,
     eventsTick,
     devicesTick,
     channelFor,

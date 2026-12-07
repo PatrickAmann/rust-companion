@@ -1,12 +1,13 @@
 ---
 id: RCP-0018
 title: Spielerliste als Live-Karte im Info-Kanal
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: []
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0018: Spielerliste als Live-Karte im Info-Kanal
@@ -58,3 +59,13 @@ Wo finde ich: Die Karte, die Playerliste und die anderen Features?
 **Tests**
 
 - Einheit mit Fake-`Battlemetrics`, Fake-Chat mit/ohne `cards`, steuerbarer Uhr, echter SQLite: Karte und Text; Reihenfolge und Markierung getrackter Spieler; Kürzung mit `… und n weitere`; veralteter Stand; ohne Zuordnung/Grund; Bearbeiten nur bei Änderung; Neustart mit gemerkter Nachricht; Kanalwechsel; gelöschte Nachricht; ohne Modul und ohne Kanal `info`; Neutralisierung; Tick nach `bmPoll` auch bei Fehler.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0018-spieler`: `src/bm.ts` (`onlineList`, `listReason` – prüft zuerst die Zuordnung), `src/players.ts` (Karte „Spieler online“, `rust_state.playersMessage`), `src/app.ts` (`playersTick` nach jedem `bmPoll`, auch bei Fehler, sowie nach `connected`, Serverwechsel und `!rust bm`).
+- Tests: Tester `test/rcp-0018-spieler.test.ts` (38). Keine bestehenden Tests geändert.
+- Review (opus): Runde 1 REQUEST_CHANGES – doppelte Neutralisierung (`<@` wurde zu `< @`), Nachricht trotz fehlender Zuordnung bei Fehler der Server-Suche, Kürzung in O(n²); ein Testfehler (Spielzeit). Gegenprobe: zwei neue Tests rot auf dem Stand vor dem Fix. Runde 2 (Delta) APPROVE. Offen: gemeinsamer Helfer für gemerkte Nachrichten (info/team/players).
+- Auslegung: Bei Zuordnung ohne Daten zeigt die Nachricht den Grund („noch keine Daten“).
+- Auf `ship/RCP-0018`: Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 959/959 grün.
