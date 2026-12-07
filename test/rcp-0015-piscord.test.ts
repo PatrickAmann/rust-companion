@@ -116,7 +116,7 @@ describe.skipIf(!repo)('RCP-0015-geraete PiscordChat Buttons, delete, Interaktio
   it('[AK delete] delete löscht die Nachricht (message.deleted)', async () => {
     const { a, channel, chat } = await setup();
     const id = await chat.send(channel.id, 'weg damit');
-    const gone = a.c.next((f: any) => f.t === 'message.deleted' && f.d.id === id, 15_000);
+    const gone = a.c.next((f: any) => f.t === 'message.deleted' && f.d.messageId === id, 15_000);
     await chat.delete(id);
     await gone;
   }, 60_000);

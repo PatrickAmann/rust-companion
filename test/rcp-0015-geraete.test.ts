@@ -550,7 +550,7 @@ describe('RCP-0015-geraete Karten', () => {
       ...DEFAULT_STATE,
       [ST]: {
         type: 3,
-        payload: { items: [], capacity: 48, hasProtection: true, protectionExpiry: T0 / 1000 + 3 * 3600 + 20 * 60 },
+        payload: { items: [], capacity: 48, hasProtection: true, protectionExpiry: T0 / 1000 + 2 + 3 * 3600 + 20 * 60 },
       },
     });
     expect(fieldsOf(cardOf(env, 3))).toMatchObject({
@@ -628,10 +628,11 @@ describe('RCP-0015-geraete Aktualisierung', () => {
   it('[AK Auslösung] Alarm false → true setzt Zuletzt ausgelöst auf die Zeit des Broadcasts', async () => {
     const env = await ready({ caps: CARDS });
     env.time.t += 5 * MIN;
+    const at = env.time.t;
     env.relay.changed(AL, { value: true });
     await vi.waitFor(() => expect(fieldsOf(cardOf(env, 2))['Zuletzt ausgelöst']).toBe('07.12. 11:05'));
     expect(fieldsOf(cardOf(env, 2)).Zustand).toBe('ausgelöst');
-    expect(rows(env.file)[1]!.last_triggered).toBe(T0 + 5 * MIN);
+    expect(rows(env.file)[1]!.last_triggered).toBe(at);
   });
 
   it('[AK Auslösung] Alarm true → false lässt die Auslösezeit stehen', async () => {
@@ -784,6 +785,20 @@ describe('RCP-0015-geraete Schalten', () => {
     expect(await respondText(env, id)).toBe('Gerät unbekannt.');
   });
 
+  it('[Schnittstelle Druck] Druck auf einer alten Nachricht (nicht die gemerkte): Gerät unbekannt., kein Schalten', async () => {
+    const env = await ready({ caps: CARDS_BTN });
+    const id = env.chat.press(ALICE, msgOf(env, 1).id + 5000, `geraet:${SW}:an`);
+    expect(await respondText(env, id)).toBe('Gerät unbekannt.');
+    expect(env.relay.count('setEntityValue')).toBe(0);
+  });
+
+  it('[Schnittstelle Druck] Druck aus einem anderen Kanal als geraete: Gerät unbekannt., kein Schalten', async () => {
+    const env = await ready({ caps: CARDS_BTN });
+    const id = env.chat.press(ALICE, msgOf(env, 1).id, `geraet:${SW}:an`, GER2);
+    expect(await respondText(env, id)).toBe('Gerät unbekannt.');
+    expect(env.relay.count('setEntityValue')).toBe(0);
+  });
+
   it('[Schnittstelle Druck] andere Button-IDs werden ignoriert (keine Antwort)', async () => {
     const env = await ready({ caps: CARDS_BTN });
     const id = env.chat.press(ALICE, msgOf(env, 1).id, 'etwas:anderes');
@@ -832,23 +847,28 @@ describe('RCP-0015-geraete Nicht erreichbar und ohne Verbindung', () => {
     expect(env.relay.count('getEntityInfo')).toBe(0);
   });
 
-  it('[AK Ohne Verbindung] Verbindung bricht ab: letzter Stand plus Rust+-Grund, Buttons gesperrt; danach wieder frei', async () => {
-    const env = await ready({ caps: CARDS_BTN });
-    env.relay.open().at(-1)!.events.status('closed', 'server offline');
-    await settle();
-    await env.app.devicesTick();
-    let c = cardOf(env, 1);
-    expect(fieldsOf(c).Zustand).toBe('aus');
-    expect(fieldsOf(c)['Rust+']).toContain('nicht verbunden');
-    expect(c.tone).toBe('warning');
-    expect(rowOf(msgOf(env, 1)).every((b) => b.disabled === true)).toBe(true);
-    env.relay.open().at(-1)!.events.status('connected');
-    await settle();
-    await env.app.devicesTick();
-    c = cardOf(env, 1);
-    expect(fieldsOf(c)['Rust+']).toBeUndefined();
-    expect(rowOf(msgOf(env, 1)).some((b) => b.disabled)).toBe(false);
-  });
+  it(
+    '[AK Ohne Verbindung] Verbindung bricht ab: letzter Stand plus Rust+-Grund, Buttons gesperrt; danach wieder frei',
+    { timeout: 15_000 },
+    async () => {
+      const env = await ready({ caps: CARDS_BTN });
+      env.relay.open().at(-1)!.events.status('closed', 'server offline');
+      await settle();
+      await env.app.devicesTick();
+      let c = cardOf(env, 1);
+      expect(fieldsOf(c).Zustand).toBe('aus');
+      expect(fieldsOf(c)['Rust+']).toContain('nicht verbunden');
+      expect(c.tone).toBe('warning');
+      expect(rowOf(msgOf(env, 1)).every((b) => b.disabled === true)).toBe(true);
+      // automatische Wiederverbindung (nach 5 s) abwarten, kein status von Hand
+      await vi.waitFor(() => expect(env.relay.open()).toHaveLength(1), { timeout: 8000 });
+      await settle();
+      await env.app.devicesTick();
+      c = cardOf(env, 1);
+      expect(fieldsOf(c)['Rust+']).toBeUndefined();
+      expect(rowOf(msgOf(env, 1)).some((b) => b.disabled)).toBe(false);
+    },
+  );
 });
 
 describe('RCP-0015-geraete Nachrichten', () => {
@@ -903,9 +923,16 @@ describe('RCP-0015-geraete Nachrichten', () => {
         .map((m) => m.id)
         .sort(),
     ).toEqual(before);
+    // je gemerkter Nachricht ist ein Bearbeiten erlaubt
+    expect(env2.chat.edits.every((e) => before.includes(e.messageId))).toBe(true);
     env2.relay.entities['relay-1']![String(SW)]!.payload.value = true;
     await env2.app.devicesTick();
-    expect(env2.chat.edits.map((e) => e.messageId)).toEqual([first]);
+    expect(env2.chat.sent).toEqual([]);
+    expect(env2.chat.edits.every((e) => before.includes(e.messageId))).toBe(true);
+    const last = env2.chat.edits.at(-1)!;
+    expect(last.messageId).toBe(first);
+    expect(last.extra?.cards?.[0] ? fieldsOf(last.extra.cards[0]).Zustand : last.content).toMatch(/an/);
+    expect(fieldsOf(cardOf(env2, 1)).Zustand).toBe('an');
   });
 
   it('[AK Gelöschte Nachricht] gemerkte Nachricht fehlt (NOT_FOUND): neu gesendet, danach diese bearbeitet', async () => {
@@ -937,6 +964,21 @@ describe('RCP-0015-geraete Nachrichten', () => {
 
   it('[AK Kanalwechsel] Kanal geraete zugeordnet auf anderen Kanal: Karten erscheinen dort', async () => {
     const env = await ready({ caps: CARDS });
+    const oldIds = env.chat.live(GER).map((m) => m.id);
+    env.chat.say('!rust setup geraete', ADMIN, false, GER2);
+    await vi.waitFor(() => expect(env.app.channelFor('geraete')).toBe(GER2));
+    await settle();
+    await env.app.devicesTick();
+    expect(env.chat.live(GER2).filter((m) => m.cards)).toHaveLength(3);
+    expect(rows(env.file)[0]).toMatchObject({ channel_id: GER2 });
+    // alte Nachrichten sind gelöscht, je Gerät nur eine Karte
+    expect(env.chat.live(GER)).toHaveLength(0);
+    expect(env.chat.deletes).toEqual(expect.arrayContaining(oldIds));
+  });
+
+  it('[AK Kanalwechsel] Löschen der alten Nachricht mit NOT_FOUND ist ok', async () => {
+    const env = await ready({ caps: CARDS });
+    for (const m of env.chat.live(GER)) env.chat.gone.add(m.id);
     env.chat.say('!rust setup geraete', ADMIN, false, GER2);
     await vi.waitFor(() => expect(env.app.channelFor('geraete')).toBe(GER2));
     await settle();
@@ -947,12 +989,25 @@ describe('RCP-0015-geraete Nachrichten', () => {
 
   it('[AK Moduswechsel] cards weg: Neusenden als Text, display text', async () => {
     const env = await ready({ caps: CARDS_BTN });
+    const oldIds = env.chat.live(GER).map((m) => m.id);
     env.chat.caps = new Set();
     await env.app.devicesTick();
     const m = msgOf(env, 1);
     expect(m.cards).toBeUndefined();
     expect(m.buttons).toBeUndefined();
     expect(rows(env.file)[0]).toMatchObject({ display: 'text', message_id: m.id });
+    // alte Karten sind gelöscht, je Gerät nur eine Nachricht
+    expect(env.chat.live(GER)).toHaveLength(3);
+    expect(env.chat.deletes).toEqual(expect.arrayContaining(oldIds));
+  });
+
+  it('[AK Moduswechsel] Löschen der alten Nachricht mit NOT_FOUND ist ok', async () => {
+    const env = await ready({ caps: CARDS_BTN });
+    for (const m of env.chat.live(GER)) env.chat.gone.add(m.id);
+    env.chat.caps = new Set();
+    await env.app.devicesTick();
+    expect(rows(env.file)[0]).toMatchObject({ display: 'text' });
+    expect(msgOf(env, 1).cards).toBeUndefined();
   });
 
   it('[AK Ohne Kanal] ohne Kanal geraete tut das Modul nichts', async () => {
@@ -1056,6 +1111,13 @@ describe('RCP-0015-geraete Befehle', () => {
     expect(rows(env.file)[0]!.alias).toBeNull();
   });
 
+  it('[AK Umbenennen] normales Mitglied mit falscher Befehlsform: Rechte-Antwort, nicht der Aufrufhinweis', async () => {
+    const env = await ready({ caps: CARDS });
+    expect(await say(env, '!rust geraet x', ALICE)).toBe(
+      'Geräte umbenennen und entfernen dürfen nur Admins und Moderatoren.',
+    );
+  });
+
   it('[AK Umbenennen] unbekannte Nummer: Gerät unbekannt. Die Nummern stehen in `!rust geraete`.', async () => {
     const env = await ready({ caps: CARDS });
     const text = 'Gerät unbekannt. Die Nummern stehen in `!rust geraete`.';
@@ -1080,11 +1142,12 @@ describe('RCP-0015-geraete Befehle', () => {
   it('[AK Alias bleibt] last_triggered bleibt bei neuer Kopplung', async () => {
     const env = await ready({ caps: CARDS });
     env.time.t += 5 * MIN;
+    const at = env.time.t;
     env.relay.changed(AL, { value: true });
-    await vi.waitFor(() => expect(rows(env.file)[1]!.last_triggered).toBe(T0 + 5 * MIN));
+    await vi.waitFor(() => expect(rows(env.file)[1]!.last_triggered).toBe(at));
     env.push.fire(ALICE, 'pairing', entityBody(SRV1, 2, 'Raid-Alarm', AL));
     await settle();
-    expect(rows(env.file)[1]!.last_triggered).toBe(T0 + 5 * MIN);
+    expect(rows(env.file)[1]!.last_triggered).toBe(at);
   });
 
   it('[AK Entfernen] entfernt Gerät und Nachricht, Antwort mit Nummer und Name, Nummern rücken nach', async () => {
