@@ -1,5 +1,5 @@
 import { PiscordBot } from '@piscord/bot';
-import type { ChatChannel, ChatMessage, ChatPort, MemberRole } from './chat.js';
+import type { Card, ChatChannel, ChatMessage, ChatPort, MemberRole } from './chat.js';
 
 export interface PiscordChatOptions {
   url: string;
@@ -18,8 +18,13 @@ export class PiscordChat implements ChatPort {
   private readonly roles = new Map<string, MemberRole>();
   private readonly channelList = new Map<number, { position: number; channel: ChatChannel }>();
   private readonly channelListeners: (() => void)[] = [];
+  private caps: ReadonlySet<string> = new Set();
 
   constructor(private readonly opts: PiscordChatOptions) {}
+
+  capabilities(): ReadonlySet<string> {
+    return this.caps;
+  }
 
   onMessage(cb: (m: ChatMessage) => void): void {
     this.messageListeners.push(cb);
@@ -60,6 +65,7 @@ export class PiscordChat implements ChatPort {
       for (const cb of this.statusListeners) cb(status);
     });
     bot.on('welcome', (w) => {
+      this.caps = new Set(w.capabilities ?? []);
       this.dmChannels.clear();
       this.channelList.clear();
       for (const c of w.channels) this.setChannel(c);
@@ -108,14 +114,20 @@ export class PiscordChat implements ChatPort {
     await this.bot?.close();
   }
 
-  async send(channelId: number, content: string): Promise<number> {
+  async send(channelId: number, content: string, extra?: { cards?: Card[]; alarm?: boolean }): Promise<number> {
     if (!this.bot) throw new Error('nicht verbunden');
-    return (await this.bot.request('message.send', { channelId, content })).id;
+    const payload = {
+      channelId,
+      content,
+      ...(extra?.cards && { cards: extra.cards }),
+      ...(extra?.alarm && { priority: 'alarm' as const }),
+    };
+    return (await this.bot.request('message.send', payload)).id;
   }
 
-  async edit(messageId: number, content: string): Promise<void> {
+  async edit(messageId: number, content: string, extra?: { cards?: Card[] }): Promise<void> {
     if (!this.bot) throw new Error('nicht verbunden');
-    await this.bot.request('message.edit', { messageId, content });
+    await this.bot.request('message.edit', { messageId, content, ...(extra?.cards && { cards: extra.cards }) });
   }
 
   async openDm(fingerprint: string): Promise<number> {

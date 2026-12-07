@@ -1,8 +1,9 @@
 import { and, eq } from 'drizzle-orm';
 import { CHANNEL_ROLES, channelByName, isChannelRole, type ChannelRole } from './channels.js';
-import type { ChatMessage, ChatPort } from './chat.js';
+import type { Card, ChatMessage, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
 import { createAlarms } from './alarms.js';
+import { cardModes, fitCards, lineField } from './cards.js';
 import type { Battlemetrics } from './battlemetrics/ports.js';
 import { createBm } from './bm.js';
 import { channelRoles, accounts, serverPlayers } from './db/schema.js';
@@ -146,6 +147,25 @@ export function createApp(opts: AppOptions): App {
 
   async function reply(channelId: number, text: string): Promise<void> {
     await chat.send(channelId, text).catch(failed('Antwort'));
+  }
+
+  async function replyCards(channelId: number, cards: Card[]): Promise<void> {
+    await chat.send(channelId, '', { cards: fitCards(cards) }).catch(failed('Antwort'));
+  }
+
+  /** Karte `rust-companion <version>` für `!rust status`; die Zeilen `<Name>: <Wert>` werden Felder */
+  function statusCard(): Card {
+    const lines = [...servers.statusLines(), battlemetrics.statusLine()];
+    const fields = [
+      { name: 'Laufzeit', value: formatDuration(now() - startedAt) },
+      { name: 'Piscord', value: status },
+      ...lines.map((l) => {
+        const since = /^verbunden seit (.+)$/.exec(l);
+        return since ? { name: 'Verbunden seit', value: since[1]! } : lineField(l);
+      }),
+    ];
+    const tone = servers.connected() ? 'success' : servers.active() ? 'warning' : 'neutral';
+    return { title: `rust-companion ${version}`, fields, tone };
   }
 
   async function sendDm(fingerprint: string, text: string): Promise<void> {
@@ -465,14 +485,16 @@ export function createApp(opts: AppOptions): App {
       return {
         ownChain: false,
         task: () =>
-          reply(
-            m.channelId,
-            [
-              `rust-companion ${version}, läuft seit ${formatDuration(now() - startedAt)}, Piscord: ${status}`,
-              ...servers.statusLines(),
-              battlemetrics.statusLine(),
-            ].join('\n'),
-          ),
+          cardModes(chat).cards
+            ? replyCards(m.channelId, [statusCard()])
+            : reply(
+                m.channelId,
+                [
+                  `rust-companion ${version}, läuft seit ${formatDuration(now() - startedAt)}, Piscord: ${status}`,
+                  ...servers.statusLines(),
+                  battlemetrics.statusLine(),
+                ].join('\n'),
+              ),
       };
     }
     if (LINK_COMMAND.test(text)) return { ownChain: true, task: () => handleLink(m) };
@@ -487,7 +509,13 @@ export function createApp(opts: AppOptions): App {
       return { ownChain: false, task: async () => reply(m.channelId, await battlemetrics.bm(m.author, argsOf('bm'))) };
     }
     if (PLAYERS_COMMAND.test(text)) {
-      return { ownChain: false, task: async () => reply(m.channelId, battlemetrics.players()) };
+      return {
+        ownChain: false,
+        task: async () => {
+          const card = cardModes(chat).cards ? battlemetrics.playersCard() : undefined;
+          return card ? replyCards(m.channelId, [card]) : reply(m.channelId, battlemetrics.players());
+        },
+      };
     }
     if (TRACK_COMMAND.test(text)) {
       return { ownChain: false, task: async () => reply(m.channelId, await battlemetrics.track(argsOf('track'))) };
@@ -496,7 +524,13 @@ export function createApp(opts: AppOptions): App {
       return { ownChain: false, task: async () => reply(m.channelId, battlemetrics.untrack(argsOf('untrack'))) };
     }
     if (TRACKED_COMMAND.test(text)) {
-      return { ownChain: false, task: async () => reply(m.channelId, battlemetrics.tracked()) };
+      return {
+        ownChain: false,
+        task: async () => {
+          const cards = cardModes(chat).cards ? battlemetrics.trackedCards() : undefined;
+          return cards ? replyCards(m.channelId, cards) : reply(m.channelId, battlemetrics.tracked());
+        },
+      };
     }
     if (m.dm && (/code=/i.test(text) || CODE_PATTERN.test(text))) return { ownChain: true, task: () => handleCode(m) };
     return undefined;
