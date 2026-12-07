@@ -1,12 +1,13 @@
 ---
 id: RCP-0019
 title: Kartenbild mit Raster, Team und Events
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: []
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0019: Kartenbild mit Raster, Team und Events
@@ -87,3 +88,21 @@ Wo finde ich: Die Karte, die Playerliste und die anderen Features?
 - Modul mit Fake-Relay (`getMap` mit kleinem JPEG, `getInfo`, `getTeamInfo`, `getMapMarkers`) und Fake-Chat mit `upload`: `!rust karte` (Kanal, DM, ohne Verbindung, Fehler), Info-Kanal (neu senden + alte löschen, ohne Verbindung bearbeiten, Neustart mit gemerkter Nachricht, ohne Kanal), Karte und Text.
 - `PiscordChat` gegen echtes Piscord (nur mit `RC_TEST_PISCORD_REPO`): `upload` + `send` mit Anhang und Karte mit `image`.
 - Release: `scripts/build-release.sh` baut, der Tarball enthält die Schrift und lädt `@napi-rs/canvas`.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0019-karte`:
+  - Abhängigkeit `@napi-rs/canvas` 1.2.1 (exakt), Schrift `assets/fonts/DejaVuSans-Bold.ttf` mit Lizenz.
+  - `src/chat.ts`/`src/piscord-chat.ts`: `upload`, `attachments`, `Card.image`.
+  - `src/mapimage.ts` (`renderMap`), `src/map.ts` (`!rust karte`, Kartenbild im Kanal `info`, `rust_state.mapMessage` mit `stale`/`why`), `src/app.ts`, `src/main.ts` (5 min), `src/help.ts` (`!rust karte`).
+  - `scripts/build-release.sh`: `assets/` im Tarball, nur `canvas-linux-x64-gnu`, Smoke-Test rendert ein Bild. Tarball ~29 MB (vorher ~14 MB).
+- Tests: Tester `test/rcp-0019-mapimage.test.ts`, `test/rcp-0019-karte.test.ts`, `test/rcp-0019-piscord.test.ts`, `test/rcp-0019-release.test.ts` (nur mit `RC_TEST_RELEASE=1`); Implementierer `test/rcp-0019-impl-mapimage.test.ts`. Bestehende Fake-Chats um `upload` ergänzt; `test/rcp-0017-hilfe.test.ts` um `!rust karte` in der Befehlsliste (gewollte Änderung).
+- Review (opus):
+  - Runde 1: REQUEST_CHANGES – `!rust karte` fehlte in der Hilfe; nach einem Löschfehler blieben zwei Kartenbilder; wirkungslose Zeile im Release-Skript; `!rust karte` lief parallel zum Tick; ohne aktiven Server keine Bearbeitung. Dazu Testlücken (Fehlerpfade, Release). Klarstellungen in der Spec.
+  - Gegenprobe: 10 der 16 neuen Tests rot auf dem Stand vor dem Fix; die 6 grünen sichern vorher schon richtiges Verhalten, jeder Befund hat einen vorher roten Test.
+  - Runde 2 (Delta): keine Befunde an der Implementierung; ein Testfehler (`getMap` wird je Verbindung gemerkt).
+  - Abweichung vom Ablauf: Statt zu blockieren wurde nur dieser Test gezielt korrigiert (wie RCP-0011/RCP-0015).
+  - Offen (nit): `getMap` wird von Events und Karte je Verbindung getrennt geholt.
+- Auf `ship/RCP-0019`: Format, Lint und Typecheck Exit 0; `RC_TEST_RELEASE=1 RC_TEST_PISCORD_REPO=… pnpm test` 1025/1025 grün (inkl. Release-Test).
