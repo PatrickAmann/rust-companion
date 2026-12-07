@@ -597,7 +597,7 @@ packages:
     resolution: {integrity: sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA==}
 
   '@piscord/bot@file:vendor/piscord-bot-0.28.0.tgz':
-    resolution: {integrity: sha512-TCczn2rPOeD0g+Evt0QfhZHE2+cQDnSE5nVHYyJWqhkaenQ7fsk3/XF3NLzFvG2oZE94fOukQ/DOOr1saehTPg==, tarball: file:vendor/piscord-bot-0.28.0.tgz}
+    resolution: {integrity: sha512-5ogdEbrYpZ2KNRyAeBIue4dUa81BNmB87wH+jSYnP8w98iQsSQ4gFjrK3NJn8VmcgUA4+ovCnO4LXICuStc6WA==, tarball: file:vendor/piscord-bot-0.28.0.tgz}
     version: 0.28.0
     engines: {node: '>=22'}
 
