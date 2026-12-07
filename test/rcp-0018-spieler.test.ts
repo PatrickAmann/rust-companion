@@ -379,7 +379,7 @@ const cardOf = (s: Sent | Edit): Card => {
   expect(cards).toHaveLength(1);
   return cards![0]!;
 };
-const lines = (c: Card) => (c.text ?? '').split('\n');
+const lines = (c: Card) => (c.fields ?? []).flatMap((f) => f.value.split('\n'));
 
 const UTC = { timeZone: 'UTC' };
 
@@ -499,19 +499,16 @@ describe('RCP-0018-spieler getrackte Spieler', () => {
 });
 
 describe('RCP-0018-spieler Kürzung', () => {
-  it('[AK Kürzung] lange Liste: Text höchstens 3800 Zeichen, endet mit „… und <n> weitere“, längste Spielzeit zuerst', async () => {
+  it('[AK Kürzung] lange Liste: höchstens 50 Spieler in Feldern, Text „… und <n> weitere“, längste Spielzeit zuerst', async () => {
     const env = await ready({}, (t) =>
       Array.from({ length: 400 }, (_, i) => pl(t, String(5000 + i), `Spieler${String(i).padStart(4, '0')}`, 500 - i)),
     );
     const card = cardOf(spieler(env)[0]!);
     expect(card.title).toBe(`Spieler online: 400 · ${BMNAME}`);
-    const ls = lines(card);
-    const last = ls.at(-1)!;
-    const m = /^… und (\d+) weitere$/.exec(last);
+    const shown = lines(card);
+    const m = /^… und (\d+) weitere$/.exec(card.text ?? '');
     expect(m).not.toBeNull();
-    const shown = ls.slice(0, -1);
-    expect(shown.join('\n').length).toBeLessThanOrEqual(3800);
-    expect(shown.length).toBeGreaterThan(50);
+    expect(shown).toHaveLength(50);
     expect(shown.length + Number(m![1])).toBe(400);
     expect(shown[0]).toMatch(/^Spieler0000 – /);
     expect(shown[1]).toMatch(/^Spieler0001 – /);
@@ -520,7 +517,7 @@ describe('RCP-0018-spieler Kürzung', () => {
 
   it('[AK Kürzung] passt alles in eine Nachricht, kein „… und n weitere“', async () => {
     const env = await ready();
-    expect(cardOf(spieler(env)[0]!).text).not.toContain('weitere');
+    expect(cardOf(spieler(env)[0]!).text ?? '').not.toContain('weitere');
   });
 
   it('[AK Kürzung, Textmodus] auch im Text endet die Liste mit „… und <n> weitere“, vor der Fußzeile', async () => {
@@ -795,8 +792,9 @@ describe('RCP-0018-spieler Neutralisierung, Gleichzeitigkeit', () => {
     await settle();
     await ptick(env);
     const card = cardOf(spieler(env)[0]!);
-    expect(card.text).not.toContain('<@');
-    expect(card.text).toContain('<​@aa:01>');
+    const all = lines(card).join('\n');
+    expect(all).not.toContain('<@');
+    expect(all).toContain('<​@aa:01>');
     expect(lines(card)).toHaveLength(2);
     expect(lines(card)[0]).toContain('(getrackt: ');
     expect(lines(card)[0]).toContain('<​@bb:02>');

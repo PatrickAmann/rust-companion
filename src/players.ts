@@ -9,6 +9,10 @@ import type { Log } from './log.js';
 
 const STATE_KEY = 'playersMessage';
 const MAX_TEXT = 3800;
+const MAX_SHOWN = 50;
+const MAX_COLUMNS = 3;
+const PER_COLUMN = 17;
+const MAX_VALUE = 1024;
 const STALE_MS = 5 * 60_000;
 
 interface Stored {
@@ -41,20 +45,43 @@ export function createPlayers(opts: {
   let shown: { messageId: number; key: string } | undefined;
   let queue: Promise<void> = Promise.resolve();
 
-  /** Zeilen so weit, dass Text samt „… und <rest> weitere“ in `MAX_TEXT` passt */
-  function fit(lines: string[]): string {
-    const more = (rest: number) => `… und ${rest} weitere`;
+  const moreLine = (rest: number) => `… und ${rest} weitere`;
+
+  /** Zeilen in Spalten (Kartenfelder), jede höchstens `MAX_VALUE` Zeichen; `dropped` zählt weggefallene Zeilen */
+  function columns(lines: string[]): { fields: { name: string; value: string }[]; dropped: number } {
+    const k = Math.min(MAX_COLUMNS, Math.ceil(lines.length / PER_COLUMN));
+    const per = Math.ceil(lines.length / k);
+    const fields = [];
+    let dropped = 0;
+    for (let from = 0; from < lines.length; from += per) {
+      let col = lines.slice(from, from + per);
+      const full = col.length;
+      while (col.join('\n').length > MAX_VALUE) col = col.slice(0, -1);
+      dropped += full - col.length;
+      if (col.length === 0) continue;
+      const first = from + 1;
+      const last = from + col.length;
+      fields.push({ name: first === last ? `${first}` : `${first}–${last}`, value: col.join('\n') });
+    }
+    return { fields, dropped };
+  }
+
+  /** Zeilen so weit, dass Text samt „… und <rest> weitere“ in `MAX_TEXT` passt; `extra` Spieler sind schon weggefallen */
+  function fit(lines: string[], extra: number): string {
+    const more = (rest: number) => moreLine(rest + extra);
     let used = 0;
     let k = 0;
     // Zeile k passt, wenn alle Zeilen bis k samt Restzeile (für den Rest nach k) noch hineinpassen
     while (k < lines.length) {
       const next = used + lines[k]!.length + 1;
       const isLast = k === lines.length - 1;
-      if (next - 1 > MAX_TEXT || (!isLast && next + more(lines.length - k - 1).length > MAX_TEXT)) break;
+      if (next - 1 > MAX_TEXT || ((!isLast || extra > 0) && next + more(lines.length - k - 1).length > MAX_TEXT)) break;
       used = next;
       k++;
     }
-    return k === lines.length ? lines.join('\n') : [...lines.slice(0, k), more(lines.length - k)].join('\n');
+    return k === lines.length && extra === 0
+      ? lines.join('\n')
+      : [...lines.slice(0, k), more(lines.length - k)].join('\n');
   }
 
   const readStored = (): Stored | undefined => {
@@ -87,18 +114,21 @@ export function createPlayers(opts: {
     let title = 'Spieler online';
     let text = reason ?? '';
     let footer: string | undefined;
+    let fields: { name: string; value: string }[] | undefined;
     let tone: 'info' | 'warning' = 'warning';
     if (list) {
       title = `Spieler online: ${list.players.length} · ${list.serverName}`;
-      text =
-        list.players.length === 0
-          ? 'Niemand online.'
-          : fit(
-              list.players.map((p) => {
-                const g = p.groups.join(', ');
-                return `${p.name} – ${p.duration}${g ? ` (getrackt: ${g})` : ''}`;
-              }),
-            );
+      const shownPlayers = list.players.slice(0, MAX_SHOWN).map((p) => {
+        const g = p.groups.join(', ');
+        return `${p.name} – ${p.duration}${g ? ` (getrackt: ${g})` : ''}`;
+      });
+      const cut = list.players.length - shownPlayers.length;
+      if (list.players.length === 0) text = 'Niemand online.';
+      else if (cardModes(chat).cards) {
+        const cols = columns(shownPlayers);
+        fields = cols.fields;
+        text = cut + cols.dropped > 0 ? moreLine(cut + cols.dropped) : '';
+      } else text = fit(shownPlayers, cut);
       const stale = now() - list.at > STALE_MS;
       footer = stale ? `Letzter Stand ${hhmm(list.at)}` : `Battlemetrics ${hhmm(list.at)}`;
       tone = stale ? 'warning' : 'info';
@@ -106,7 +136,9 @@ export function createPlayers(opts: {
 
     const cards = cardModes(chat).cards;
     const content = cards ? '' : [title, text, ...(footer ? [footer] : [])].join('\n');
-    const extra = cards ? { cards: fitCards([{ title, text, ...(footer && { footer }), tone }]) } : undefined;
+    const extra = cards
+      ? { cards: fitCards([{ title, text, ...(fields && { fields }), ...(footer && { footer }), tone }]) }
+      : undefined;
     const key = JSON.stringify([content, extra]);
 
     // Neu senden nur, wenn die gemerkte Nachricht fehlt, der Kanal oder die Darstellung wechselt
