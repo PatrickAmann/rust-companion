@@ -54,6 +54,7 @@ function setup(caps: string[] = ['cards', 'buttons']) {
     now: () => T0,
     timeZone: 'Europe/Berlin',
     log: () => {},
+    isStaff: (f) => f === 'staff',
   });
   const add = (entityId: string, type: string, name: string, relayId = 'R1') =>
     db.insert(devices).values({ relayId, entityId, type, name }).run();
@@ -69,7 +70,7 @@ describe('devices', () => {
     const card = t.sent[0]!.extra!.cards![0]!;
     expect(card.fields).toContainEqual({ name: 'Zustand', value: 'aus' });
     expect(card.footer).toBe('Gerät 1');
-    expect(t.sent[0]!.extra!.buttons![0]!.map((b) => b.id)).toEqual(['geraet:1:an', 'geraet:1:name']);
+    expect(t.sent[0]!.extra!.buttons![0]!.map((b) => b.id)).toEqual(['geraet:1:an']);
     await t.dev.tick();
     expect(t.edits).toHaveLength(0);
     const before = t.link.requests.length;

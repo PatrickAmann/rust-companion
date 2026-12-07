@@ -194,6 +194,7 @@ export function createApp(opts: AppOptions): App {
     now,
     timeZone: opts.timeZone ?? 'Europe/Berlin',
     log,
+    isStaff: (fingerprint) => isStaff(fingerprint),
   });
   const devicesTick = () => (closing ? Promise.resolve() : devices.tick());
   const eventsTick = () => (closing ? Promise.resolve() : events.tick());

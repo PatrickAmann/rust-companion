@@ -41,6 +41,10 @@ export interface Button {
   style?: 'normal' | 'primary' | 'danger';
   icon?: string;
   disabled?: true;
+  /** Texteingabe beim Druck (Fähigkeit `buttonInputs`); höchstens eines von `input` und `confirm` */
+  input?: { label: string; placeholder?: string; maxLength: number; value?: string };
+  /** Bestätigungs-Rückfrage vor dem Druck (Fähigkeit `buttonInputs`) */
+  confirm?: { text: string; label?: string };
 }
 
 export interface Interaction {
@@ -50,6 +54,8 @@ export interface Interaction {
   buttonId: string;
   /** Fingerprint des Drückenden */
   user: string;
+  /** eingegebener Text bei Buttons mit `input` */
+  value?: string;
 }
 
 export type MemberRole = 'admin' | 'moderator' | 'user' | 'guest';

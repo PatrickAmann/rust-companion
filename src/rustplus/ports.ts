@@ -92,8 +92,15 @@ export function neutral(text: string, max: number): string {
 
 /** Text für Anzeige und Speicherung: eine druckbare Zeile, höchstens `max` Zeichen */
 export function printable(text: string, max: number): string {
-  return text
-    .replace(/[\p{C}\s]+/gu, ' ')
-    .trim()
-    .slice(0, max);
+  return clipUnits(text.replace(/[\p{C}\s]+/gu, ' ').trim(), max);
+}
+
+/** Höchstens `max` UTF-16-Einheiten, ohne ein Surrogatpaar zu teilen */
+export function clipUnits(text: string, max: number): string {
+  let out = '';
+  for (const ch of text) {
+    if (out.length + ch.length > max) break;
+    out += ch;
+  }
+  return out;
 }
