@@ -4,7 +4,7 @@ import type { ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
 import { accounts, rustState, serverPlayers, servers as serversTable } from './db/schema.js';
 import type { Log } from './log.js';
-import { printable, type HistoryEntry, type PushNotification } from './rustplus/ports.js';
+import { neutral, type HistoryEntry, type PushNotification } from './rustplus/ports.js';
 import type { ServerLink } from './servers.js';
 
 const DUPLICATE_MS = 10_000;
@@ -61,8 +61,6 @@ export function createAlarms(opts: {
     hourCycle: 'h23',
   });
   const hhmm = (ms: number) => timeFormat.format(ms);
-  /** Fremdtext: eine druckbare Zeile ohne wirksame Erwähnung (`<@…>`) */
-  const safe = (text: string, max: number) => printable(text, max).replaceAll('<@', '<\u200b@');
   const failed = (what: string) => (e: unknown) => log('alarm', `${what} fehlgeschlagen: ${String(e)}`);
 
   const counted = new Map<string, Counted>();
@@ -74,11 +72,11 @@ export function createAlarms(opts: {
   let aliveTimer: NodeJS.Timeout | undefined;
 
   const serverName = (relayId: string, fallback: unknown) =>
-    safe(
+    neutral(
       db.select().from(serversTable).where(eq(serversTable.relayId, relayId)).get()?.name ??
         (typeof fallback === 'string' ? fallback : ''),
       100,
-    ) || safe(relayId, 100);
+    ) || neutral(relayId, 100);
 
   const writeAlive = () => {
     const value = String(now());
@@ -109,7 +107,7 @@ export function createAlarms(opts: {
         .filter((a) => holders.has(a.fingerprint) || a.fingerprint === extra)
         .map((a) => a.fingerprint);
     }
-    const names = team?.filter((m) => m.online).map((m) => safe(m.name, 50)) ?? [];
+    const names = team?.filter((m) => m.online).map((m) => neutral(m.name, 50)) ?? [];
     return { fingerprints, online: team ? (names.length ? names.join(', ') : 'niemand') : 'unbekannt' };
   }
 
@@ -160,8 +158,8 @@ export function createAlarms(opts: {
   function handlePush(account: Account, p: PushNotification, t: number): void {
     const relayId = typeof p.body.id === 'string' ? p.body.id : '';
     if (!relayId) return log('alarm', 'Alarm-Push ohne Server-ID ignoriert');
-    const title = safe(p.title, 100);
-    const text = safe(p.message, 300);
+    const title = neutral(p.title, 100);
+    const text = neutral(p.message, 300);
     if (t - missedAt <= MISSED_DUPLICATE_MS && missed.some((m) => m.key === JSON.stringify([relayId, title, text]))) {
       return;
     }
@@ -213,7 +211,7 @@ export function createAlarms(opts: {
     async test(relayId, name) {
       const { fingerprints, online } = await mentions(relayId);
       const content = body(
-        `TEST – Raid-Alarm: Test auf ${safe(name, 100)}`,
+        `TEST – Raid-Alarm: Test auf ${neutral(name, 100)}`,
         'Das ist ein Test, kein Angriff.',
         now(),
         fingerprints,
@@ -233,8 +231,8 @@ export function createAlarms(opts: {
               account,
               at: e.at,
               relayId: e.body.id as string,
-              title: safe(e.title, 100),
-              text: safe(e.message, 300),
+              title: neutral(e.title, 100),
+              text: neutral(e.message, 300),
               name: e.body.name,
             })),
         )

@@ -6,7 +6,7 @@ import type { ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
 import { bmServers, bmTracked } from './db/schema.js';
 import type { Log } from './log.js';
-import { printable } from './rustplus/ports.js';
+import { neutral } from './rustplus/ports.js';
 
 const SEARCH_RETRY_MS = 10 * 60_000;
 const UNAVAILABLE_BASE_MS = 60_000;
@@ -14,16 +14,19 @@ const UNAVAILABLE_MAX_MS = 15 * 60_000;
 const STALE_MS = 5 * 60_000;
 const PLAYER_LINES = 40;
 const MATCHES_SHOWN = 5;
+/** Reine Ziffern darunter sind Listennummern, darüber BM-Spieler-IDs */
+const MAX_LIST_NUMBER = 100_000;
 const DEFAULT_GROUP = 'Allgemein';
 const NOT_CONFIGURED = 'Battlemetrics ist nicht eingerichtet';
 
 type Row = typeof bmTracked.$inferSelect;
-type Problem = 'UNAUTHORIZED' | 'RATE_LIMITED' | 'UNAVAILABLE';
+type Problem = 'UNAUTHORIZED' | 'RATE_LIMITED' | 'UNAVAILABLE' | 'MAPPING_UNKNOWN';
 
 const PROBLEM_TEXT: Record<Problem, string> = {
   UNAUTHORIZED: 'Token abgelehnt',
   RATE_LIMITED: 'Limit erreicht',
   UNAVAILABLE: 'nicht erreichbar',
+  MAPPING_UNKNOWN: 'zugeordneter Server unbekannt, neu setzen mit `!rust bm <id>`',
 };
 
 interface Snapshot {
@@ -36,6 +39,8 @@ interface Snapshot {
 }
 
 export interface BmModule {
+  /** Erledigt, sobald alle laufenden Abrufe fertig sind (für `App.stop`) */
+  settled(): Promise<void>;
   /** Holt einmal die Daten (siehe `App.bmPoll`) */
   poll(): Promise<void>;
   /** Zeile für `!rust status` */
@@ -57,6 +62,9 @@ function splitRef(args: string): { ref: string; rest: string } {
   return { ref, rest: rest.join(' ') };
 }
 
+/** Gruppenname ohne umschließende Anführungszeichen */
+const unquote = (text: string) => /^"(.*)"$/s.exec(text.trim())?.[1]?.trim() ?? text.trim();
+
 /** Name unter `items`: erst gleich ohne Groß/Klein, sonst Teilstring */
 function matchName<T>(items: T[], name: (t: T) => string, wanted: string): T[] {
   const w = wanted.toLowerCase();
@@ -77,8 +85,7 @@ export function createBm(opts: {
 }): BmModule {
   const { db, bm, chat, active, isStaff, channelFor, formatDuration, now, log } = opts;
 
-  /** Fremdtext: eine druckbare Zeile ohne wirksame Erwähnung (`<@…>`) */
-  const safe = (text: string, max = 64) => printable(text, max).replaceAll('<@', '<​@');
+  const safe = (text: string, max = 64) => neutral(text, max);
 
   let snapshot: Snapshot | undefined;
   /** erste Sichtung von Spielern ohne bekannten Sitzungsbeginn */
@@ -103,18 +110,34 @@ export function createBm(opts: {
     log('bm', next ? `${PROBLEM_TEXT[next]}: ${detail}` : 'wieder erreichbar');
   }
 
-  function fail(e: unknown): void {
+  /** Setzt Zustand und Pause für einen Fehler (unerwartete Fehler zählen als `UNAVAILABLE`); liefert den Zustand */
+  function fail(e: unknown): Problem {
     const t = now();
-    if (!(e instanceof BattlemetricsError)) throw e;
-    if (e.code === 'RATE_LIMITED') {
+    const detail = e instanceof Error ? e.message : String(e);
+    if (e instanceof BattlemetricsError && e.code === 'RATE_LIMITED') {
       pausedUntil = t + (e.retryAfterMs ?? UNAVAILABLE_BASE_MS);
-      return setProblem('RATE_LIMITED', e.message);
+      setProblem('RATE_LIMITED', detail);
+      return 'RATE_LIMITED';
     }
-    if (e.code === 'UNAUTHORIZED') return setProblem('UNAUTHORIZED', e.message);
+    if (e instanceof BattlemetricsError && e.code === 'UNAUTHORIZED') {
+      setProblem('UNAUTHORIZED', detail);
+      return 'UNAUTHORIZED';
+    }
+    if (e instanceof BattlemetricsError && e.code === 'NOT_FOUND') {
+      // Zuordnung zeigt auf einen unbekannten Server: feste Pause, kein Backoff
+      pausedUntil = t + UNAVAILABLE_BASE_MS;
+      setProblem('MAPPING_UNKNOWN', detail);
+      return 'MAPPING_UNKNOWN';
+    }
     pausedUntil = t + Math.min(UNAVAILABLE_BASE_MS * 2 ** unavailableCount, UNAVAILABLE_MAX_MS);
     unavailableCount += 1;
-    setProblem('UNAVAILABLE', e.message);
+    setProblem('UNAVAILABLE', detail);
+    return 'UNAVAILABLE';
   }
+
+  /** Läuft gerade eine `Retry-After`-Pause? Dann ruft nichts bei Battlemetrics an. */
+  const limited = () => problem === 'RATE_LIMITED' && now() < pausedUntil;
+  const LIMITED_TEXT = `Battlemetrics: ${PROBLEM_TEXT.RATE_LIMITED}`;
 
   async function announce(text: string): Promise<void> {
     const channelId = channelFor();
@@ -134,6 +157,8 @@ export function createBm(opts: {
       const rs = groupsOf(p.id);
       if (rs.length === 0) continue;
       if (previous && !before.has(p.id)) messages.push(`Login: ${p.name} (${label(rs)})`);
+      // Auch ohne Logout-Meldung (z. B. nach Neustart) bleibt „offline seit“ aktuell
+      db.update(bmTracked).set({ lastSeen: next.at }).where(eq(bmTracked.bmPlayerId, p.id)).run();
       const oldName = rs[0]!.name;
       if (oldName !== p.name) {
         messages.push(`Namenswechsel: ${oldName} → ${p.name} (${label(rs)})`);
@@ -240,6 +265,7 @@ export function createBm(opts: {
 
   return {
     poll,
+    settled: () => queue,
 
     statusLine() {
       if (!bm) return 'Battlemetrics: nicht eingerichtet';
@@ -263,14 +289,13 @@ export function createBm(opts: {
       if (!isStaff(author)) return 'Die Zuordnung setzen nur Admins und Moderatoren.';
       const id = parseBmServerRef(text);
       if (!id) return 'unbekannt: keine BM-Server-ID oder URL';
+      if (limited()) return LIMITED_TEXT;
       let found;
       try {
         found = await bm.server(id);
       } catch (e) {
         if (e instanceof BattlemetricsError && e.code === 'NOT_FOUND') return 'unbekannt: Server nicht gefunden';
-        if (!(e instanceof BattlemetricsError)) throw e;
-        fail(e);
-        return `Battlemetrics: ${PROBLEM_TEXT[e.code === 'NOT_FOUND' ? 'UNAVAILABLE' : e.code]}`;
+        return `Battlemetrics: ${PROBLEM_TEXT[fail(e)]}`;
       }
       const name = safe(found.server.name, 100);
       db.insert(bmServers)
@@ -278,6 +303,7 @@ export function createBm(opts: {
         .onConflictDoUpdate({ target: bmServers.relayId, set: { bmId: id, name } })
         .run();
       log('bm', `Server ${server.name} von Hand zugeordnet: Battlemetrics ${id}`);
+      // Eine Limit-Pause gilt weiter (oben geprüft); andere Pausen enden mit der neuen Zuordnung
       pausedUntil = 0;
       await poll();
       return `zugeordnet: ${name} (ID ${id})`;
@@ -302,24 +328,24 @@ export function createBm(opts: {
       const server = active();
       if (!server) return 'kein Server gekoppelt';
       const { ref, rest } = splitRef(args);
-      if (!ref) return 'Aufruf: `!rust track <Name, Nummer oder BM-Spieler-ID> [<Gruppe>]`';
+      if (!ref)
+        return 'Aufruf: `!rust track <Name, Nummer oder BM-Spieler-ID> [<Gruppe>]` (Namen mit Leerzeichen in "…"; Zahlen unter 100000 sind Listennummern, kleinere BM-IDs nur per URL)';
       const s = data();
       const mapping = mappingOf(server.relayId);
       let target: { id: string; name: string; lastSeen: number | null };
-      const number = /^\d+$/.test(ref) ? Number(ref) : 0;
-      const listed = number >= 1 && s ? s.players[number - 1] : undefined;
-      if (listed) {
+      if (/^\d+$/.test(ref) && Number(ref) < MAX_LIST_NUMBER) {
+        const listed = s?.players[Number(ref) - 1];
+        if (!listed) return 'nicht gefunden';
         target = { id: listed.id, name: listed.name, lastSeen: null };
       } else if (parseBmPlayerRef(ref)) {
         if (!mapping) return 'kein Server zugeordnet';
+        if (limited()) return LIMITED_TEXT;
         try {
           const status = await bm.player(parseBmPlayerRef(ref)!, mapping.bmId);
           target = { id: status.id, name: safe(status.name), lastSeen: status.online ? null : status.lastSeen };
         } catch (e) {
-          if (!(e instanceof BattlemetricsError)) throw e;
-          if (e.code === 'NOT_FOUND') return 'nicht gefunden';
-          fail(e);
-          return `Battlemetrics: ${PROBLEM_TEXT[e.code]}`;
+          if (e instanceof BattlemetricsError && e.code === 'NOT_FOUND') return 'nicht gefunden';
+          return `Battlemetrics: ${PROBLEM_TEXT[fail(e)]}`;
         }
       } else {
         if (!s) return reason();
@@ -328,7 +354,7 @@ export function createBm(opts: {
         if ('text' in pick) return pick.text;
         target = { id: pick.one.id, name: pick.one.name, lastSeen: null };
       }
-      const wanted = safe(rest || DEFAULT_GROUP, 32) || DEFAULT_GROUP;
+      const wanted = safe(unquote(rest) || DEFAULT_GROUP, 32) || DEFAULT_GROUP;
       const groupKey = wanted.toLowerCase();
       const groupName = db.select().from(bmTracked).where(eq(bmTracked.groupKey, groupKey)).get()?.groupName ?? wanted;
       const added = db
@@ -345,15 +371,15 @@ export function createBm(opts: {
       const text = args.trim();
       const words = text.split(/\s+/);
       if (words.length >= 2 && words[words.length - 1]!.toLowerCase() === 'alle') {
-        const group = safe(words.slice(0, -1).join(' '), 32);
+        const group = safe(unquote(words.slice(0, -1).join(' ')), 32);
         const removed = db.delete(bmTracked).where(eq(bmTracked.groupKey, group.toLowerCase())).returning().all();
         if (removed.length === 0) return 'nicht gefunden';
         return `Gruppe ${removed[0]!.groupName} entfernt (${removed.length} Spieler)`;
       }
       const { ref, rest } = splitRef(text);
       if (!ref)
-        return 'Aufruf: `!rust untrack <Name, Nummer oder BM-Spieler-ID> [<Gruppe>]` oder `!rust untrack <Gruppe> alle`';
-      const groupKey = safe(rest, 32).toLowerCase();
+        return 'Aufruf: `!rust untrack <Name, Nummer oder BM-Spieler-ID> [<Gruppe>]` oder `!rust untrack <Gruppe> alle` (Namen mit Leerzeichen in "…")';
+      const groupKey = safe(unquote(rest), 32).toLowerCase();
       const rows = trackedRows();
       const number = /^\d+$/.test(ref) ? Number(ref) : 0;
       let hits: Row[];

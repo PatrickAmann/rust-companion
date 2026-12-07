@@ -3,6 +3,8 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { BattlemetricsApi } from '../src/battlemetrics/api.js';
+import { neutral } from '../src/rustplus/ports.js';
 import { BattlemetricsError, type Battlemetrics, type BmOnlinePlayer } from '../src/battlemetrics/ports.js';
 import { createBm } from '../src/bm.js';
 import type { ChatPort } from '../src/chat.js';
@@ -78,4 +80,78 @@ describe('bm', () => {
     expect(mod.statusLine()).toBe('Battlemetrics: Limit erreicht (letzter Stand vor 2 min)');
     expect(logs.filter((l) => l.startsWith('bm: Limit'))).toHaveLength(1);
   });
+
+  it('Limit-Pause gilt auch für Befehle: keine Anfrage', async () => {
+    const { mod, clock, state } = setup();
+    await mod.poll();
+    state.error = new BattlemetricsError('RATE_LIMITED', 'limit', 600_000);
+    clock.t += 60_000;
+    await mod.poll();
+    const calls = state.calls;
+    expect(await mod.bm('a', '42')).toBe('Battlemetrics: Limit erreicht');
+    expect(await mod.track('https://www.battlemetrics.com/players/9')).toBe('Battlemetrics: Limit erreicht');
+    expect(state.calls).toBe(calls);
+  });
+
+  it('Zahl unter 100000 ist Listennummer: passt sie nicht, „nicht gefunden“ ohne Anfrage', async () => {
+    const { mod, state } = setup();
+    expect(await mod.track('3')).toBe('nicht gefunden');
+    state.players = [{ id: '1', name: 'Anna', sessionStart: null }];
+    await mod.poll();
+    const calls = state.calls;
+    expect(await mod.track('41')).toBe('nicht gefunden');
+    expect(state.calls).toBe(calls);
+  });
+
+  it('unerwarteter Fehler zählt als „nicht erreichbar“, eine Log-Zeile', async () => {
+    const { mod, clock, logs, state } = setup();
+    state.error = new TypeError('kaputt') as unknown as BattlemetricsError;
+    await mod.poll();
+    clock.t += 10 * 60_000;
+    await mod.poll();
+    expect(mod.statusLine()).toBe('Battlemetrics: nicht erreichbar');
+    expect(logs.filter((l) => l.startsWith('bm: nicht erreichbar'))).toHaveLength(1);
+  });
+
+  it('unbekannter zugeordneter Server: eigener Grund mit Hinweis', async () => {
+    const { mod, state } = setup();
+    state.error = new BattlemetricsError('NOT_FOUND', 'weg');
+    await mod.poll();
+    expect(mod.statusLine()).toContain('zugeordneter Server unbekannt');
+    expect(mod.statusLine()).toContain('!rust bm <id>');
+  });
+
+  it('Gruppenname in Anführungszeichen ohne die Zeichen', async () => {
+    const { mod, state } = setup();
+    state.players = [{ id: '1', name: 'Anna', sessionStart: null }];
+    await mod.poll();
+    expect(await mod.track('1 "Raid Team"')).toBe('getrackt: Anna (Gruppe Raid Team)');
+    expect(mod.untrack('"Raid Team" alle')).toBe('Gruppe Raid Team entfernt (1 Spieler)');
+  });
+
+  it('settled wartet auf laufenden Abruf', async () => {
+    const { mod } = setup();
+    const run = mod.poll();
+    await mod.settled();
+    await run;
+  });
+});
+
+describe('neutral', () => {
+  it('entschärft Erwähnungen und kürzt', () => {
+    expect(neutral('a\n<@5>', 10)).toBe('a <\u200b@5>');
+    expect(neutral('abcdef', 3)).toBe('abc');
+  });
+});
+
+describe('BattlemetricsApi ungültige Antworten', () => {
+  const api = (body: unknown) =>
+    new BattlemetricsApi('t', (async () => new Response(JSON.stringify(body))) as unknown as typeof fetch);
+  it.each([null, [], { data: null }, { data: { id: '1' }, included: 'x' }, { data: { id: '1' }, included: {} }])(
+    'UNAVAILABLE für %j',
+    async (body) => {
+      await expect(api(body).server('1')).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+      await expect(api(body).player('1', '2')).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+    },
+  );
 });

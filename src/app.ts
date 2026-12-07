@@ -593,7 +593,7 @@ export function createApp(opts: AppOptions): App {
       // Laufende Kopplungen höchstens 5 s abwarten, bevor `main` die Datenbank schließt
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([
-        Promise.all(chains.values()),
+        Promise.all([...chains.values(), battlemetrics.settled()]),
         new Promise((resolve) => {
           timer = setTimeout(resolve, STOP_WAIT_MS);
         }),

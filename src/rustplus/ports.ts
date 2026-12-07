@@ -85,6 +85,11 @@ export function codeFromInput(input: string): string {
   return trimmed;
 }
 
+/** Fremdtext ohne wirksame Erwähnung: wie `printable`, `<@` wird mit unsichtbarem Zeichen entschärft */
+export function neutral(text: string, max: number): string {
+  return printable(text, max).replaceAll('<@', '<\u200b@');
+}
+
 /** Text für Anzeige und Speicherung: eine druckbare Zeile, höchstens `max` Zeichen */
 export function printable(text: string, max: number): string {
   return text

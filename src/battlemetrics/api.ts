@@ -21,6 +21,13 @@ interface Document {
   included?: Resource[];
 }
 
+/** `included` der Antwort; fehlt es, ist es leer, ein anderer Typ ist eine ungültige Antwort */
+function included(doc: Document): Resource[] {
+  if (doc.included === undefined) return [];
+  if (!Array.isArray(doc.included)) throw new BattlemetricsError('UNAVAILABLE', 'Unerwartete Antwort');
+  return doc.included.filter((r): r is Resource => typeof r === 'object' && r !== null);
+}
+
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const time = (v: unknown) => {
@@ -93,11 +100,16 @@ export class BattlemetricsApi implements Battlemetrics {
       throw new BattlemetricsError('NOT_FOUND', `Battlemetrics kennt das nicht (HTTP ${res.status})`);
     }
     if (!res.ok) throw new BattlemetricsError('UNAVAILABLE', `Battlemetrics-Fehler (HTTP ${res.status})`);
+    let doc: unknown;
     try {
-      return (await res.json()) as Document;
+      doc = await res.json();
     } catch {
       throw new BattlemetricsError('UNAVAILABLE', 'Battlemetrics lieferte keine lesbare Antwort');
     }
+    if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) {
+      throw new BattlemetricsError('UNAVAILABLE', 'Unerwartete Antwort');
+    }
+    return doc as Document;
   }
 
   async searchServers(name: string): Promise<BmServer[]> {
@@ -108,7 +120,7 @@ export class BattlemetricsApi implements Battlemetrics {
   async server(id: string): Promise<{ server: BmServer; players: BmOnlinePlayer[] }> {
     const doc = await this.get(`/servers/${encodeURIComponent(id)}?include=player`);
     if (!doc.data || Array.isArray(doc.data)) throw new BattlemetricsError('UNAVAILABLE', 'Unerwartete Antwort');
-    const players = (doc.included ?? [])
+    const players = included(doc)
       .filter((r) => r.type === 'player')
       .map((r) => ({ id: str(r.id), name: str(r.attributes?.name), sessionStart: time(r.attributes?.updatedAt) }));
     return { server: toServer(doc.data), players };
@@ -117,7 +129,7 @@ export class BattlemetricsApi implements Battlemetrics {
   async player(id: string, serverId: string): Promise<BmPlayerStatus> {
     const doc = await this.get(`/players/${encodeURIComponent(id)}?include=server&fields[server]=name`);
     if (!doc.data || Array.isArray(doc.data)) throw new BattlemetricsError('UNAVAILABLE', 'Unerwartete Antwort');
-    const seen = (doc.included ?? []).find((r) => r.type === 'server' && r.id === serverId);
+    const seen = included(doc).find((r) => r.type === 'server' && r.id === serverId);
     return {
       id: str(doc.data.id) || id,
       name: str(doc.data.attributes?.name),
