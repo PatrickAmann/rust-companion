@@ -134,7 +134,7 @@ export class PiscordChat implements ChatPort {
   async send(
     channelId: number,
     content: string,
-    extra?: { cards?: Card[]; alarm?: boolean; buttons?: Button[][] },
+    extra?: { cards?: Card[]; alarm?: boolean; buttons?: Button[][]; attachments?: string[] },
   ): Promise<number> {
     if (!this.bot) throw new Error('nicht verbunden');
     const payload = {
@@ -142,9 +142,15 @@ export class PiscordChat implements ChatPort {
       content,
       ...(extra?.cards && { cards: extra.cards }),
       ...(extra?.buttons && { buttons: extra.buttons as ButtonDto[][] }),
+      ...(extra?.attachments && { attachments: extra.attachments }),
       ...(extra?.alarm && { priority: 'alarm' as const }),
     };
     return (await this.bot.request('message.send', payload)).id;
+  }
+
+  async upload(channelId: number, file: { name: string; mime: string; data: Uint8Array }): Promise<string> {
+    if (!this.bot) throw new Error('nicht verbunden');
+    return this.bot.upload(channelId, file);
   }
 
   async edit(

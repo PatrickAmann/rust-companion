@@ -24,6 +24,9 @@ class FakeChat implements ChatPort {
     this.sent.push({ channelId, content });
     return this.sent.length;
   }
+  async upload(): Promise<string> {
+    return 'upload';
+  }
   async edit(): Promise<void> {}
   async delete(): Promise<void> {}
   async openDm(): Promise<number> {

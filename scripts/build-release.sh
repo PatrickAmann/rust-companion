@@ -25,7 +25,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 pkg="$stage/$name"
 mkdir -p "$pkg/deploy"
-cp -r dist drizzle proto "$pkg/"
+cp -r dist drizzle proto assets "$pkg/"
 cp package.json pnpm-lock.yaml LICENSE "$pkg/"
 cp deploy/rust-companion@.service deploy/install.sh deploy/README.md "$pkg/deploy/"
 echo "$version" >"$pkg/VERSION"
@@ -43,6 +43,13 @@ rm -f "$pkg/node_modules/.modules.yaml" # contains a timestamp
 sqlite="$pkg/node_modules/better-sqlite3"
 find "$sqlite/prebuilds" -type f ! -name linux-x64.node -delete
 (cd "$pkg" && node -e "new (require('better-sqlite3'))(':memory:').close()")
+
+# Keep only the @napi-rs/canvas binary for linux-x64 (glibc) and make sure it loads.
+for dir in "$pkg"/node_modules/.pnpm/@napi-rs+canvas-*; do
+  [[ $dir == *@napi-rs+canvas-linux-x64-gnu@* ]] || rm -rf "$dir"
+done
+find "$pkg/node_modules/@napi-rs/canvas/node_modules/@napi-rs" -mindepth 1 -maxdepth 1 ! -name 'canvas-linux-x64-gnu' -exec rm -rf {} + 2>/dev/null || true
+(cd "$pkg" && node -e "require('@napi-rs/canvas').createCanvas(1, 1)")
 
 mkdir -p "$out"
 # Reproducible archive: sorted entries, fixed owner, commit time as mtime, no gzip timestamp.

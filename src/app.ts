@@ -13,6 +13,7 @@ import { createLog } from './log.js';
 import { createServerLink } from './servers.js';
 import { createDevices } from './devices.js';
 import { createEvents } from './events.js';
+import { createMap } from './map.js';
 import { createTeam } from './team.js';
 import { createTeamChat } from './teamchat.js';
 import {
@@ -57,6 +58,8 @@ export interface App {
   teamTick(): Promise<void>;
   /** Meldet Ereignisse der Kartenmarker (Cargo Ship, Heli, Chinook, Oil-Rig-Kisten) im Kanal `events`; `main.ts` ruft es alle 15 s auf */
   eventsTick(): Promise<void>;
+  /** Hält im Kanal `info` ein Kartenbild aktuell (neu senden, altes löschen); `main.ts` ruft es alle 5 min auf, die App nach `connected` und Serverwechsel */
+  mapTick(): Promise<void>;
   /** Hält im Kanal `geraete` je Gerät des aktiven Servers eine Karte aktuell; `main.ts` ruft es alle 60 s auf, die App nach `connected`, Serverwechsel und Geräte-Kopplung */
   devicesTick(): Promise<void>;
   /** Kanal der Rolle: ausdrückliche Zuordnung, sonst sichtbarer Kanal `rust-<rolle>`, sonst `undefined` */
@@ -78,6 +81,7 @@ const PLAYERS_COMMAND = /^!rust players(?!\S)/i;
 const TRACK_COMMAND = /^!rust track(?!\S)/i;
 const UNTRACK_COMMAND = /^!rust untrack(?!\S)/i;
 const TRACKED_COMMAND = /^!rust tracked(?!\S)/i;
+const MAP_COMMAND = /^!rust karte(?!\S)/i;
 const DEVICES_COMMAND = /^!rust geraete(?!\S)/i;
 const DEVICE_COMMAND = /^!rust geraet(?!\S)/i;
 const DEVICE_ARGS = /^!rust geraet\s+(\d+)\s+(name|entfernen)(?!\S)\s*([\s\S]*)$/i;
@@ -120,6 +124,7 @@ export function createApp(opts: AppOptions): App {
       void infoTick().catch(failed('Info-Karte'));
       void teamTick().catch(failed('Team'));
       void devicesTick().catch(failed('Geräte'));
+      void mapTick().catch(failed('Karte'));
     },
     onBroadcast: (b) => {
       devices.broadcast(b);
@@ -197,6 +202,16 @@ export function createApp(opts: AppOptions): App {
     isStaff: (fingerprint) => isStaff(fingerprint),
   });
   const devicesTick = () => (closing ? Promise.resolve() : devices.tick());
+  const mapModule = createMap({
+    db,
+    chat,
+    servers,
+    channelFor: () => channelFor('info'),
+    now,
+    timeZone: opts.timeZone ?? 'Europe/Berlin',
+    log,
+  });
+  const mapTick = () => (closing ? Promise.resolve() : mapModule.tick());
   const eventsTick = () => (closing ? Promise.resolve() : events.tick());
 
   let status = 'connecting';
@@ -453,6 +468,7 @@ export function createApp(opts: AppOptions): App {
       infoTick().catch(failed('Info-Karte'));
       teamTick().catch(failed('Team'));
       devicesTick().catch(failed('Geräte'));
+      mapTick().catch(failed('Karte'));
       return reply(m.channelId, `Server ${name} ist jetzt aktiv`);
     }
     const list = servers.list();
@@ -619,6 +635,9 @@ export function createApp(opts: AppOptions): App {
               ),
       };
     }
+    if (MAP_COMMAND.test(text)) {
+      return { ownChain: false, task: () => mapModule.command(m.channelId).catch(failed('Karte')) };
+    }
     if (LINK_COMMAND.test(text)) return { ownChain: true, task: () => handleLink(m) };
     if (UNLINK_COMMAND.test(text)) return { ownChain: true, task: () => handleUnlink(m) };
     if (ACCOUNTS_COMMAND.test(text)) return { ownChain: false, task: () => handleAccounts(m) };
@@ -774,6 +793,7 @@ export function createApp(opts: AppOptions): App {
     teamTick,
     eventsTick,
     devicesTick,
+    mapTick,
     channelFor,
   };
 }

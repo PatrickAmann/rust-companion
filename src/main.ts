@@ -16,6 +16,7 @@ const INFO_INTERVAL_MS = 60_000;
 const TEAM_INTERVAL_MS = 15_000;
 const EVENTS_INTERVAL_MS = 15_000;
 const DEVICES_INTERVAL_MS = 60_000;
+const MAP_INTERVAL_MS = 5 * 60_000;
 
 let config;
 try {
@@ -78,6 +79,9 @@ const devicesTick = () =>
   app.devicesTick().catch((e: unknown) => log('devices', `Aktualisierung fehlgeschlagen: ${String(e)}`));
 const devicesTimer = setInterval(() => void devicesTick(), DEVICES_INTERVAL_MS);
 
+const mapTick = () => app.mapTick().catch((e: unknown) => log('map', `Aktualisierung fehlgeschlagen: ${String(e)}`));
+const mapTimer = setInterval(() => void mapTick(), MAP_INTERVAL_MS);
+
 let stopping = false;
 async function shutdown(code: number): Promise<never> {
   stopping = true;
@@ -87,6 +91,7 @@ async function shutdown(code: number): Promise<never> {
   clearInterval(teamTimer);
   clearInterval(eventsTimer);
   clearInterval(devicesTimer);
+  clearInterval(mapTimer);
   try {
     await app.stop();
     db.$client.close();
@@ -118,6 +123,7 @@ app.start().then(
     void infoTick();
     void teamTick();
     void devicesTick();
+    void mapTick();
   },
   (e: unknown) => {
     if (stopping) return;
