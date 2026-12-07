@@ -1,0 +1,1 @@
+ALTER TABLE `accounts` ADD `push_ids` text DEFAULT '[]' NOT NULL;

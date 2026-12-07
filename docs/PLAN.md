@@ -106,6 +106,10 @@ Folgepunkte aus PSC-0014 (Details in Piscords `docs/specs/PSC-0014-bot-paket.md`
 3. `@piscord/bot`: zweites `connect()` bei bestehender Verbindung öffnet einen zweiten Socket.
 4. Test mit knapper Zeitmarge (Upload-Zeitgrenze).
 
+## Vorgemerkt / Offen (rust-companion)
+
+- Restgrenze Push-Empfang (RCP-0002): `listen` nutzt `@liamcottle/push-receiver` für die MCS-Verbindung. `stop()` während eines `checkIn`-Wiederholversuchs der Bibliothek endet erst, wenn Google wieder erreichbar ist (Wiederholung ohne Obergrenze und ohne Abbruchmöglichkeit); danach wird die Verbindung sofort geschlossen, empfangen wird nichts mehr. Die Registrierung (`register`) ist davon nicht betroffen: sie läuft in `src/rustplus/fcm.ts` mit `fetch` und 60-s-Abbruch.
+
 ## Offene Fragen an Patrick
 
 - Lizenz: eigenes Projekt unter welcher Lizenz? (GPL nur nötig, wenn wir RustPlusPlus-Code übernehmen.)

@@ -33,10 +33,11 @@ Außerhalb des Gerüsts (geprüft 2026-12-06):
 
 - Rust+-Spike: `cd spikes/rustplus && corepack pnpm typecheck` (~1 s); Ablauf in `spikes/rustplus/README.md`
 - A2S-Abfrage: `python3 -I tools/a2s_probe.py <ip:queryport>` (wenige Sekunden je Server)
+- Rust+-Kopplung per DM (`!rust link`, `!rust unlink`, `!rust accounts`): Token und Push-Zugangsdaten stehen nur in der Tabelle `accounts` (Datenordner), nie in Chat oder Log. Je Kopplung stehen die letzten 200 Push-IDs in `accounts.push_ids` und gehen beim Start an Google (`persistentIds`); `@liamcottle/push-receiver` hat keine Typen (Einbindung per `createRequire`, wie im Spike). Der echte Facepunch-Weg ist nicht automatisiert testbar.
 
 ## Repo-Layout
 
-- `src/main.ts` Prozess (Konfiguration, Signale, Exit-Codes) · `src/app.ts` Bot-Logik (`createApp`) · `src/chat.ts` `ChatPort` · `src/piscord-chat.ts` `ChatPort` über `@piscord/bot` · `src/config.ts` Umgebungsvariablen · `src/db/` Drizzle-Schema und `openDb`
+- `src/main.ts` Prozess (Konfiguration, Signale, Exit-Codes) · `src/app.ts` Bot-Logik (`createApp`) · `src/chat.ts` `ChatPort` · `src/piscord-chat.ts` `ChatPort` über `@piscord/bot` · `src/config.ts` Umgebungsvariablen · `src/log.ts` Log-Zeilen (`log(area, text)`) · `src/db/` Drizzle-Schema (`accounts`) und `openDb` · `src/rustplus/` Ports (`ports.ts`) und echte Umsetzung gegen Facepunch/FCM/Expo (`facepunch.ts`)
 - `drizzle/` Migrationen (eingecheckt) · `vendor/` `@piscord/bot`-Tarball · `deploy/` systemd-Vorlage und Installationsanleitung · `scripts/` Hilfsskripte · `spikes/`, `tools/` Experimente (nicht in Lint/Format/tsc)
 
 ## Specs

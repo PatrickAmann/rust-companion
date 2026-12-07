@@ -13,6 +13,8 @@ export class PiscordChat implements ChatPort {
   private bot: PiscordBot | undefined;
   private readonly messageListeners: ((m: ChatMessage) => void)[] = [];
   private readonly statusListeners: ((s: string) => void)[] = [];
+  private readonly dmChannels = new Set<number>();
+  private readonly names = new Map<string, string>();
 
   constructor(private readonly opts: PiscordChatOptions) {}
 
@@ -31,9 +33,25 @@ export class PiscordChat implements ChatPort {
       if (error) this.opts.log?.('piscord', `${error.code}: ${error.message}`);
       for (const cb of this.statusListeners) cb(status);
     });
+    bot.on('welcome', (w) => {
+      this.dmChannels.clear();
+      for (const c of w.channels) if (c.kind === 'dm') this.dmChannels.add(c.id);
+      for (const m of w.members) this.names.set(m.fingerprint, m.nickname);
+    });
+    bot.on('channel.created', (c) => {
+      if (c.kind === 'dm') this.dmChannels.add(c.id);
+    });
+    bot.on('channel.deleted', (c) => this.dmChannels.delete(c.channelId));
+    bot.on('member.updated', (m) => this.names.set(m.fingerprint, m.nickname));
     bot.on('message.created', (m) => {
       if (m.author === bot.fingerprint) return;
-      const msg: ChatMessage = { channelId: m.channelId, messageId: m.id, author: m.author, content: m.content };
+      const msg: ChatMessage = {
+        channelId: m.channelId,
+        messageId: m.id,
+        author: m.author,
+        content: m.content,
+        dm: this.dmChannels.has(m.channelId),
+      };
       for (const cb of this.messageListeners) cb(msg);
     });
     await bot.connect();
@@ -46,5 +64,16 @@ export class PiscordChat implements ChatPort {
   async send(channelId: number, content: string): Promise<void> {
     if (!this.bot) throw new Error('nicht verbunden');
     await this.bot.request('message.send', { channelId, content });
+  }
+
+  async openDm(fingerprint: string): Promise<number> {
+    if (!this.bot) throw new Error('nicht verbunden');
+    const channel = await this.bot.request('dm.open', { fingerprint });
+    this.dmChannels.add(channel.id);
+    return channel.id;
+  }
+
+  memberName(fingerprint: string): string | undefined {
+    return this.names.get(fingerprint);
   }
 }
