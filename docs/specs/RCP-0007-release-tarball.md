@@ -1,11 +1,12 @@
 ---
 id: RCP-0007
 title: Release als Tarball über GitHub, Installation auf dem Piscord-Host
-status: ready
+status: in-progress
 type: chore
 priority: 1
 depends_on: []
 created: 2026-12-07
+started: 2026-12-07
 ---
 
 # RCP-0007: Release als Tarball über GitHub, Installation auf dem Piscord-Host
@@ -64,3 +65,31 @@ Deploy-Spec planen
 - `better-sqlite3` (13.0.3) bringt ein natives Modul mit, das an die ABI der Node-Hauptversion gebunden ist. Der Tarball passt daher nur zu der Node-Hauptversion, mit der er gebaut wurde (derzeit 22, `engines.node >= 22`).
 - Das Repo ist öffentlich (geprüft 2026-12-07). Ein Release-Tag veröffentlicht den Tarball. Vor dem ersten Tag wird gefragt, wie bei piscord-releases. `package.json` hat `license: UNLICENSED`; die Lizenzfrage steht offen in `docs/PLAN.md`.
 - Bisher gibt es keine Workflows unter `.github/workflows`.
+
+## Schnittstelle RCP-0007-release
+
+**Tarball bauen: `scripts/build-release.sh [<ausgabeordner>]`** (Standard `release/`, in `.gitignore`, Lint und Format)
+
+- Baut aus dem Arbeitsbaum (`pnpm install --frozen-lockfile`, `pnpm build`) und schreibt `<ausgabeordner>/rust-companion-<version>-linux-x64.tar.gz` plus `….tar.gz.sha256` im Format von `sha256sum` (`<hash>  <dateiname>`); `<version>` aus `package.json`.
+- Inhalt: ein Ordner `rust-companion-<version>/` mit `dist/`, `drizzle/`, `proto/`, `node_modules/` (nur Produktions-Abhängigkeiten, `better-sqlite3` für linux-x64 und die Node-Hauptversion des Builds), `package.json`, `LICENSE`, `VERSION` (z. B. `0.1.0`), `NODE_MAJOR` (Hauptversion des bauenden Node, z. B. `22`), `deploy/rust-companion@.service`, `deploy/install.sh`, `deploy/README.md`. Keine `src/`, `test/`, Entwicklungs-Abhängigkeiten, `vendor/`.
+- Exit 0 bei Erfolg, sonst ungleich 0.
+
+**Release-Workflow: `.github/workflows/release.yml`**
+
+- Auslöser: Push eines Tags `v*`. Prüft `v<package.json-Version>` = Tag, sonst Abbruch ohne Release. Node 22, pnpm über corepack.
+- Läuft `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (ohne `RC_TEST_PISCORD_REPO`), dann `scripts/build-release.sh`. Danach ein GitHub-Release zum Tag mit den Assets `rust-companion-<version>-linux-x64.tar.gz`, `….sha256` und `install.sh` (Kopie von `deploy/install.sh`, fester Name, damit `releases/latest/download/install.sh` funktioniert).
+- Zusätzlich `workflow_dispatch`: dieselben Prüfungen und derselbe Build, das Ergebnis als Actions-Artefakt, kein Release, kein Tag.
+
+**Installieren/aktualisieren: `deploy/install.sh`** (bash, als root)
+
+- `install.sh`: neueste Version aus den GitHub-Releases von `PatrickAmann/rust-companion`. `install.sh --version <x.y.z>`: diese Version. `install.sh <datei.tar.gz>`: lokale Datei; liegt `<datei>.sha256` daneben, wird sie geprüft.
+- Bei Downloads wird die `.sha256` mitgeladen und geprüft. Abweichung, Download-Fehler, fehlendes Node oder falsche Hauptversion (`node -p process.versions.node` gegen `NODE_MAJOR` im Tarball): Meldung auf stderr (bei Node mit Verweis auf `deploy/README.md`), Exit 1, an der bestehenden Installation ändert sich nichts. Falsche Aufrufe: Exit 2.
+- Node: `RC_NODE`, sonst `command -v node`. Die Unit `/etc/systemd/system/rust-companion@.service` wird aus der Vorlage mit dem absoluten Pfad dieses Node in `ExecStart` geschrieben (`ExecStart=<node> /opt/rust-companion/dist/main.js`).
+- Programm nach `/opt/rust-companion/` (ersetzt den bisherigen Inhalt vollständig, erst nach erfolgreichem Entpacken und Prüfen). Legt bei Bedarf den Systembenutzer `rust-companion`, `/etc/rust-companion/` (root, 0700) und `/var/lib/rust-companion/` (Benutzer `rust-companion`, 0700) an. Vorhandene Dateien unter `/etc/rust-companion/` und `/var/lib/rust-companion/` bleiben unverändert.
+- Danach `systemctl daemon-reload` und `systemctl restart` für jede laufende Instanz `rust-companion@*.service`; Ausgabe nennt installierte Version und neu gestartete Instanzen. Exit 0.
+- Für Tests ohne root und ohne Netz: `RC_INSTALL_ROOT` (Präfix für alle Zielpfade; gesetzt → kein Benutzer anlegen, kein `chown`), `RC_SYSTEMCTL` (statt `systemctl`), `RC_RELEASE_URL` (Basis-URL statt `https://github.com/PatrickAmann/rust-companion/releases`; Download `…/download/v<version>/<datei>`, neueste Version über `…/latest/download/…` bzw. die GitHub-API, vom Implementierer festzulegen und hier nachzutragen).
+
+**Tests**
+
+- `test/rcp-0007-install.test.ts`: `deploy/install.sh` mit `RC_INSTALL_ROOT` in einem Temp-Ordner, nachgebautem kleinen Tarball, Fake-`systemctl` und Fake-Node (`RC_NODE`): Erstinstallation, Update ohne Änderung an env-Datei und Datenordner, Prüfsummen-Abweichung und falsche Node-Hauptversion brechen ohne Änderung ab, Neustart nur laufender Instanzen, Unit mit Node-Pfad.
+- Build: `scripts/build-release.sh` einmal von Hand (Orchestrator), Inhalt des Tarballs prüfen, Programm aus dem entpackten Tarball mit `--help`/Konfigurationsfehler starten (Exit 2).
