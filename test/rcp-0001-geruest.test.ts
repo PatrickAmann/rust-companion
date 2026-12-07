@@ -29,6 +29,13 @@ class FakeChat implements ChatPort {
   memberName(): string | undefined {
     return undefined;
   }
+  channels() {
+    return [];
+  }
+  memberRole() {
+    return undefined;
+  }
+  onChannels() {}
   onMessage(cb: (m: ChatMessage) => void) {
     this.msgCbs.push(cb);
   }

@@ -1,5 +1,5 @@
 import { PiscordBot } from '@piscord/bot';
-import type { ChatMessage, ChatPort } from './chat.js';
+import type { ChatChannel, ChatMessage, ChatPort, MemberRole } from './chat.js';
 
 export interface PiscordChatOptions {
   url: string;
@@ -15,11 +15,37 @@ export class PiscordChat implements ChatPort {
   private readonly statusListeners: ((s: string) => void)[] = [];
   private readonly dmChannels = new Set<number>();
   private readonly names = new Map<string, string>();
+  private readonly roles = new Map<string, MemberRole>();
+  private readonly channelList = new Map<number, { position: number; channel: ChatChannel }>();
+  private readonly channelListeners: (() => void)[] = [];
 
   constructor(private readonly opts: PiscordChatOptions) {}
 
   onMessage(cb: (m: ChatMessage) => void): void {
     this.messageListeners.push(cb);
+  }
+
+  onChannels(cb: () => void): void {
+    this.channelListeners.push(cb);
+  }
+
+  channels(): ChatChannel[] {
+    return [...this.channelList.values()]
+      .sort((a, b) => a.position - b.position || a.channel.id - b.channel.id)
+      .map((e) => e.channel);
+  }
+
+  memberRole(fingerprint: string): MemberRole | undefined {
+    return this.roles.get(fingerprint);
+  }
+
+  private setChannel(c: { id: number; name: string; kind: 'text' | 'voice' | 'dm'; position: number }): void {
+    if (c.kind === 'dm') this.dmChannels.add(c.id);
+    else this.channelList.set(c.id, { position: c.position, channel: { id: c.id, name: c.name, kind: c.kind } });
+  }
+
+  private channelsChanged(): void {
+    for (const cb of this.channelListeners) cb();
   }
 
   onStatus(cb: (s: string) => void): void {
@@ -35,14 +61,35 @@ export class PiscordChat implements ChatPort {
     });
     bot.on('welcome', (w) => {
       this.dmChannels.clear();
-      for (const c of w.channels) if (c.kind === 'dm') this.dmChannels.add(c.id);
-      for (const m of w.members) this.names.set(m.fingerprint, m.nickname);
+      this.channelList.clear();
+      for (const c of w.channels) this.setChannel(c);
+      for (const m of w.members) {
+        this.names.set(m.fingerprint, m.nickname);
+        this.roles.set(m.fingerprint, m.role);
+      }
+      this.channelsChanged();
     });
-    bot.on('channel.created', (c) => {
-      if (c.kind === 'dm') this.dmChannels.add(c.id);
+    for (const event of ['channel.created', 'channel.updated'] as const) {
+      bot.on(event, (c) => {
+        this.setChannel(c);
+        this.channelsChanged();
+      });
+    }
+    bot.on('channels.reordered', (r) => {
+      this.dmChannels.clear();
+      this.channelList.clear();
+      for (const c of r.channels) this.setChannel(c);
+      this.channelsChanged();
     });
-    bot.on('channel.deleted', (c) => this.dmChannels.delete(c.channelId));
-    bot.on('member.updated', (m) => this.names.set(m.fingerprint, m.nickname));
+    bot.on('channel.deleted', (c) => {
+      this.dmChannels.delete(c.channelId);
+      this.channelList.delete(c.channelId);
+      this.channelsChanged();
+    });
+    bot.on('member.updated', (m) => {
+      this.names.set(m.fingerprint, m.nickname);
+      this.roles.set(m.fingerprint, m.role);
+    });
     bot.on('message.created', (m) => {
       if (m.author === bot.fingerprint) return;
       const msg: ChatMessage = {
