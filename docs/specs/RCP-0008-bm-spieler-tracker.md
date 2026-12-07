@@ -186,6 +186,12 @@ Echte Umsetzung: `new BattlemetricsApi(token, fetchImpl = fetch)` gegen `https:/
 - Die Logout-Dauer ist die Zeit vom Sitzungsbeginn bis zum Abruf, der den Logout feststellt. Ist der Beginn unbekannt, zählt die Zeit seit dem ersten Sehen.
 - Log-Zeile ohne Events-Kanal: `bm: <Meldungstext> (kein Events-Kanal)`.
 - `!rust track <BM-ID oder URL>`: liefert `player()` `NOT_FOUND`, lautet die Antwort „nicht gefunden“. Bei anderen Fehlern kommt der Grund aus der Status-Zeile.
+- Nach dem Review (2026-12-07):
+  - Bei `!rust track` sind reine Ziffern unter 100000 immer Listennummern. Passt die Nummer nicht in die Liste oder gibt es noch keine, lautet die Antwort „nicht gefunden“, ohne Anfrage. Ab 100000 gilt die Zahl als BM-Spieler-ID. Kleinere BM-IDs gehen nur per URL.
+  - Namen und Gruppen mit Leerzeichen stehen in `"…"`, z. B. `!rust track "Name mit Leerzeichen" "Raid Team"` oder `!rust untrack "Raid Team" alle`.
+  - Während einer Limit-Pause lösen auch Befehle keine Anfrage aus. Die Antwort lautet dann „Battlemetrics: Limit erreicht“. Eine manuelle Zuordnung hebt die Pause nicht auf.
+  - „offline seit“ zählt höchstens ab dem letzten erfolgreichen Abruf, bei dem der Spieler online war, auch über Neustarts hinweg.
+  - Liefert Battlemetrics für den zugeordneten Server `NOT_FOUND`, lautet der Grund „zugeordneter Server unbekannt“, mit Hinweis auf `!rust bm <id>`.
 - Tracker gelten für die BM-Spieler-ID, unabhängig vom Server. Ausgewertet werden sie immer gegen den BM-Server des aktiven Rust-Servers. `!rust unlink` ändert an den Trackern nichts.
 
 **Tests**
