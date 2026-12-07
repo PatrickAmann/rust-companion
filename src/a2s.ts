@@ -90,13 +90,15 @@ export class UdpA2s implements A2s {
           finish(e as Error);
         }
       };
-      // Verbunden nimmt der Socket nur Antworten von `host:port` an
-      socket.connect(port, host, () =>
+      // Verbunden nimmt der Socket nur Antworten von `host:port` an. Ohne Callback an `connect`,
+      // sonst landet ein Verbindungsfehler nicht als 'error' bei `finish`, und `send` wirft unbehandelt.
+      socket.once('connect', () =>
         ask(SINGLE, (reply) => {
           if (reply[0] !== CHALLENGE_CODE) return result(reply);
           ask(reply.subarray(1, 5), result);
         }),
       );
+      socket.connect(port, host);
     });
   }
 }
