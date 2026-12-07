@@ -87,9 +87,30 @@ Deploy-Spec planen
 - Node: `RC_NODE`, sonst `command -v node`. Die Unit `/etc/systemd/system/rust-companion@.service` wird aus der Vorlage mit dem absoluten Pfad dieses Node in `ExecStart` geschrieben (`ExecStart=<node> /opt/rust-companion/dist/main.js`).
 - Programm nach `/opt/rust-companion/` (ersetzt den bisherigen Inhalt vollständig, erst nach erfolgreichem Entpacken und Prüfen). Legt bei Bedarf den Systembenutzer `rust-companion`, `/etc/rust-companion/` (root, 0700) und `/var/lib/rust-companion/` (Benutzer `rust-companion`, 0700) an. Vorhandene Dateien unter `/etc/rust-companion/` und `/var/lib/rust-companion/` bleiben unverändert.
 - Danach `systemctl daemon-reload` und `systemctl restart` für jede laufende Instanz `rust-companion@*.service`; Ausgabe nennt installierte Version und neu gestartete Instanzen. Exit 0.
-- Für Tests ohne root und ohne Netz: `RC_INSTALL_ROOT` (Präfix für alle Zielpfade; gesetzt → kein Benutzer anlegen, kein `chown`), `RC_SYSTEMCTL` (statt `systemctl`), `RC_RELEASE_URL` (Basis-URL statt `https://github.com/PatrickAmann/rust-companion/releases`; Download `…/download/v<version>/<datei>`, neueste Version über `…/latest/download/…` bzw. die GitHub-API, vom Implementierer festzulegen und hier nachzutragen).
+- Für Tests ohne root und ohne Netz: `RC_INSTALL_ROOT` (Präfix für alle Zielpfade; gesetzt → kein Benutzer anlegen, kein `chown`), `RC_SYSTEMCTL` (statt `systemctl`), `RC_RELEASE_URL` (Basis-URL statt `https://github.com/PatrickAmann/rust-companion/releases`; Download `…/download/v<version>/<datei>`, neueste Version: der Weiterleitung von `<base>/latest` auf `<base>/tag/v<version>` folgen, ohne GitHub-API und jq).
+
+**Nachträge aus der Umsetzung**
+
+- Meldungen englisch auf stderr mit Präfix `install.sh: `; Exit 2 nur bei falschem Aufruf (`usage: install.sh [--version <x.y.z> | <file.tar.gz>]`), sonst Exit 1. Erfolg: `rust-companion <v> installed to /opt/rust-companion (Node <version>, <pfad>)` und `Restarted: <instanzen>` bzw. `No running instances restarted`.
+- Node: Pfad nur aus `A-Z a-z 0-9 / . _ + -`, nicht unter `/home`, `/root`, `/run/user`, `/tmp`, `/var/tmp` (Unit-Härtung); Versionsprüfung ohne `RC_INSTALL_ROOT` als Dienstbenutzer (`runuser`).
+- Hinweise mit Exit 0: Drop-in mit eigenem `ExecStart` unter `rust-companion@*.service.d/` (wird nicht gelöscht), lokale Datei ohne `.sha256`.
+- Ein Lauf zur Zeit (`flock` auf `/opt/.rust-companion.lock`); Temp-Ordner unter `/opt`, Tausch über `.new`/`.old`, Wiederherstellung nach Abbruch. Schlägt ein Neustart fehl, werden die übrigen trotzdem neu gestartet, danach Exit 1 mit Liste.
+- Workflow: Job `build` (`contents: read`), Job `publish` (`contents: write`) nur bei `push` eines Tags `v*`; `gh release create --verify-tag --generate-notes`; `concurrency` je Ref.
 
 **Tests**
 
 - `test/rcp-0007-install.test.ts`: `deploy/install.sh` mit `RC_INSTALL_ROOT` in einem Temp-Ordner, nachgebautem kleinen Tarball, Fake-`systemctl` und Fake-Node (`RC_NODE`): Erstinstallation, Update ohne Änderung an env-Datei und Datenordner, Prüfsummen-Abweichung und falsche Node-Hauptversion brechen ohne Änderung ab, Neustart nur laufender Instanzen, Unit mit Node-Pfad.
 - Build: `scripts/build-release.sh` einmal von Hand (Orchestrator), Inhalt des Tarballs prüfen, Programm aus dem entpackten Tarball mit `--help`/Konfigurationsfehler starten (Exit 2).
+
+## Umsetzung
+
+**2026-12-07 – Code gemergt, Release und piscord-test offen**
+
+- Einheit `RCP-0007-release` (chore, ein Implementierer, zwei Fix-Runden): `scripts/build-release.sh`, `.github/workflows/release.yml`, `deploy/install.sh`, Unit-Vorlage mit Node-Pfad, englische `deploy/README.md`, `README.md`, `CLAUDE.md`. Tests: `test/rcp-0007-install.test.ts` (23; Gegenproben der Fix-Runden auf dem jeweils alten Stand rot: 6 bzw. 3).
+- Review (opus): zweimal APPROVE ohne must-fix; umgesetzt wurden alle should-fix (Drop-in-Hinweis, Node-Pfad unter /home, Aufräumen nach Abbruch, veraltetes `dist/`, kein Release bei `workflow_dispatch`, Filter- und Prüfsummen-Tests) und die meisten nits.
+- Build (gemessen vom Implementierer): Tarball ~14 MB, nur `better-sqlite3`-Prebuild linux-x64, entpacktes `dist/main.js` startet (Exit 2 ohne Konfiguration), better-sqlite3 lädt.
+- Auf `ship/RCP-0007`: Format, Lint, Typecheck Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 272/272 grün.
+- Offen:
+  - Erster Release-Tag `v0.1.0` (öffentlich, nur nach OK), dabei Workflow erstmals real; danach piscord-test umstellen (Akzeptanzkriterium) und Spec auf `done`.
+  - Tarball nicht bitgenau reproduzierbar: pnpm-Shims in `node_modules/**/.bin` enthalten den Pfad des Build-Ordners, dazu `.pnpm-workspace-state-v1.json`; zur Laufzeit unerheblich.
+  - Action-Versionen (`@v4`) nicht auf aktuelle Majors gehoben, nicht per SHA gepinnt; `runuser`-Zweig und https-Optionen nur von Hand geprüft.
