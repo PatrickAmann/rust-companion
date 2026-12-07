@@ -28,6 +28,10 @@ export function createTeamChat(opts: {
   let sent: { steamId: string; text: string; at: number }[] = [];
   let queue: Promise<void> = Promise.resolve();
 
+  const prune = (t: number) => {
+    sent = sent.filter((s) => t - s.at <= ECHO_MS);
+  };
+
   const send = async (m: ChatMessage, text: string): Promise<void> => {
     if (!servers.connected()) {
       const line = servers.statusLines().find((l) => l.startsWith('Rust+: '));
@@ -36,6 +40,7 @@ export function createTeamChat(opts: {
       return;
     }
     // vor der Anfrage merken: das Echo kann vor der Antwort eintreffen
+    prune(now());
     const entry = { steamId: servers.playerId() ?? '', text, at: now() };
     sent.push(entry);
     try {
@@ -54,7 +59,7 @@ export function createTeamChat(opts: {
       const steamId = String(msg.steamId ?? '');
       const raw = String(msg.message ?? '');
       const t = now();
-      sent = sent.filter((s) => t - s.at <= ECHO_MS);
+      prune(t);
       const echo = sent.findIndex((s) => s.steamId === steamId && s.text === raw);
       if (echo >= 0) {
         sent.splice(echo, 1);
