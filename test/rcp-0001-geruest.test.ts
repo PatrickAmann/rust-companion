@@ -116,7 +116,7 @@ describe('RCP-0001 !rust status', () => {
   it('[AK Befehl] andere Nachrichten und andere !rust-Unterbefehle bekommen keine Antwort', async () => {
     const { chat } = await setup();
     chat.status('connected');
-    for (const text of ['hallo', '', 'status', '!rust', '!rust help', '!rust statusx', 'bitte !rust status', '!ping']) {
+    for (const text of ['hallo', '', 'status', '!rust foo', '!rust help me', '!rust statusx', 'bitte !rust status', '!ping']) {
       chat.say(text);
     }
     await sleep(50);

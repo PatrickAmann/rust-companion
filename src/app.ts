@@ -5,6 +5,7 @@ import type { Db } from './db/index.js';
 import type { A2s } from './a2s.js';
 import { createAlarms } from './alarms.js';
 import { cardModes, fitCards, lineField } from './cards.js';
+import { helpCards, helpText } from './help.js';
 import type { Battlemetrics } from './battlemetrics/ports.js';
 import { createBm } from './bm.js';
 import { channelRoles, accounts, serverPlayers } from './db/schema.js';
@@ -65,6 +66,7 @@ export interface App {
 
 type Account = typeof accounts.$inferSelect;
 
+const HELP_COMMAND = /^!rust(?:\s+(?:help|hilfe))?\s*$/i;
 const STATUS_COMMAND = /^!rust status(?!\S)/i;
 const LINK_COMMAND = /^!rust link(?!\S)/i;
 const UNLINK_COMMAND = /^!rust unlink(?!\S)/i;
@@ -519,6 +521,18 @@ export function createApp(opts: AppOptions): App {
     return channelByName(role, channels)?.id;
   }
 
+  async function handleHelp(m: ChatMessage): Promise<void> {
+    const channels = chat.channels();
+    const help = {
+      bm: opts.bm !== undefined,
+      channels: CHANNEL_ROLES.map((role) => {
+        const id = channelFor(role);
+        return { role, name: channels.find((c) => c.id === id)?.name };
+      }),
+    };
+    return cardModes(chat).cards ? replyCards(m.channelId, helpCards(help)) : reply(m.channelId, helpText(help));
+  }
+
   async function handleSetup(m: ChatMessage): Promise<void> {
     if (m.dm) return reply(m.channelId, '`!rust setup` geht nur in einem Kanal, nicht in einer DM.');
     const words = m.content.trim().slice('!rust setup'.length).toLowerCase().split(/\s+/).filter(Boolean);
@@ -619,6 +633,7 @@ export function createApp(opts: AppOptions): App {
               ),
       };
     }
+    if (HELP_COMMAND.test(text)) return { ownChain: false, task: () => handleHelp(m) };
     if (LINK_COMMAND.test(text)) return { ownChain: true, task: () => handleLink(m) };
     if (UNLINK_COMMAND.test(text)) return { ownChain: true, task: () => handleUnlink(m) };
     if (ACCOUNTS_COMMAND.test(text)) return { ownChain: false, task: () => handleAccounts(m) };
