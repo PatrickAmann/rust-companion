@@ -1,12 +1,13 @@
 ---
 id: RCP-0017
 title: Befehlsübersicht `!rust help`
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: []
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0017: Befehlsübersicht `!rust help`
@@ -48,3 +49,12 @@ Wo finde ich: Die Karte, die Playerliste und die anderen Features?
 **Tests**
 
 - Einheit: `helpCards`/`helpText` mit und ohne BM, mit fehlenden und zugeordneten Kanälen; jeder Befehl genau einmal, Admin-Markierung an den richtigen Befehlen; App: `!rust`, `!rust help`, `!rust HILFE` im Kanal und per DM, Karte und Text; `!rust foo` ohne Antwort; Grenzen der Karten eingehalten.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0017-hilfe`: `src/help.ts` (`helpCards`/`helpText`), Befehl in `src/app.ts` (`handleHelp`, Kanalnamen über `neutral(name, 64)`).
+- Tests: Tester `test/rcp-0017-hilfe.test.ts`; Implementierer `test/rcp-0017-impl-help.test.ts`; `test/rcp-0001-geruest.test.ts` an die gewollte Änderung angepasst (`!rust`/`!rust help` antworten jetzt; geprüft wird die Stille bei `!rust foo`/`!rust help me`).
+- Review (opus): Runde 1 REQUEST_CHANGES (Format-Check rot, Kanalnamen ungefiltert, missverständliche Zeile zu `!rust bm`); Runde 2 (Delta) APPROVE. Offen (nit): Test für zugeordneten, aber unsichtbaren Kanal; Sammelsatz „Der Bot schreibt dort selbst“.
+- Auf `ship/RCP-0017`: Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 921/921 grün.
