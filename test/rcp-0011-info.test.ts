@@ -74,6 +74,9 @@ class FakeChat {
   capabilities?: () => ReadonlySet<string>;
   /** Nachrichten-IDs, die „gelöscht“ sind: Bearbeiten wirft */
   deleted = new Set<number>();
+  /** Nachrichten-IDs mit beliebigem Piscord-Fehlercode beim Bearbeiten */
+  editErrors = new Map<number, string>();
+  sendDelay = 0;
   channelList: { id: number; name: string; kind: 'text' | 'voice' }[] = [
     { id: CH, name: 'allgemein', kind: 'text' },
     { id: INFO, name: 'rust-info', kind: 'text' },
@@ -90,11 +93,14 @@ class FakeChat {
   async connect() {}
   async close() {}
   async send(channelId: number, content: string, extra?: Extra) {
+    if (this.sendDelay) await sleep(this.sendDelay);
     const id = this.id++;
     this.sent.push({ id, channelId, content, ...(extra ? { extra } : {}) });
     return id;
   }
   async edit(messageId: number, content: string, extra?: Extra) {
+    const code = this.editErrors.get(messageId);
+    if (code) throw Object.assign(new Error(code), { code });
     if (this.deleted.has(messageId)) throw Object.assign(new Error('NOT_FOUND'), { code: 'NOT_FOUND' });
     this.edits.push({ messageId, content, ...(extra ? { extra } : {}) });
     const m = this.sent.find((s) => s.id === messageId);
@@ -199,13 +205,18 @@ class FakeRelay {
   infos: Record<string, Record<string, unknown>> = {};
   defaultInfo: Record<string, unknown> = { ...INFO_DEFAULT };
   time: Record<string, unknown> = { ...TIME_DEFAULT };
+  autoConnect = true;
+  failInfo: Error | null = null;
+  failTime: Error | null = null;
   connect(opts: Conn['opts'], events: Conn['events']) {
     const c: Conn = { opts, events, requests: [], closed: 0 };
     this.conns.push(c);
-    queueMicrotask(() => events.status('connected'));
+    if (this.autoConnect) queueMicrotask(() => events.status('connected'));
     return {
       request: async (body: Record<string, unknown>) => {
         c.requests.push(body);
+        if ('getInfo' in body && this.failInfo) throw this.failInfo;
+        if ('getTime' in body && this.failTime) throw this.failTime;
         if ('getInfo' in body) return { seq: 1, info: this.infos[opts.serverId] ?? this.defaultInfo };
         if ('getTime' in body) return { seq: 2, time: this.time };
         if ('getTeamInfo' in body) {
@@ -285,6 +296,7 @@ interface BootOpts {
   logs?: string[];
   deleted?: number[];
   timeZone?: string;
+  noAutoConnect?: boolean;
 }
 async function boot(o: BootOpts = {}) {
   const time = { t: o.t ?? T0 };
@@ -298,6 +310,7 @@ async function boot(o: BootOpts = {}) {
   if (o.noInfoChannel) chat.channelList = chat.channelList.filter((c) => c.id !== INFO);
   const push = new FakePush();
   const relay = new FakeRelay();
+  if (o.noAutoConnect) relay.autoConnect = false;
   const app = createApp({
     chat,
     version: '1.0.0',
@@ -773,5 +786,191 @@ describe('RCP-0011-info Neutralisierung', () => {
     expect(leistung).toBeDefined();
     expect(leistung).not.toContain('<@');
     expect(leistung).toContain('<\u200b@bb:02>');
+  });
+});
+
+/** zuletzt gesendete oder bearbeitete Info-Nachricht dieser Umgebung */
+const latest = (env: Env): Sent | Edit => (env.chat.edits.at(-1) ?? env.chat.sent.at(-1))!;
+const disconnect = async (env: Env, reason = 'server offline') => {
+  env.relay.open()[0]!.events.status('closed', reason);
+  await settle();
+};
+const tickQuiet = async (env: Env) => {
+  await env.app.infoTick().catch(() => {});
+  await settle();
+};
+
+describe('RCP-0011-info Klarstellungen: Fußzeile, Neu senden, Darstellung', () => {
+  it('[Klarstellung Fußzeile] ohne Verbindung bleibt „Letzter Stand“ bei der Zeit des Stands, nicht des Ticks', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await firstInfo(env);
+    await disconnect(env);
+    env.time.t += 10 * 60 * SEC;
+    await tick(env);
+    const card = cardOf(latest(env));
+    expect(card.footer).toBe('Letzter Stand 11:00');
+    expect(card.tone).toBe('warning');
+  });
+
+  it('[Klarstellung Fußzeile] ohne jeden Stand (Neustart ohne Verbindung): „Letzter Stand: keiner“', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await firstInfo(env);
+    await env.app.stop();
+    const env2 = await boot({ caps: CARDS, file: env.file, noAutoConnect: true });
+    await settle();
+    await tickQuiet(env2);
+    expect(cardOf(latest(env2)).footer).toBe('Letzter Stand: keiner');
+  });
+
+  it('[Klarstellung Fußzeile] Textmodus ohne Stand: letzte Zeile „Letzter Stand: keiner“', async () => {
+    const env = await boot();
+    await pairing(env);
+    await firstInfo(env);
+    await env.app.stop();
+    const env2 = await boot({ file: env.file, noAutoConnect: true });
+    await settle();
+    await tickQuiet(env2);
+    expect(latest(env2).content.split('\n').at(-1)).toBe('Letzter Stand: keiner');
+  });
+
+  it('[Klarstellung Neu senden] Bearbeiten wirft FORBIDDEN: neue Nachricht', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    const first = await firstInfo(env);
+    env.chat.editErrors.set(first.id, 'FORBIDDEN');
+    await tick(env);
+    expect(env.chat.msgs(INFO)).toHaveLength(2);
+  });
+
+  it('[Klarstellung Neu senden] Bearbeiten wirft NOT_FOUND: neue Nachricht', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    const first = await firstInfo(env);
+    env.chat.editErrors.set(first.id, 'NOT_FOUND');
+    await tick(env);
+    expect(env.chat.msgs(INFO)).toHaveLength(2);
+  });
+
+  it.each(['TIMEOUT', 'RATE_LIMITED'])(
+    '[Klarstellung Neu senden] Bearbeiten wirft %s: keine neue Nachricht, nächster Tick bearbeitet dieselbe',
+    async (code) => {
+      const env = await boot({ caps: CARDS });
+      await pairing(env);
+      const first = await firstInfo(env);
+      env.chat.editErrors.set(first.id, code);
+      await tickQuiet(env);
+      await tickQuiet(env);
+      expect(env.chat.msgs(INFO)).toHaveLength(1);
+      expect(env.chat.edits).toEqual([]);
+      env.chat.editErrors.delete(first.id);
+      await tick(env);
+      expect(env.chat.msgs(INFO)).toHaveLength(1);
+      expect(env.chat.edits).toHaveLength(1);
+      expect(env.chat.edits[0]!.messageId).toBe(first.id);
+    },
+  );
+
+  it('[Klarstellung Darstellung] erst Karte, Neustart ohne cards: neue Text-Nachricht, alte Karte nicht als Text bearbeitet', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    const first = await firstInfo(env);
+    await env.app.stop();
+    const env2 = await boot({ caps: ['alarms'], file: env.file });
+    await vi.waitFor(() => expect(env2.relay.open().length).toBeGreaterThan(0));
+    await settle();
+    await tick(env2);
+    expect(env2.chat.edits.filter((e) => e.messageId === first.id)).toEqual([]);
+    const sent = infoMsgs(env2, INFO);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.extra?.cards).toBeUndefined();
+    expect(sent[0]!.content.split('\n')[0]).toBe('Server: RustForNoobs');
+  });
+
+  it('[Klarstellung Darstellung] erst Text, Neustart mit cards: neue Karte, alte Text-Nachricht nicht als Karte bearbeitet', async () => {
+    const env = await boot();
+    await pairing(env);
+    const first = await firstInfo(env);
+    await env.app.stop();
+    const env2 = await boot({ caps: CARDS, file: env.file });
+    await vi.waitFor(() => expect(env2.relay.open().length).toBeGreaterThan(0));
+    await settle();
+    await tick(env2);
+    expect(env2.chat.edits.filter((e) => e.messageId === first.id)).toEqual([]);
+    const sent = infoMsgs(env2, INFO);
+    expect(sent).toHaveLength(1);
+    expect(cardOf(sent[0]!).title).toBe('Server: RustForNoobs');
+  });
+});
+
+describe('RCP-0011-info Klarstellungen: Gleichzeitigkeit, Fehler, Grenzen', () => {
+  it('[Klarstellung gleichzeitige Auslöser] zwei gleichzeitige Ticks ohne gemerkte Nachricht: genau eine Info-Nachricht', async () => {
+    const env = await boot({ caps: CARDS, noInfoChannel: true });
+    await pairing(env);
+    env.chat.channelList.push({ id: INFO, name: 'rust-info', kind: 'text' });
+    env.chat.sendDelay = 15;
+    await Promise.all([env.app.infoTick(), env.app.infoTick()]);
+    await settle();
+    expect(infoMsgs(env, INFO)).toHaveLength(1);
+  });
+
+  it.each([
+    ['getInfo', 'failInfo'],
+    ['getTime', 'failTime'],
+  ] as const)(
+    '[Klarstellung Abruf scheitert] %s scheitert bei bestehender Verbindung: letzter Stand bleibt, Feld Rust+, warning',
+    async (_n, key) => {
+      const env = await boot({ caps: CARDS });
+      await pairing(env);
+      await firstInfo(env);
+      env.relay[key] = new RustPlusError('UNAVAILABLE', 'keine Antwort');
+      await tickQuiet(env);
+      const card = cardOf(latest(env));
+      const f = fieldMap(card);
+      expect(f['Spieler']).toBe('12/100 · Queue 3');
+      expect(f['Karte']).toBe('3.500 · Seed 12.345');
+      expect(f['Rust+']).toBeDefined();
+      expect(card.tone).toBe('warning');
+    },
+  );
+
+  it('[Klarstellung Grenzen] genau bei sunrise gilt Tag: „Nacht in“ bis sunset', async () => {
+    const env = await boot({ caps: CARDS });
+    env.relay.time = { ...TIME_DEFAULT, time: 6 };
+    await pairing(env);
+    expect(fieldMap(cardOf(await firstInfo(env)))['Im Spiel']).toBe('06:00 · Nacht in 30 min');
+  });
+
+  it('[Klarstellung Grenzen] genau bei sunset gilt Nacht: „Tag in“ bis sunrise', async () => {
+    const env = await boot({ caps: CARDS });
+    env.relay.time = { ...TIME_DEFAULT, time: 18 };
+    await pairing(env);
+    expect(fieldMap(cardOf(await firstInfo(env)))['Im Spiel']).toBe('18:00 · Tag in 30 min');
+  });
+
+  it('[Klarstellung Wipe] ohne Verbindung wächst „vor <dauer>“ mit der Uhr', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await firstInfo(env);
+    await disconnect(env);
+    env.time.t += 60 * 60 * SEC;
+    await tick(env);
+    expect(fieldMap(cardOf(latest(env)))['Wipe']).toBe('03.12. 18:30 (vor 89 h 30 min)');
+  });
+
+  it('[AK A2S, Adresse] Battlemetrics ohne IP: keine Adresse, keine A2S-Abfrage, keine Zeile Leistung', async () => {
+    const a2s = new FakeA2s();
+    const bm = new FakeBm();
+    const env = await boot({ caps: CARDS, a2s, bm });
+    await pairing(env);
+    await bmAssigned(env);
+    delete (bm.worlds[BMID]!.server as { ip?: string }).ip;
+    await env.app.bmPoll();
+    await settle();
+    a2s.calls.length = 0;
+    await tick(env);
+    expect(a2s.calls).toEqual([]);
+    expect(fieldNames(cardOf(latest(env)))).not.toContain('Leistung');
   });
 });
