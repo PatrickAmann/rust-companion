@@ -1,12 +1,13 @@
 ---
 id: RCP-0002
 title: Rust+-Account per DM koppeln
-status: in-progress
+status: done
 type: feature
 priority: 1
 depends_on: [RCP-0001]
 created: 2026-12-06
 started: 2026-12-06
+finished: 2026-12-07
 ---
 
 # RCP-0002: Rust+-Account per DM koppeln
@@ -91,4 +92,12 @@ Erst mit Rust-companion weitermachen.
   - nit 3: `stop()` wartet laufende Kopplungen nicht ab, `main` schließt danach die Datenbank (verwaiste Push-Registrierung möglich).
 
 **2026-12-07 – fortgesetzt** (Patrick: „Selbst bauen“ für die Google-Registrierung). Schnittstelle ergänzt: eigene FCM-Registrierung mit Abbruch, keine Blockade durch Port-Aufrufe, Reihenfolge je Mitglied, `stop()` wartet laufende Kopplungen ab.
+
+**2026-12-07 – abgeschlossen**
+
+- Fix-Runde 2: Kette je Mitglied für Befehle mit Netzaufrufen, globale Warteschlange nur für synchrone DB-Phasen und `tick`; eigene FCM-Registrierung (`src/rustplus/fcm.ts`: Firebase-Installation, GCM-Check-in mit von Hand kodiertem Protobuf, `c2dm/register3`) mit gemeinsamer 60-s-Grenze und Abbruch, `@liamcottle/push-receiver` nur noch für den Empfang; `stop()` wartet laufende Kopplungen höchstens 5 s ab. Tester: `test/rcp-0002-account-concurrency.test.ts` (8); Gegenprobe gegen `3aa47bc`: 5 rot, 3 schon grün (Reihenfolge, SteamID-Gleichzeitigkeit, stop bei hängender Kopplung).
+- Review 3 (opus): APPROVE.
+- **Auslegung (Orchestrator, Patrick bitte bestätigen):** `!rust accounts` und `!rust status` lesen nur und laufen außerhalb der Kette des Mitglieds – sie werden auch während einer laufenden Kopplung desselben Mitglieds sofort beantwortet und können deren Antwort überholen (Spec-Sätze „blockiert keine Befehle ohne Port-Aufruf“ vs. „Befehle eines Mitglieds in ihrer Reihenfolge“). `!rust link` bleibt in der Kette.
+- Auf `ship/RCP-0002`: `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm build` Exit 0; `RC_TEST_PISCORD_REPO=/home/debian/projects/private/piscord pnpm test` → 80/80.
+- Offen (nits aus Review 3): `!rust link` außerhalb der Kette führen (wartet sonst hinter hängendem `exchange` desselben Mitglieds); `res.text()` in `facepunch.ts:96` in den try-Block (Abbruch sonst als `DOMException`); `global()` in `app.ts:71` umbenennen; `void unregister(row)` im SteamID-Konflikt abwarten. Echter Google/Facepunch-Weg: Live-Test ausstehend.
 
