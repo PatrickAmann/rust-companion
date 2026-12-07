@@ -53,8 +53,7 @@ const MAPSIZE = 1000;
 // Zuschnitt (RCP-0021): Raster plus Rand von 0,8 Zellen (Zelle = mapSize / floor(mapSize / 146,3)) auf jeder Seite.
 const CELL = MAPSIZE / Math.floor(MAPSIZE / 146.3);
 const PAD = 0.8 * CELL;
-const SRC_SCALE = (SIZE - 2 * MARGIN) / MAPSIZE; // Quellpixel je Meter
-const OUT = Math.round((MAPSIZE + 2 * PAD) * SRC_SCALE); // Ausgabegröße bei quadratischer Eingabe
+const OUT = 2048; // RCP-0024: längste Seite immer 2048 px
 // Weltkoordinate -> Bild: px = (pad + x) * W / (mapSize + 2 pad), py gespiegelt
 const px = (x: number) => ((PAD + x) * OUT) / (MAPSIZE + 2 * PAD);
 const py = (y: number) => OUT - ((PAD + y) * OUT) / (MAPSIZE + 2 * PAD);
@@ -85,6 +84,32 @@ const member = (o: Partial<Member> = {}): Member => ({
 const marker = (kind: Marker['kind'], x = 250, y = 750): Marker => ({ kind, x, y });
 
 describe('RCP-0019-karte renderMap', () => {
+  it('[RCP-0024] Prod-Geometrie (2048/394/3750) ergibt 2048 x 2048', async () => {
+    const o = { jpg: solidJpeg(2048, 2048), width: 2048, height: 2048, oceanMargin: 394, mapSize: 3750 };
+    const img = await decode(await renderMap(base(o)));
+    expect(img.w).toBe(2048);
+    expect(img.h).toBe(2048);
+  });
+
+  it('[RCP-0024] Datei höchstens 2 000 000 Byte auch bei verrauschtem Quellbild', async () => {
+    const c = createCanvas(2048, 2048);
+    const x = c.getContext('2d');
+    const d = x.createImageData(2048, 2048);
+    for (let i = 0; i < d.data.length; i++) d.data[i] = i % 4 === 3 ? 255 : Math.floor(Math.random() * 256);
+    x.putImageData(d, 0, 0);
+    const noisy = await c.encode('jpeg', 95);
+    const out = await renderMap(base({ jpg: noisy, width: 2048, height: 2048, oceanMargin: 394, mapSize: 3750 }));
+    expect(out.length).toBeLessThanOrEqual(2_000_000);
+  });
+
+  it('[RCP-0024] kleiner Ausschnitt wird auf 2048 px hochskaliert', async () => {
+    const img = await decode(
+      await renderMap(base({ jpg: solidJpeg(300, 300), width: 300, height: 300, oceanMargin: 0 })),
+    );
+    expect(img.w).toBe(2048);
+    expect(img.h).toBe(2048);
+  });
+
   it('[AK Bild] Ergebnis ist ein gültiges JPEG in der Größe von Raster plus Rand (höchstens 2048 px)', async () => {
     const out = await renderMap(base());
     expect(out[0]).toBe(0xff);
@@ -98,8 +123,10 @@ describe('RCP-0019-karte renderMap', () => {
 
   it('[AK Bild] nicht quadratisches Bild: Breite und Höhe sind Raster plus Rand', async () => {
     const img = await decode(await renderMap(base({ jpg: solidJpeg(600, 400), width: 600, height: 400 })));
-    expect(img.w).toBe(Math.round((MAPSIZE + 2 * PAD) * ((600 - 2 * MARGIN) / MAPSIZE)));
-    expect(img.h).toBe(Math.round((MAPSIZE + 2 * PAD) * ((400 - 2 * MARGIN) / MAPSIZE)));
+    const cw = (MAPSIZE + 2 * PAD) * ((600 - 2 * MARGIN) / MAPSIZE);
+    const ch = (MAPSIZE + 2 * PAD) * ((400 - 2 * MARGIN) / MAPSIZE);
+    expect(img.w).toBe(2048);
+    expect(img.h).toBe(Math.round((ch * 2048) / cw));
   });
 
   it('[AK Raster] ohne Team und Marker ist das Raster eingezeichnet (Bild unterscheidet sich vom Hintergrund)', async () => {
@@ -137,10 +164,10 @@ describe('RCP-0019-karte renderMap', () => {
     const ref = await decode(await renderMap(base()));
     const one = await decode(await renderMap(base({ team: [member({ name: 'Alice' })] })));
     const two = await decode(await renderMap(base({ team: [member({ name: 'Alice' }), member({ name: 'Alice' })] })));
-    // Der zweite Name liegt unterhalb des ersten (Zeilenhöhe 1,2 * Schrift, mindestens 12 px)
+    // Der zweite Name liegt unterhalb des ersten (Zeilenhöhe 1,3 * Schrift; Fenster für Ausgabegröße 2048 px)
     let below = 0;
-    for (let y = Math.round(py(750)) + 12; y < Math.round(py(750)) + 40; y++) {
-      for (let x = Math.round(px(250)) + 10; x < Math.round(px(250)) + 70; x++) {
+    for (let y = Math.round(py(750)) + 24; y < Math.round(py(750)) + 80; y++) {
+      for (let x = Math.round(px(250)) + 20; x < Math.round(px(250)) + 140; x++) {
         const i = (y * two.w + x) * 4;
         if (Math.abs(two.data[i]! - one.data[i]!) + Math.abs(two.data[i + 1]! - one.data[i + 1]!) > 60) below++;
       }
@@ -174,7 +201,7 @@ describe('RCP-0019-karte renderMap', () => {
     const ref = await decode(await renderMap(base()));
     const on = await decode(await renderMap(base({ team: [member({ online: true })] })));
     const off = await decode(await renderMap(base({ team: [member({ online: false })] })));
-    expect(changed(ref, off, px(250), py(750), 20)).toBeGreaterThan(0);
+    expect(changed(ref, off, px(250), py(750), 60)).toBeGreaterThan(0);
     expect(changed(ref, off, px(250), py(750), 0)).toBe(0);
     expect(changed(ref, on, px(250), py(750), 0)).toBe(1);
   });
@@ -252,7 +279,7 @@ describe('RCP-0019-karte renderMap', () => {
     expect(changed(ref, img, cx, cy, 3)).toBeGreaterThan(10);
   });
 
-  it('[AK Größe] Bild genau 2048 px wird nicht verkleinert', async () => {
+  it('[AK Größe] Bild genau 2048 px bleibt 2048 px', async () => {
     // cropW = (3600 + 2 * 0,8 * 3600 / 24) * 2000-2*40 / 3600 = 2048 px
     const img = await decode(
       await renderMap(base({ jpg: solidJpeg(2000, 2000), width: 2000, height: 2000, oceanMargin: 40, mapSize: 3600 })),

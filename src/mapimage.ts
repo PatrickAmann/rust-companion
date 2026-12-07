@@ -5,7 +5,8 @@ import { printable } from './rustplus/ports.js';
 import { gridLabel } from './team.js';
 
 const MAX_SIDE = 2048;
-const JPEG_QUALITY = 80;
+const MAX_BYTES = 2_000_000;
+const JPEG_QUALITIES = [80, 70, 60];
 const CELL_METERS = 146.3;
 const FONT = 'DejaVu Sans Bold';
 
@@ -70,7 +71,7 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
   const cropY = input.oceanMargin - padM * sy;
   const cropW = (input.mapSize + 2 * padM) * sx;
   const cropH = (input.mapSize + 2 * padM) * sy;
-  const scale = Math.min(1, MAX_SIDE / Math.max(cropW, cropH));
+  const scale = MAX_SIDE / Math.max(cropW, cropH);
   const W = Math.max(1, Math.round(cropW * scale));
   const H = Math.max(1, Math.round(cropH * scale));
   const kx = W / (input.mapSize + 2 * padM);
@@ -82,6 +83,8 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
   const ctx = canvas.getContext('2d');
   const src = await loadImage(Buffer.from(input.jpg));
   // Bereiche außerhalb des Quellbilds: Meeresfarbe aus der Ecke des Quellbilds
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(src, 0, 0, 1, 1, 0, 0, W, H);
   ctx.drawImage(src, cropX, cropY, cropW, cropH, 0, 0, W, H);
 
@@ -89,7 +92,7 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
   const gridSize = Math.max(12, 0.4 * cellPx);
 
   // Raster: dünne Linien, Beschriftung nur im Rand
-  ctx.lineWidth = 1;
+  ctx.lineWidth = Math.max(1, cellPx / 50);
   ctx.strokeStyle = 'rgba(255,255,255,0.35)';
   ctx.beginPath();
   for (let k = 0; k <= n; k++) {
@@ -118,7 +121,7 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
   }
 
   // Marker
-  const r = Math.max(9, 0.12 * cellPx);
+  const r = Math.max(9, 0.18 * cellPx);
   const nameSize = Math.max(14, 0.3 * cellPx);
   ctx.textAlign = 'left';
   for (const m of input.markers) {
@@ -127,7 +130,7 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
     const py = toY(m.y);
     ctx.fillStyle = color;
     ctx.strokeStyle = '#000000';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = Math.max(2, cellPx / 25);
     ctx.beginPath();
     if (m.kind === 'cargo') ctx.rect(px - r, py - r, 2 * r, 2 * r);
     else if (m.kind === 'heli') {
@@ -153,7 +156,7 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
     const px = toX(t.x);
     const py = toY(t.y);
     const color = t.online ? '#4caf50' : '#bdbdbd';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = Math.max(3, cellPx / 17);
     ctx.strokeStyle = color;
     ctx.beginPath();
     ctx.arc(px, py, Math.max(6, r * 0.8), 0, 2 * Math.PI);
@@ -181,5 +184,10 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
     label(ctx, text, box.x, box.y, nameSize, color);
   }
 
-  return canvas.encode('jpeg', JPEG_QUALITY);
+  let out = await canvas.encode('jpeg', JPEG_QUALITIES[0]);
+  for (const q of JPEG_QUALITIES.slice(1)) {
+    if (out.length <= MAX_BYTES) break;
+    out = await canvas.encode('jpeg', q);
+  }
+  return out;
 }

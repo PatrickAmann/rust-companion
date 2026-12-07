@@ -55,14 +55,14 @@ const lum = (img: Pixels, x: number, y: number) => {
 };
 
 const CELL_METERS = 146.3;
-/** Geometrie nach Spec: Raster (W-2m) px, n Zellen, Rand 0,8 Zelle, Skalierung auf höchstens 2048 */
+/** Geometrie nach Spec: Raster (W-2m) px, n Zellen, Rand 0,8 Zelle, Skalierung auf genau 2048 (RCP-0024) */
 function geom(W: number, m: number, mapSize: number) {
   const n = Math.floor(mapSize / CELL_METERS);
   const grid = W - 2 * m;
   const cell = grid / n;
   const edge = 0.8 * cell;
   const crop = grid + 2 * edge;
-  const out = Math.round(crop * Math.min(1, 2048 / crop));
+  const out = Math.round(crop * (2048 / crop));
   const s = out / crop;
   return {
     n,
@@ -111,12 +111,12 @@ describe('RCP-0021-karte Reproduktion (prod: mapSize 3750, 2048 px, Raster 335..
   const g = geom(W, M, MS);
   const o = () => ({ jpg: solidJpeg(W, W), width: W, height: W, oceanMargin: M, mapSize: MS });
 
-  it('[Repro] kein Meer außerhalb: Ausgabe ist Raster plus schmaler Rand (~1341 px, nicht ~2048)', async () => {
+  it('[Repro] kein Meer außerhalb: Ausgabe ist Raster plus schmaler Rand, auf 2048 px skaliert', async () => {
     const img = await decode(await renderMap(base(o())));
     expect(g.n).toBe(25);
     expect(Math.abs(img.w - g.out)).toBeLessThanOrEqual(2);
     expect(Math.abs(img.h - g.out)).toBeLessThanOrEqual(2);
-    expect(img.w).toBeLessThan(1400);
+    expect(img.w).toBe(2048);
   });
 
   it('[Repro] keine Beschriftung in den 625 Zellen: Zellmitten bleiben wie die Vorlage', async () => {
@@ -165,7 +165,11 @@ describe('RCP-0021-karte Zuschnitt', () => {
     const img = await decode(await renderMap(base({ oceanMargin: 300 })));
     const g = geom(SIZE, 300, MAPSIZE);
     expect(Math.abs(img.w - g.out)).toBeLessThanOrEqual(2);
-    expect(img.w).toBeLessThan(SIZE);
+    expect(img.w).toBe(2048);
+    // Zuschnitt stimmt: Teampunkt liegt an der Position nach Raster plus Rand
+    const ref = await decode(await renderMap(base({ oceanMargin: 300 })));
+    const m = await decode(await renderMap(base({ oceanMargin: 300, team: [member({ x: 500, y: 500 })] })));
+    expect(changed(ref, m, g.px(500), g.py(500), 4)).toBeGreaterThan(10);
   });
 
   it('[AK Zuschnitt] längste Seite höchstens 2048 px, Koordinaten gelten nach der Verkleinerung', async () => {
@@ -180,7 +184,7 @@ describe('RCP-0021-karte Zuschnitt', () => {
     expect(changed(ref, img, g.px(500), g.py(500), 4)).toBeGreaterThan(10);
   });
 
-  it('[AK Zuschnitt] kleinere Bilder werden nicht vergrößert (Ozeanrand 0: Raster 1000 px plus Rand, unskaliert)', async () => {
+  it('[AK Zuschnitt] kleinere Bilder werden auf 2048 px hochskaliert (Ozeanrand 0)', async () => {
     const img = await decode(await renderMap(base({ oceanMargin: 0 })));
     const g = geom(SIZE, 0, MAPSIZE);
     expect(Math.abs(img.w - g.out)).toBeLessThanOrEqual(2);
@@ -200,7 +204,7 @@ describe('RCP-0021-karte Raster', () => {
     }
   });
 
-  it('[AK Raster] Linien sind dünn und halbtransparent (kein volles Weiß, höchstens ~3 px breit)', async () => {
+  it('[AK Raster] Linien sind dünn und halbtransparent (kein volles Weiß, höchstens ~3 px je 1000 px Ausgabe)', async () => {
     const img = await decode(await renderMap(base()));
     const y = G.edge + 2.5 * G.cell;
     const lx = G.edge + G.cell;
@@ -213,7 +217,7 @@ describe('RCP-0021-karte Raster', () => {
     }
     expect(max).toBeGreaterThan(140);
     expect(max).toBeLessThan(215);
-    expect(bright).toBeLessThanOrEqual(3);
+    expect(bright).toBeLessThanOrEqual(6); // 3 px bei Ausgabegröße ~1000, hier ~2048 px
   });
 
   it('[AK Raster] Buchstaben über jeder Spalte im oberen Rand', async () => {
@@ -308,7 +312,7 @@ describe('RCP-0021-karte Team', () => {
     const both = await decode(await renderMap(base({ team: [mk('Mmmmmmmm'), mk('Wwwwwwww')] })));
     const cx = G.px(500);
     const cy = G.py(500);
-    const region = [cx + 12, cy - 60, cx + 250, cy + 100] as const;
+    const region = [cx + 24, cy - 120, cx + 500, cy + 200] as const;
     const nA = changedRect(ref, a, ...region);
     const nB = changedRect(ref, b, ...region);
     const nBoth = changedRect(ref, both, ...region);
@@ -325,7 +329,7 @@ describe('RCP-0021-karte Team', () => {
       }
       return hi - lo;
     };
-    expect(span(both)).toBeGreaterThanOrEqual(span(a) + 8);
+    expect(span(both)).toBeGreaterThanOrEqual(span(a) + 16);
   });
 
   it('[AK Team] weit entfernte Mitglieder werden nicht versetzt', async () => {
@@ -356,7 +360,7 @@ describe('RCP-0021-karte Marker', () => {
   );
 
   it.each(['cargo', 'heli', 'chinook', 'crate'] as const)(
-    '[AK Marker] %s: Symbol in Prod-Geometrie mindestens 18 px ausgedehnt',
+    '[AK Marker] %s: Symbol in Prod-Geometrie mindestens 18 * 2048/1341 px ausgedehnt',
     async (kind) => {
       const W = 2048;
       const g = geom(W, 394, 3750);
@@ -369,8 +373,8 @@ describe('RCP-0021-karte Marker', () => {
       let x1 = -Infinity;
       let y0 = Infinity;
       let y1 = -Infinity;
-      for (let y = cy - 14; y <= cy + 14; y++) {
-        for (let x = cx - 14; x <= cx + 14; x++) {
+      for (let y = cy - 24; y <= cy + 24; y++) {
+        for (let x = cx - 24; x <= cx + 24; x++) {
           if (changedRect(ref, img, x, y, x, y) > 0) {
             x0 = Math.min(x0, x);
             x1 = Math.max(x1, x);
@@ -379,8 +383,8 @@ describe('RCP-0021-karte Marker', () => {
           }
         }
       }
-      expect(x1 - x0 + 1, 'Breite').toBeGreaterThanOrEqual(18);
-      expect(y1 - y0 + 1, 'Höhe').toBeGreaterThanOrEqual(18);
+      expect(x1 - x0 + 1, 'Breite').toBeGreaterThanOrEqual(18 * (2048 / 1341));
+      expect(y1 - y0 + 1, 'Höhe').toBeGreaterThanOrEqual(18 * (2048 / 1341));
     },
   );
 
