@@ -1044,13 +1044,17 @@ describe('RCP-0012-team Klarstellungen nach dem Review', () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
     await waitCard(env);
+    const dead = (n: number) => setBob({ isAlive: false, deathTime: T0 / 1000 + n, x: 1650, y: 1650 });
+    await change(env, dead(900), 5);
+    expect(events(env).at(-1)).toContain(`(${gridLabel(1650, 1650, 3750)})`);
+    await change(env, setBob({ spawnTime: T0 / 1000 + 1000 }), 1);
     env.relay.mapSize = 4500;
     const before = env.relay.conns.length;
     env.relay.open()[0]!.events.status('closed', 'wipe');
     await vi.waitFor(() => expect(env.relay.conns.length).toBeGreaterThan(before), { timeout: 12000 });
     await settle();
     await tick(env);
-    await change(env, setBob({ isAlive: false, deathTime: T0 / 1000 + 900, x: 1650, y: 1650 }), 5);
+    await change(env, dead(2000), 5);
     expect(events(env).at(-1)).toContain(`(${gridLabel(1650, 1650, 4500)})`);
     expect(gridLabel(1650, 1650, 4500)).not.toBe(gridLabel(1650, 1650, 3750));
   }, 20000);
