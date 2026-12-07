@@ -24,24 +24,19 @@ describe('RCP-0019 renderMap (Implementierung)', () => {
     });
     expect([out[0], out[1]]).toEqual([0xff, 0xd8]);
     const img = await loadImage(Buffer.from(out));
+    // Raster (3000 m, Zelle 3000 / 20 = 150 m) plus Rand von 0,8 Zellen: 3240 Quellpixel, verkleinert auf 2048
     expect(img.width).toBe(2048);
     expect(img.height).toBe(2048);
     const canvas = createCanvas(2048, 2048);
     const ctx = canvas.getContext('2d');
     ctx.drawImage(img, 0, 0);
+    const k = 2048 / (3000 + 2 * 120);
     // Mitte: Weltposition (1500, 1500) liegt bei der halben Bildgröße
     const [r, g, b] = ctx.getImageData(1024, 1024, 1, 1).data;
     expect(g!).toBeGreaterThan(r! + 40);
     expect(g!).toBeGreaterThan(b! + 40);
-    // Cargo bei (500, 2500): Rand 500 * 2048/3000, Kartenbreite 2048 - 2 * Rand
-    const margin = (500 * 2048) / 3000;
-    const span = 2048 - 2 * margin;
-    const [cr, , cb] = ctx.getImageData(
-      Math.round(margin + (500 * span) / 3000),
-      Math.round(2048 - margin - (2500 * span) / 3000),
-      1,
-      1,
-    ).data;
+    // Cargo bei (500, 2500)
+    const [cr, , cb] = ctx.getImageData(Math.round((120 + 500) * k), Math.round(2048 - (120 + 2500) * k), 1, 1).data;
     expect(cr!).toBeGreaterThan(cb! + 80);
   });
 });
