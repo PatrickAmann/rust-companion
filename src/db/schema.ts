@@ -56,6 +56,15 @@ export const devices = sqliteTable(
     entityId: text('entity_id').notNull(),
     type: text('type').notNull(),
     name: text('name').notNull(),
+    /** Name im Bot (`!rust geraet <n> name`) */
+    alias: text('alias'),
+    /** ms seit Epoche: letzte Auslösung eines Smart Alarms */
+    lastTriggered: integer('last_triggered'),
+    /** Karte im Kanal `geraete` */
+    channelId: integer('channel_id'),
+    messageId: integer('message_id'),
+    /** Darstellungsmodus der Karte (`cards+buttons`, `cards`, `text`, `text+buttons`) */
+    display: text('display'),
   },
   (t) => [primaryKey({ columns: [t.relayId, t.entityId] })],
 );

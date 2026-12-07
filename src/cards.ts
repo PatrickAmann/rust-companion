@@ -10,10 +10,14 @@ const MAX_VALUE = 1024;
 const MAX_FOOTER = 256;
 const MAX_TOTAL = 12_000;
 
-/** Sendet der Bot Karten bzw. Alarm-Nachrichten? Ohne `capabilities` am Port: nein. */
-export function cardModes(chat: ChatPort): { cards: boolean; alarms: boolean } {
+/** Sendet der Bot Karten, Alarm-Nachrichten bzw. Buttons? Ohne `capabilities` am Port: nein. */
+export function cardModes(chat: ChatPort): { cards: boolean; alarms: boolean; buttons: boolean } {
   const caps = chat.capabilities?.();
-  return { cards: caps?.has('cards') ?? false, alarms: caps?.has('alarms') ?? false };
+  return {
+    cards: caps?.has('cards') ?? false,
+    alarms: caps?.has('alarms') ?? false,
+    buttons: caps?.has('buttons') ?? false,
+  };
 }
 
 /** Kürzt auf höchstens `max` Zeichen, ein gekürzter Wert endet mit `…` */
