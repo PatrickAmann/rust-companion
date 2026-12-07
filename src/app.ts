@@ -528,6 +528,7 @@ export function createApp(opts: AppOptions): App {
       await chat.connect();
       const since = alarms.lastAlive();
       alarms.startAlive();
+      alarms.holdPushes();
       const active = db
         .select()
         .from(accounts)
@@ -539,7 +540,7 @@ export function createApp(opts: AppOptions): App {
       const histories = await Promise.all(
         active.map(async (account) => ({ account, entries: await servers.importHistory(account) })),
       );
-      if (since !== undefined) void alarms.reportMissed(since, histories).catch(failed('Meldung verpasster Alarme'));
+      void alarms.reportMissed(since, histories).catch(failed('Meldung verpasster Alarme'));
       await global(tick).catch(failed('Prüfung der Kopplungen'));
     },
     async stop() {
@@ -553,6 +554,7 @@ export function createApp(opts: AppOptions): App {
         }),
       ]);
       clearTimeout(timer);
+      alarms.stopAlive();
       servers.stop();
       for (const fingerprint of [...listeners.keys()]) stopListen(fingerprint);
       await chat.close();

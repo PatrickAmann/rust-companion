@@ -30,8 +30,10 @@ export interface Alarms {
   onPush(account: Account, p: PushNotification): void;
   /** Test-Alarm für den Server; liefert den Kanal, in den er ging (`undefined`: per DM) */
   test(relayId: string, serverName: string): Promise<number | undefined>;
-  /** Meldet Alarme aus dem Verlauf nach `since` (ms) als verpasst */
-  reportMissed(since: number, histories: { account: Account; entries: HistoryEntry[] }[]): Promise<void>;
+  /** Hält Alarm-Pushes zurück, bis `reportMissed` sie gegen die verpassten Einträge abgleicht (Fenster ab jetzt) */
+  holdPushes(): void;
+  /** Meldet Alarme aus dem Verlauf nach `since` (ms; `undefined`: nichts) als verpasst und gibt gehaltene Pushes frei */
+  reportMissed(since: number | undefined, histories: { account: Account; entries: HistoryEntry[] }[]): Promise<void>;
   /** Lebendmarke (ms) des letzten Laufs */
   lastAlive(): number | undefined;
   /** Startet die minütliche Lebendmarke */
@@ -62,6 +64,7 @@ export function createAlarms(opts: {
   const counted = new Map<string, Counted>();
   let missed: { key: string; at: number }[] = [];
   let missedAt = 0;
+  let held: (() => void)[] | undefined;
   let aliveTimer: NodeJS.Timeout | undefined;
 
   const serverName = (relayId: string, fallback: unknown) =>
@@ -132,36 +135,53 @@ export function createAlarms(opts: {
     await Promise.all(sent.map((s) => chat.edit(s.messageId, content).catch(failed('Ergänzung'))));
   }
 
+  /** Gibt gehaltene Pushes frei */
+  function release(): void {
+    const queued = held ?? [];
+    held = undefined;
+    for (const run of queued) run();
+  }
+
+  function handlePush(account: Account, p: PushNotification, t: number): void {
+    const relayId = typeof p.body.id === 'string' ? p.body.id : '';
+    if (!relayId) return log('alarm', 'Alarm-Push ohne Server-ID ignoriert');
+    const title = printable(p.title, 100);
+    const text = printable(p.message, 300);
+    if (t - missedAt <= MISSED_DUPLICATE_MS && missed.some((m) => m.key === JSON.stringify([relayId, title, text]))) {
+      return;
+    }
+    const key = JSON.stringify([relayId, title]);
+    const prev = counted.get(key);
+    if (prev && t - prev.last <= DUPLICATE_MS) return;
+    if (prev && t - prev.last <= AMEND_MS) {
+      prev.count += 1;
+      prev.last = t;
+      amend(prev).catch(failed('Ergänzung'));
+      return;
+    }
+    const name = serverName(relayId, p.body.name);
+    const entry: Counted = { content: '', count: 1, last: t, sent: Promise.resolve([]) };
+    counted.set(key, entry);
+    entry.sent = (async () => {
+      const { fingerprints, online } = await mentions(relayId, account.fingerprint);
+      entry.content = body(`Raid-Alarm: ${title} auf ${name}`, text, t, fingerprints, online);
+      return (await deliver(entry.content, fingerprints)).sent;
+    })().catch((e: unknown) => {
+      failed('Alarmnachricht')(e);
+      return [];
+    });
+  }
+
   return {
     onPush(account, p) {
-      const relayId = typeof p.body.id === 'string' ? p.body.id : '';
-      if (!relayId) return log('alarm', 'Alarm-Push ohne Server-ID ignoriert');
-      const title = printable(p.title, 100);
-      const text = printable(p.message, 300);
       const t = now();
-      if (t - missedAt <= MISSED_DUPLICATE_MS && missed.some((m) => m.key === JSON.stringify([relayId, title, text]))) {
-        return;
-      }
-      const key = JSON.stringify([relayId, title]);
-      const prev = counted.get(key);
-      if (prev && t - prev.last <= DUPLICATE_MS) return;
-      if (prev && t - prev.last <= AMEND_MS) {
-        prev.count += 1;
-        prev.last = t;
-        amend(prev).catch(failed('Ergänzung'));
-        return;
-      }
-      const name = serverName(relayId, p.body.name);
-      const entry: Counted = { content: '', count: 1, last: t, sent: Promise.resolve([]) };
-      counted.set(key, entry);
-      entry.sent = (async () => {
-        const { fingerprints, online } = await mentions(relayId, account.fingerprint);
-        entry.content = body(`Raid-Alarm: ${title} auf ${name}`, text, t, fingerprints, online);
-        return (await deliver(entry.content, fingerprints)).sent;
-      })().catch((e: unknown) => {
-        failed('Alarmnachricht')(e);
-        return [];
-      });
+      if (held) held.push(() => handlePush(account, p, t));
+      else handlePush(account, p, t);
+    },
+
+    holdPushes() {
+      missedAt = now();
+      held = [];
     },
 
     async test(relayId, name) {
@@ -177,7 +197,7 @@ export function createAlarms(opts: {
     },
 
     async reportMissed(since, histories) {
-      missedAt = now();
+      if (since === undefined) return release();
       const all = histories
         .flatMap(({ account, entries }) =>
           entries
@@ -200,8 +220,9 @@ export function createAlarms(opts: {
         lastByKey.set(key, e.at);
         return true;
       });
-      if (kept.length === 0) return;
       missed = kept.map((e) => ({ key: JSON.stringify([e.relayId, e.title, e.text]), at: e.at }));
+      release();
+      if (kept.length === 0) return;
       const lines = kept
         .slice(0, MISSED_LIMIT)
         .map((e) => `${hhmm(e.at)} ${e.title} auf ${serverName(e.relayId, e.name)}: ${e.text}`);
