@@ -1,11 +1,12 @@
 ---
 id: RCP-0004
 title: Kanäle durch Admins zuordnen
-status: ready
+status: in-progress
 type: feature
 priority: 1
 depends_on: [RCP-0001]
 created: 2026-12-06
+started: 2026-12-07
 ---
 
 # RCP-0004: Kanäle durch Admins zuordnen
@@ -37,3 +38,24 @@ Variante B.
 
 - Entscheidung Variante B: `docs/PLAN.md` → „Kanäle weist ein Admin zu“.
 - Rollen in Piscord: `admin`, `moderator`, `user`, `guest` (`MemberDto.role`); private Kanäle über Zugangslisten, der Bot sieht nur Kanäle, in deren Publikum er ist.
+
+## Schnittstelle RCP-0004-kanaele
+
+**Chat (`src/chat.ts`, erweitert)**
+
+- `ChatChannel = { id: number; name: string; kind: 'text' | 'voice' }`.
+- `ChatPort.channels(): ChatChannel[]` – vom Bot sichtbare Kanäle ohne DMs, in der Reihenfolge der Kanalliste.
+- `ChatPort.onChannels(cb: () => void)` – nach jedem Welcome und bei `channel.created`/`channel.updated`/`channel.deleted` (Piscord meldet verlorenen Zugang als `channel.deleted`).
+- `ChatPort.memberRole(fingerprint: string): 'admin' | 'moderator' | 'user' | 'guest' | undefined`.
+
+**App**
+
+- Rollen: `info`, `alarme`, `events`, `geraete`, `team`. Tabelle `channel_roles` (Rolle → Kanal-ID). `createApp(…)` liefert zusätzlich `channelFor(role: ChannelRole): number | undefined` (ausdrückliche Zuordnung, sonst sichtbarer Kanal mit Namen `rust-<rolle>`, sonst `undefined`) für spätere Specs; Typ `ChannelRole` exportiert aus `src/channels.ts`.
+- `!rust setup <rolle> [<rolle> …]` in einem Kanal (wie die anderen Befehle: am Anfang, Groß/Klein/Rand egal):
+  - Absender Admin oder Moderator, alle Rollen gültig → Zuordnung (ersetzt eine frühere Zuordnung der Rolle), Antwort im Kanal mit „zugeordnet“ und den Rollen.
+  - Andere Rolle → Antwort mit „nur Admins und Moderatoren“, nichts geändert.
+  - Unbekannte Rolle → Antwort mit „unbekannte Rolle“ und allen gültigen Rollen, nichts geändert.
+  - In einer DM → Antwort mit „nur in einem Kanal“.
+- `!rust setup` ohne Rolle (jeder darf) → eine Zeile je Rolle: `<rolle>: #<kanal>`, bei Namens-Ersatz zusätzlich „(über Namen)“, sonst `<rolle>: fehlt`.
+- Nach dem ersten Welcome eines Prozesses: fehlen Rollen ohne Zuordnung und ohne `rust-<rolle>`-Kanal, schreibt der Bot einmal in den ersten sichtbaren Textkanal einen Hinweis mit „fehlt“, den fehlenden Rollen und `!rust setup`.
+- Verschwindet ein zugeordneter Kanal (`channels()` enthält ihn nach `onChannels` nicht mehr), wird die Zuordnung gelöscht und der Bot schreibt in den ersten sichtbaren Textkanal einen Hinweis mit der Rolle und `!rust setup <rolle>`.
