@@ -1,11 +1,12 @@
 ---
 id: RCP-0020
 title: Spielerliste in Spalten, höchstens 50 Spieler
-status: ready
+status: in-progress
 type: feature
 priority: 1
 depends_on: [RCP-0018]
 created: 2026-12-07
+started: 2026-12-07
 ---
 
 # RCP-0020: Spielerliste in Spalten, höchstens 50 Spieler
@@ -27,3 +28,19 @@ Bitte die Spielerliste mehrzeilig machen und auf ggf. 50 Spieler begrenzen.
 
 - Sortierung oder Filter auf Wunsch, Seiten blättern.
 - Änderungen an `!rust players`.
+
+## Schnittstelle RCP-0020-spalten
+
+- Nur `src/players.ts` (Karte „Spieler online“, RCP-0018); Titel, Fußzeile, Ton, Grund, gemerkte Nachricht unverändert.
+- Gezeigt werden die ersten höchstens 50 Spieler aus `onlineList()` (Reihenfolge wie bisher). Zeile je Spieler wie bisher: `<name> – <duration>` bzw. mit ` (getrackt: <Gruppen>)`.
+- **Mit Karten:** kein `text` mit Spielern mehr, sondern Felder:
+  - Spaltenzahl `k = min(3, ceil(n / 17))` für `n` gezeigte Spieler (mindestens 1 bei `n ≥ 1`); je Spalte `ceil(n / k)` Spieler der Reihe nach (Spalte 1 die ersten, dann Spalte 2 …).
+  - Feld `name`: Platzbereich `<von>–<bis>` (1-basiert, z. B. `1–17`), bei einem Spieler `<von>`; `value`: die Zeilen mit `\n`.
+  - Passt eine Spalte nicht in 1024 Zeichen, fallen ihre letzten Zeilen weg und zählen zu den weiteren; der Platzbereich nennt dann die tatsächlich gezeigten Plätze.
+  - Gibt es weitere (über 50 online oder weggefallene Zeilen), steht im `text` der Karte `… und <rest> weitere`.
+  - 0 online: `text` `Niemand online.` (wie bisher), keine Felder.
+- **Ohne Karten:** eine Zeile je Spieler (höchstens 50), danach ggf. `… und <rest> weitere`; die bisherige 3800-Zeichen-Grenze gilt weiter.
+
+**Tests**
+
+- Anpassung der RCP-0018-Tests an die gewollte Änderung (Felder statt Text, Grenze 50) ohne Abschwächung; neu: Spaltenzahl bei 1, 17, 18, 35, 50, 118 Spielern, Reihenfolge über die Spalten, Platzbereiche, 1024-Grenze einer Spalte, „… und n weitere“, Textmodus mit 50.
