@@ -1,11 +1,12 @@
 ---
 id: RCP-0005
 title: Raid-Alarm aufs Handy
-status: ready
+status: in-progress
 type: feature
 priority: 1
 depends_on: [RCP-0003, RCP-0004]
 created: 2026-12-06
+started: 2026-12-07
 ---
 
 # RCP-0005: Raid-Alarm aufs Handy
@@ -42,3 +43,47 @@ Wir bauen auf kein serverseitiges plugin auf. Es soll so generisch wie möglich 
 - Im Spike gesehen: Alarm-Pushes kommen als Kanal `alarm` mit Titel (Name des Alarms, z. B. „Alarm“) und Text (z. B. „Your base is under attack!“); Facepunchs Verlauf enthielt 9 solche Einträge vom 04.12., davon 5 innerhalb von 3 Minuten.
 - Piscord schickt Web Push bei Erwähnungen an Mitglieder, die den Kanal sehen, nicht auf „Nicht stören“ stehen und mit dem Gerät gerade nicht verbunden sind (`docs/ARCHITECTURE.md` in Piscord, Web Push).
 - Das Spiel-Team liefert `getTeamInfo` (SteamID, Name, online) über das Relay.
+
+## Schnittstelle RCP-0005-alarm
+
+**Chat-Port (`src/chat.ts`, erweitert; echte Umsetzung in `src/piscord-chat.ts`)**
+
+- `send(channelId, content): Promise<number>` liefert jetzt die ID der gesendeten Nachricht (Piscord `message.send` → `MessageDto.id`).
+- Neu: `edit(messageId: number, content: string): Promise<void>` (Piscord `message.edit`; eine Bearbeitung löst in Piscord keinen neuen Web Push aus).
+- Erwähnungen im Inhalt als `<@fingerprint>`.
+
+**Quelle der Alarme**
+
+- Push mit `channel` `alarm` (je gekoppeltem Account): `title` = Name des Alarms, `message` = Text aus dem Spiel, `body.id` = Relay-ID des Servers, `body.name` = Servername, `body.type` = `alarm`. Servername: gespeicherter Name zur Relay-ID, sonst `body.name`.
+- Im Verlauf (`RustPlusAuth.history`): Einträge mit `body.type` `alarm`, `title`/`message`, `at` (ms).
+- Das Relay liefert keine Alarmtexte; Alarme kommen nur über Push und Verlauf.
+
+**Team (Rust+ über `RustPlusRelay`)**
+
+- `request({ getTeamInfo: {} })` → `{ teamInfo: { members: [{ steamId: string, name: string, isOnline?: boolean }] } }`; fehlendes `isOnline` heißt offline (Standardwerte fehlen in der Antwort).
+- Für den aktiven, verbundenen Server über die bestehende Verbindung; für andere Server (oder ohne Verbindung) über eine kurzzeitige eigene Verbindung mit dem Haupt-Account-Kandidaten für diesen Server (gleiche Auswahl wie für den aktiven Server), danach geschlossen.
+- Die Team-Abfrage wartet höchstens 5 s (Uhr der App); scheitert sie oder kommt keine Antwort, gilt das Team als unbekannt.
+
+**Alarmnachricht**
+
+- Ziel: Kanal mit Rolle `alarme` (`channelFor('alarme')`); ohne Kanal DM an jedes zu erwähnende Mitglied (gleicher Text).
+- Zu erwähnen: aktive Kopplungen, deren SteamID im Team ist; ist das Team unbekannt: aktive Kopplungen mit Spieler-Token für diesen Server und der Account, der den Push bekam.
+- Inhalt (Zeilen): `Raid-Alarm: <Alarmname> auf <Servername>`, `<Text aus dem Spiel> (<HH:MM>)`, `Team: <@fp> <@fp> …` (entfällt ohne zu Erwähnende), `Online im Spiel: <Name>, <Name>` bzw. `Online im Spiel: niemand` bzw. `Online im Spiel: unbekannt`. Uhrzeit `HH:MM` in der Zeitzone `AppOptions.timeZone` (neu, optional, Standard `Europe/Berlin`).
+- Gleicher Alarm = gleiche Relay-ID und gleicher Alarmname. Weitere Auslösung desselben Alarms bis 10 s nach der letzten gezählten = Duplikat (nichts passiert). Später, aber höchstens 2 Minuten nach der letzten gezählten Auslösung → keine neue Nachricht, die bestehende wird per `edit` ergänzt um die Zeile `Ausgelöst: <n>×, zuletzt <HH:MM>` (`<n>` inkl. der ersten). Danach wieder eine neue Nachricht mit Erwähnung. Bei DM-Ziel gilt dasselbe je DM.
+- Die Nachricht wird gesendet, sobald das Team bekannt oder die Abfrage gescheitert ist (höchstens 5 s nach Eingang des Pushs).
+
+**Verpasste Alarme**
+
+- Die App führt in `rust_state` eine Lebendmarke (letzter Zeitpunkt, zu dem sie lief), mindestens jede Minute und beim Stopp aktualisiert.
+- Beim Start: Verlauf je aktiver Kopplung; Alarm-Einträge mit `at` nach der Lebendmarke, ohne Duplikate (gleicher Server, Name und Text mit höchstens 10 s Abstand), werden als **eine** Nachricht gemeldet: erste Zeile `Verpasste Alarme (Bot lief nicht):`, dann je Eintrag `<HH:MM> <Alarmname> auf <Servername>: <Text>`, höchstens 20, dann `… und <n> weitere`. Keine Erwähnung. Ziel wie oben; ohne Kanal DM an die Mitglieder, in deren Verlauf die Einträge standen.
+- Ohne Lebendmarke (erster Start) wird nichts gemeldet.
+- Ein Alarm-Push mit gleichem Server, Namen und Text wie ein gerade als verpasst gemeldeter Eintrag, der bis 2 Minuten nach dem Start eingeht, ist ein Duplikat.
+
+**Befehl**
+
+- `!rust alarm test` (Admin/Moderator, Rolle über `memberRole`): Test-Alarm für den aktiven Server mit denselben Zielen und Erwähnungen; erste Zeile `TEST – Raid-Alarm: Test auf <Servername>`, Text `Das ist ein Test, kein Angriff.`; zählt nicht als Auslösung eines echten Alarms. Antwort im Befehlskanal `Test-Alarm gesendet` (entfällt, wenn der Alarm in denselben Kanal ging). Andere Rollen → „nur Admins und Moderatoren“; ohne aktiven Server → „kein Server gekoppelt“.
+
+**Tests**
+
+- Einheit mit Fakes wie in RCP-0003 (Chat mit `send`-IDs und `edit`, auslösbare Pushes, Relay mit steuerbarer `getTeamInfo`-Antwort bzw. ohne Antwort, Verlauf), steuerbarer Uhr, echter SQLite.
+- Integration gegen echtes Piscord (`RC_TEST_PISCORD_REPO`): `send` liefert die Nachrichten-ID, `edit` ändert den Inhalt.
