@@ -1,11 +1,12 @@
 ---
 id: RCP-0023
 title: "`!time`: Uhrzeit im Spiel und Zeit bis zum nächsten Tag-/Nacht-Wechsel"
-status: ready
+status: in-progress
 type: feature
 priority: 2
 depends_on: []
 created: 2026-12-07
+started: 2026-12-07
 ---
 
 # RCP-0023: `!time` – Uhrzeit im Spiel und Zeit bis zum nächsten Tag-/Nacht-Wechsel
@@ -27,3 +28,22 @@ Außerdem !time implementieren, um die aktuelle Ingame-Zeit anzuzeigen. Dazu bit
 
 - Befehle im Spielchat.
 - Benachrichtigung vor dem Wechsel.
+
+## Schnittstelle RCP-0023-zeit
+
+- Neues Modul `src/gametime.ts` (`createGameTime`), `App.timeTick(): Promise<void>`; `main.ts` ruft `timeTick` alle 30 s. Ohne aktiven Server oder ohne Verbindung tut der Tick nichts.
+- **Messung:** Jeder Tick und jedes `!time` fragt `servers.request({ getTime: {} })` → `{ time: { time, sunrise, sunset, dayLengthMinutes, timeScale } }` (Stunden als Kommazahl, fehlende Felder 0).
+  - Phase: Tag, wenn `sunrise <= time < sunset`, sonst Nacht (wie RCP-0011).
+  - Zwei aufeinanderfolgende Proben desselben Servers in derselben Phase, höchstens 5 min Echtzeit auseinander, ergeben eine Messung: Spielstunden (über 24 → 0 hinweg gerechnet) je echter Minute. Je Phase werden die Messungen zu einem Mittel über die gemessene Echtzeit zusammengefasst.
+  - Die Phase gilt als bekannt, sobald mindestens 5 echte Minuten in ihr gemessen sind.
+  - Gemerkt in `rust_state`, Schlüssel `gameTime`, JSON `{ [relayId]: { day?: { rate: number; minutes: number }; night?: { rate: number; minutes: number } } }`; nach einem Neustart weiter gültig; ein Wechsel der Verbindung verwirft nur die letzte Probe.
+- **Befehl** `!time` (genau so, auch mit Text dahinter nicht; Groß-/Kleinschreibung egal; Kanal und DM):
+  - Ohne Verbindung: `Keine Zeit: <Grund>` (Zeile `Rust+: …` aus `statusLines()`); Fehler der Anfrage: `Keine Zeit: Server antwortet nicht`.
+  - Uhrzeit `HH:MM` aus `time` (Stunden, Minuten abgerundet).
+  - Bekannte Phase: `HH:MM – <n> Minuten bis Tag` (in der Nacht) bzw. `… bis Nacht` (am Tag), `<n>` = Spielstunden bis zum Wechsel (`sunrise` bzw. `sunset`) geteilt durch die gemessene Rate, aufgerundet, mindestens 1; bei 1 `1 Minute`.
+  - Unbekannte Phase: `HH:MM (Tag-/Nacht-Länge wird noch gemessen)`.
+- `!rust help` nennt `!time` (Gruppe Server, „Uhrzeit im Spiel und Zeit bis Tag/Nacht“).
+
+**Tests**
+
+- Einheit mit Fake-Relay (`getTime` mit steuerbarer Spielzeit), steuerbarer Uhr, echter SQLite: Phase Tag/Nacht und Grenzen; Messung über mehrere Ticks, Wechsel über Mitternacht, Lücken > 5 min verworfen, Phasenwechsel zwischen Proben verworfen; bekannt erst ab 5 min; Ausgabeformate (Minuten, „1 Minute“, gemessen wird noch); ohne Verbindung und Fehler; Speicherung über Neustart; je Server getrennt; `!time` in Kanal und DM; `!timex` ohne Antwort; Hilfe enthält `!time`.
