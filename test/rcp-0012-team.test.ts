@@ -231,21 +231,28 @@ class FakeRelay {
   team: Team = baseTeam();
   autoConnect = true;
   failInfo = false;
+  mapSize = MAPSIZE;
+  /** Relay-IDs, die sich nicht verbinden */
+  noConnect = new Set<string>();
+  /** hält getTeamInfo von relay-1 bis zum Auflösen zurück */
+  hold: Promise<void> | null = null;
   count(key: string) {
     return this.conns.flatMap((c) => c.requests).filter((r) => key in r).length;
   }
   connect(opts: Conn['opts'], events: Conn['events']) {
     const c: Conn = { opts, events, requests: [], closed: 0 };
     this.conns.push(c);
-    if (this.autoConnect) queueMicrotask(() => events.status('connected'));
+    if (this.autoConnect && !this.noConnect.has(opts.serverId)) queueMicrotask(() => events.status('connected'));
     return {
       request: async (body: Record<string, unknown>) => {
         c.requests.push(body);
         if ('getInfo' in body) {
-          if (this.failInfo) throw new RustPlusError('UNAVAILABLE', 'info kaputt');
-          return { seq: 1, info: INFO_DEFAULT };
+          if (this.failInfo && c.requests.filter((r) => 'getInfo' in r).length > 1)
+            throw new RustPlusError('UNAVAILABLE', 'info kaputt');
+          return { seq: 1, info: { ...INFO_DEFAULT, mapSize: this.mapSize } };
         }
         if ('getTime' in body) return { seq: 2, time: TIME_DEFAULT };
+        if ('getTeamInfo' in body && opts.serverId === 'relay-1' && this.hold) await this.hold;
         if ('getTeamInfo' in body) return { seq: 3, teamInfo: structuredClone(this.teams[opts.serverId] ?? this.team) };
         throw new RustPlusError('UNAVAILABLE', 'unsupported');
       },
@@ -360,7 +367,7 @@ const events = (env: Env) => env.chat.msgs(TEAM).map((m) => m.content);
 const teamCards = (env: Env) =>
   env.chat.sent
     .filter((m) => m.channelId === INFO)
-    .filter((m) => m.extra?.cards?.[0]?.title === 'Team' || m.content.startsWith('Team'));
+    .filter((m) => m.extra?.cards?.[0]?.title?.startsWith('Team') || m.content.startsWith('Team'));
 /** aktueller Stand der Teamkarte: bearbeitete Fassung, sonst gesendete */
 const latestCard = (env: Env): Sent | Edit => {
   const first = teamCards(env)[0]!;
@@ -458,7 +465,14 @@ describe('RCP-0012-team Karte', () => {
     await pairing(env);
     await waitCard(env);
     await change(env, setBob({ isOnline: false }), 20); // 11:20
-    await change(env, setCarl({ isOnline: false, isAlive: false, deathTime: T0 / 1000 + 1500 }), 5);
+    await change(
+      env,
+      withMembers((t) => {
+        Object.assign(find(t, STEAM[BOB]!), { isOnline: false });
+        Object.assign(find(t, CARL), { isOnline: false, isAlive: false, deathTime: T0 / 1000 + 1500 });
+      }),
+      5,
+    );
     const card = asCard(latestCard(env));
     expect(card.title).toBe('Team: 1 von 3 online');
     expect(fieldsOf(card)).toMatchObject({
@@ -613,8 +627,9 @@ describe('RCP-0012-team Aktualisierung', () => {
     await tick(env2);
     await tick(env2);
     expect(env2.chat.sent).toEqual([]);
-    expect(env2.chat.edits.length).toBeGreaterThanOrEqual(1);
-    expect(env2.chat.edits.every((e) => e.messageId === first.id)).toBe(true);
+    const teamEdits = env2.chat.edits.filter((e) => e.extra?.cards?.[0]?.title?.startsWith('Team'));
+    expect(teamEdits.length).toBeGreaterThanOrEqual(1);
+    expect(teamEdits.every((e) => e.messageId === first.id)).toBe(true);
     expect(events(env2)).toEqual([]);
   });
 
@@ -826,11 +841,11 @@ describe('RCP-0012-team Ereignisse', () => {
     expect(events(env)).toEqual(['11:05 SteamBob ist gestorben (Position unbekannt)']);
   });
 
-  it('[AK Tod] deathTime größer bei isAlive true (Tod und Respawn zwischen zwei Ständen): beide Zeilen, Tod zuerst', async () => {
+  it('[AK Tod] deathTime größer bei isAlive true (Tod und Respawn zwischen zwei Ständen): beide Zeilen, Tod zuerst, Position aus dem vorigen Stand', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
     await change(env, setBob({ deathTime: T0 / 1000 + 600, spawnTime: T0 / 1000 + 700, x: 2500, y: 1200 }), 15);
-    expect(events(env).join('\n')).toBe('11:15 SteamBob ist gestorben (Q17)\n11:15 SteamBob ist respawnt');
+    expect(events(env).join('\n')).toBe('11:15 SteamBob ist gestorben (L14)\n11:15 SteamBob ist respawnt');
   });
 
   it('[AK Tod] Tod und Respawn zwischen zwei Ständen: Position aus dem vorigen Stand, wenn x/y 0', async () => {
@@ -968,4 +983,79 @@ describe('RCP-0012-team Ereignisse', () => {
     expect(env.relay.count('getTeamInfo')).toBe(0);
     expect(env.chat.sent).toEqual([]);
   });
+});
+
+describe('RCP-0012-team Klarstellungen nach dem Review', () => {
+  it('[Klarstellung Position] (0, 0) im neuen und im vorigen Stand: „(Position unbekannt)“', async () => {
+    const env = await boot({ caps: CARDS, team: setBob({ x: 0, y: 0 }) });
+    await pairing(env);
+    await change(env, setBob({ isAlive: false, deathTime: T0 / 1000 + 900, x: 0, y: 0 }), 5);
+    expect(events(env)).toEqual(['11:05 SteamBob ist gestorben (Position unbekannt)']);
+  });
+
+  it('[Klarstellung Serverwechsel] A → B (B ohne Verbindung) → A: Karte zeigt keinen Stand von A, danach keine Ereignisse', async () => {
+    const env = await boot({ caps: CARDS });
+    env.relay.noConnect.add('relay-2');
+    await pairing(env, [SRV1, SRV2]);
+    await waitCard(env);
+    env.chat.say('!rust server use 2', ADMIN, false, CH);
+    await settle();
+    env.time.t += 15 * SEC;
+    await tick(env);
+    const between = asCard(latestCard(env));
+    expect(between.title).toBe('Team');
+    expect(between.fields?.map((f) => f.name) ?? []).not.toContain('SteamAlice (Leader)');
+    env.relay.team = setBob({ isOnline: false });
+    env.chat.say('!rust server use 1', ADMIN, false, CH);
+    await vi.waitFor(() => expect(env.relay.open().some((c) => c.opts.serverId === 'relay-1')).toBe(true));
+    await settle();
+    await tick(env);
+    expect(events(env)).toEqual([]);
+    expect(asCard(latestCard(env)).title).toBe('Team: 2 von 3 online');
+  });
+
+  it('[Klarstellung Broadcast] Broadcast aus der Zeit von Server A wird nach dem Wechsel auf B verworfen', async () => {
+    const env = await boot({ caps: CARDS });
+    env.relay.teams['relay-2'] = {
+      leaderSteamId: STEAM[BOB]!,
+      members: [member(STEAM[BOB]!, 'SteamBob'), member('76561198000000077', 'Dora')],
+    };
+    await pairing(env, [SRV1, SRV2]);
+    await waitCard(env);
+    let release!: () => void;
+    env.relay.hold = new Promise<void>((r) => (release = r));
+    const pending = env.app.teamTick();
+    await settle();
+    env.relay.teamChanged(setBob({ isOnline: false })); // A aktiv, Verarbeitung erst nach dem Tick
+    await settle();
+    env.chat.say('!rust server use 2', ADMIN, false, CH);
+    await vi.waitFor(() => expect(env.relay.open().some((c) => c.opts.serverId === 'relay-2')).toBe(true));
+    await settle();
+    env.relay.hold = null;
+    release();
+    await pending.catch(() => {});
+    await settle();
+    await tick(env);
+    expect(events(env)).toEqual([]);
+    expect(asCard(latestCard(env)).fields!.map((f) => f.name)).toEqual(['SteamBob (Leader)', 'Dora']);
+  });
+
+  it('[Klarstellung mapSize] nach Verbindungsabbruch und neuer Verbindung gilt die neue Kartengröße', async () => {
+    const env = await boot({ caps: CARDS });
+    await pairing(env);
+    await waitCard(env);
+    const dead = (n: number) => setBob({ isAlive: false, deathTime: T0 / 1000 + n, x: 1650, y: 1650 });
+    await change(env, dead(900), 5);
+    expect(events(env).at(-1)).toContain(`(${gridLabel(1650, 1650, 3750)})`);
+    await change(env, setBob({ spawnTime: T0 / 1000 + 1000 }), 1);
+    env.relay.mapSize = 4500;
+    const before = env.relay.conns.length;
+    env.relay.open()[0]!.events.status('closed', 'wipe');
+    await vi.waitFor(() => expect(env.relay.conns.length).toBeGreaterThan(before), { timeout: 12000 });
+    await settle();
+    await tick(env);
+    await change(env, dead(2000), 5);
+    expect(events(env).at(-1)).toContain(`(${gridLabel(1650, 1650, 4500)})`);
+    expect(gridLabel(1650, 1650, 4500)).not.toBe(gridLabel(1650, 1650, 3750));
+  }, 20000);
 });
