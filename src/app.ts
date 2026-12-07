@@ -3,6 +3,8 @@ import { CHANNEL_ROLES, channelByName, isChannelRole, type ChannelRole } from '.
 import type { ChatMessage, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
 import { createAlarms } from './alarms.js';
+import type { Battlemetrics } from './battlemetrics/ports.js';
+import { createBm } from './bm.js';
 import { channelRoles, accounts, serverPlayers } from './db/schema.js';
 import { createLog } from './log.js';
 import { createServerLink } from './servers.js';
@@ -22,6 +24,8 @@ export interface AppOptions {
   auth: RustPlusAuth;
   push: RustPlusPush;
   relay: RustPlusRelay;
+  /** Battlemetrics; ohne sie ist das Modul aus */
+  bm?: Battlemetrics;
   version: string;
   now?: () => number;
   /** Zeitzone der Uhrzeiten in Alarmen (Standard `Europe/Berlin`) */
@@ -35,6 +39,8 @@ export interface App {
   stop(): Promise<void>;
   /** Prüft die Abläufe der Kopplungen (Erinnerung, Ablauf); `main.ts` ruft sie alle 10 min auf */
   tick(): Promise<void>;
+  /** Holt einmal die Battlemetrics-Daten; `main.ts` ruft es beim Start und alle 60 s auf. Ohne `bm` oder aktiven Server ohne Wirkung. */
+  bmPoll(): Promise<void>;
   /** Kanal der Rolle: ausdrückliche Zuordnung, sonst sichtbarer Kanal `rust-<rolle>`, sonst `undefined` */
   channelFor(role: ChannelRole): number | undefined;
 }
@@ -49,6 +55,11 @@ const SETUP_COMMAND = /^!rust setup(?!\S)/i;
 const SERVER_COMMAND = /^!rust server(?!\S)/i;
 const MAIN_COMMAND = /^!rust main(?!\S)/i;
 const ALARM_COMMAND = /^!rust alarm(?!\S)/i;
+const BM_COMMAND = /^!rust bm(?!\S)/i;
+const PLAYERS_COMMAND = /^!rust players(?!\S)/i;
+const TRACK_COMMAND = /^!rust track(?!\S)/i;
+const UNTRACK_COMMAND = /^!rust untrack(?!\S)/i;
+const TRACKED_COMMAND = /^!rust tracked(?!\S)/i;
 const INVALID_CODE_TEXT = 'Code ungültig, abgelaufen oder schon benutzt. Hole mit `!rust link` einen neuen Link.';
 const PUSH_ID_LIMIT = 200;
 const STOP_WAIT_MS = 5_000;
@@ -91,6 +102,18 @@ export function createApp(opts: AppOptions): App {
     now,
     log,
     timeZone: opts.timeZone ?? 'Europe/Berlin',
+  });
+
+  const battlemetrics = createBm({
+    db,
+    bm: opts.bm,
+    chat,
+    active: () => servers.active(),
+    isStaff: (fingerprint) => isStaff(fingerprint),
+    channelFor: () => channelFor('events'),
+    formatDuration,
+    now,
+    log,
   });
 
   let status = 'connecting';
@@ -446,6 +469,7 @@ export function createApp(opts: AppOptions): App {
             [
               `rust-companion ${version}, läuft seit ${formatDuration(now() - startedAt)}, Piscord: ${status}`,
               ...servers.statusLines(),
+              battlemetrics.statusLine(),
             ].join('\n'),
           ),
       };
@@ -457,6 +481,22 @@ export function createApp(opts: AppOptions): App {
     if (SERVER_COMMAND.test(text)) return { ownChain: false, task: () => handleServer(m) };
     if (MAIN_COMMAND.test(text)) return { ownChain: false, task: () => handleMain(m) };
     if (ALARM_COMMAND.test(text)) return { ownChain: false, task: () => handleAlarm(m) };
+    const argsOf = (word: string) => text.slice(`!rust ${word}`.length);
+    if (BM_COMMAND.test(text)) {
+      return { ownChain: false, task: async () => reply(m.channelId, await battlemetrics.bm(m.author, argsOf('bm'))) };
+    }
+    if (PLAYERS_COMMAND.test(text)) {
+      return { ownChain: false, task: async () => reply(m.channelId, battlemetrics.players()) };
+    }
+    if (TRACK_COMMAND.test(text)) {
+      return { ownChain: false, task: async () => reply(m.channelId, await battlemetrics.track(argsOf('track'))) };
+    }
+    if (UNTRACK_COMMAND.test(text)) {
+      return { ownChain: false, task: async () => reply(m.channelId, battlemetrics.untrack(argsOf('untrack'))) };
+    }
+    if (TRACKED_COMMAND.test(text)) {
+      return { ownChain: false, task: async () => reply(m.channelId, battlemetrics.tracked()) };
+    }
     if (m.dm && (/code=/i.test(text) || CODE_PATTERN.test(text))) return { ownChain: true, task: () => handleCode(m) };
     return undefined;
   }
@@ -565,6 +605,7 @@ export function createApp(opts: AppOptions): App {
       await chat.close();
     },
     tick: () => global(tick),
+    bmPoll: () => battlemetrics.poll(),
     channelFor,
   };
 }

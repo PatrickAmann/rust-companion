@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createApp } from './app.js';
+import { BattlemetricsApi } from './battlemetrics/api.js';
 import { ConfigError, loadConfig } from './config.js';
 import { openDb } from './db/index.js';
 import { log } from './log.js';
@@ -9,6 +10,7 @@ import { FacepunchAuth, FacepunchPush } from './rustplus/facepunch.js';
 import { FacepunchRelay } from './rustplus/relay.js';
 
 const TICK_INTERVAL_MS = 10 * 60_000;
+const BM_POLL_INTERVAL_MS = 60_000;
 
 let config;
 try {
@@ -47,16 +49,21 @@ const app = createApp({
   auth: new FacepunchAuth(),
   push: new FacepunchPush(),
   relay: new FacepunchRelay(),
+  bm: config.bmToken ? new BattlemetricsApi(config.bmToken) : undefined,
   version,
 });
 const tickTimer = setInterval(() => {
   app.tick().catch((e: unknown) => log('app', `Prüfung der Kopplungen fehlgeschlagen: ${String(e)}`));
 }, TICK_INTERVAL_MS);
 
+const bmPoll = () => app.bmPoll().catch((e: unknown) => log('bm', `Abruf fehlgeschlagen: ${String(e)}`));
+const bmTimer = config.bmToken ? setInterval(() => void bmPoll(), BM_POLL_INTERVAL_MS) : undefined;
+
 let stopping = false;
 async function shutdown(code: number): Promise<never> {
   stopping = true;
   clearInterval(tickTimer);
+  clearInterval(bmTimer);
   try {
     await app.stop();
     db.$client.close();
@@ -82,7 +89,10 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 
 log('app', `rust-companion ${version} startet`);
 app.start().then(
-  () => log('app', 'bereit'),
+  () => {
+    log('app', 'bereit');
+    if (bmTimer) void bmPoll();
+  },
   (e: unknown) => {
     if (stopping) return;
     log('app', `Start fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`);

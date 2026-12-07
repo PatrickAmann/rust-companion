@@ -2,6 +2,8 @@ export interface Config {
   piscordUrl: string;
   dataDir: string;
   botCode?: string;
+  /** Battlemetrics-API-Token; ohne ihn ist das Modul aus */
+  bmToken?: string;
 }
 
 export class ConfigError extends Error {}
@@ -15,5 +17,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   }
   const dataDir = env.RC_DATA_DIR?.trim();
   if (!dataDir) throw new ConfigError('RC_DATA_DIR fehlt (Datenordner für bot.key und rust-companion.sqlite)');
-  return { piscordUrl, dataDir, botCode: env.RC_BOT_CODE?.trim() || undefined };
+  return {
+    piscordUrl,
+    dataDir,
+    botCode: env.RC_BOT_CODE?.trim() || undefined,
+    bmToken: env.RC_BM_TOKEN?.trim() || undefined,
+  };
 }
