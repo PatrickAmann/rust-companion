@@ -80,12 +80,13 @@ async function postJson(
   headers: Record<string, string> = {},
   invalidStatuses: number[] = [],
   outer?: AbortSignal,
+  method: 'POST' | 'DELETE' = 'POST',
 ): Promise<unknown> {
   const host = new URL(url).host;
   let res: Response;
   try {
     res = await fetch(url, {
-      method: 'POST',
+      method,
       headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify(body),
       signal: outer ? AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), outer]) : AbortSignal.timeout(TIMEOUT_MS),
@@ -196,7 +197,10 @@ export class FacepunchPush implements RustPlusPush {
     await postJson(
       `${API}/api/push/unregister`,
       { AuthToken: token, DeviceId: asCredentials(creds).deviceId },
-      FACEPUNCH_HEADERS,
+      { ...FACEPUNCH_HEADERS, accept: 'application/json' },
+      [],
+      undefined,
+      'DELETE',
     );
   }
 

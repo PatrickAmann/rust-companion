@@ -118,9 +118,14 @@ export function parseCheckinResponse(buf: Uint8Array): { androidId: string; secu
       if (pos + 8 > data.length) throw new Error('Check-in-Antwort abgeschnitten');
       found.set(num, data.readBigUInt64LE(pos).toString());
       pos += 8;
-    } else if (wire === 2) pos += readVarint();
-    else if (wire === 5) pos += 4;
-    else throw new Error('Check-in-Antwort: unbekannter Feldtyp');
+    } else if (wire === 2) {
+      const length = readVarint();
+      if (pos + length > data.length) throw new Error('Check-in-Antwort abgeschnitten');
+      pos += length;
+    } else if (wire === 5) {
+      if (pos + 4 > data.length) throw new Error('Check-in-Antwort abgeschnitten');
+      pos += 4;
+    } else throw new Error('Check-in-Antwort: unbekannter Feldtyp');
   }
   const androidId = found.get(7);
   const securityToken = found.get(8);
