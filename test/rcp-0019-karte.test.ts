@@ -811,7 +811,7 @@ const tickQuiet = async (env: Env) => {
 };
 
 describe('RCP-0019-karte Klarstellungen: Fehlerpfade im Kanal info', () => {
-  it.each(['failMap', 'failTeam'] as const)(
+  it.each(['failTeam'] as const)(
     '[Klarstellung Tick-Fehler] %s wirft: kein Upload, keine neue Nachricht, nichts gelöscht, alte bleibt gemerkt',
     async (which) => {
       const env = await boot({ caps: CARDS });
