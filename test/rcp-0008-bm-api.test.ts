@@ -205,6 +205,29 @@ describe('RCP-0008-bm BattlemetricsApi', () => {
     }
   });
 
+  // Review: ungültiges JSON-Dokument bei Status 200
+  it.each([
+    ['null', null],
+    ['data fehlt', { included: [] }],
+    ['included kein Array', { data: SERVER_BODY.data, included: 'x' }],
+    ['data ist null', { data: null }],
+  ])('[AK Fehler] 200 mit ungültigem Dokument (%s) → UNAVAILABLE statt TypeError (server)', async (_n, body) => {
+    const { api } = setup(() => json(body));
+    const e = await err(api.server(SID));
+    expect(e).toBeInstanceOf(BattlemetricsError);
+    expect(e.code).toBe('UNAVAILABLE');
+  });
+
+  it.each([
+    ['null', null],
+    ['data fehlt', {}],
+  ])('[AK Fehler] 200 mit ungültigem Dokument (%s) → UNAVAILABLE statt TypeError (searchServers)', async (_n, body) => {
+    const { api } = setup(() => json(body));
+    const e = await err(api.searchServers('x'));
+    expect(e).toBeInstanceOf(BattlemetricsError);
+    expect(e.code).toBe('UNAVAILABLE');
+  });
+
   it('[AK Fehler] Netzwerkfehler → UNAVAILABLE, Token nicht in der Meldung', async () => {
     const { api } = setup(() => {
       throw new Error(`connect ECONNREFUSED (Authorization: Bearer ${TOKEN})`);
