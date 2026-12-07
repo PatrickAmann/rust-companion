@@ -20,7 +20,10 @@ export type MemberRole = 'admin' | 'moderator' | 'user' | 'guest';
 export interface ChatPort {
   connect(): Promise<void>;
   close(): Promise<void>;
-  send(channelId: number, content: string): Promise<void>;
+  /** liefert die ID der gesendeten Nachricht */
+  send(channelId: number, content: string): Promise<number>;
+  /** ändert den Inhalt einer eigenen Nachricht (löst keinen neuen Web Push aus) */
+  edit(messageId: number, content: string): Promise<void>;
   /** Kanal-ID der DM mit dem Mitglied; legt sie bei Bedarf an */
   openDm(fingerprint: string): Promise<number>;
   /** aktueller Piscord-Nickname */

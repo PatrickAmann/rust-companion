@@ -3,7 +3,13 @@ import { and, asc, eq } from 'drizzle-orm';
 import type { Db } from './db/index.js';
 import { accounts, devices, rustState, serverPlayers, servers } from './db/schema.js';
 import type { Log } from './log.js';
-import { printable, type RelayConnection, type RustPlusAuth, type RustPlusRelay } from './rustplus/ports.js';
+import {
+  printable,
+  type HistoryEntry,
+  type RelayConnection,
+  type RustPlusAuth,
+  type RustPlusRelay,
+} from './rustplus/ports.js';
 
 const RECONNECT_DELAYS_MS = [5_000, 15_000, 60_000];
 const DEVICE_TYPES: Record<number, string> = { 1: 'Smart Switch', 2: 'Smart Alarm', 3: 'Storage Monitor' };
@@ -13,11 +19,24 @@ type Target = { relayId: string; fingerprint: string; playerId: string; playerTo
 
 export type Pairing = { kind: 'server'; name: string } | { kind: 'device'; type: string; name: string; server: string };
 
+export interface TeamMember {
+  steamId: string;
+  name: string;
+  online: boolean;
+}
+
+const TEAM_WAIT_MS = 5_000;
+const TEAM_POLL_MS = 100;
+
 export interface ServerLink {
   /** Übernimmt `server`/`entity` aus Push oder Verlauf; `undefined` bei anderem oder unvollständigem Inhalt */
   store(account: Account, body: Record<string, unknown>): Pairing | undefined;
   /** Übernimmt die Pairings aus Facepunchs Verlauf (ohne DM), danach neu auswählen */
-  importHistory(account: Account): Promise<void>;
+  importHistory(account: Account): Promise<HistoryEntry[]>;
+  /** Aktiver Server oder `undefined` */
+  active(): { relayId: string; name: string } | undefined;
+  /** Spielteam des Servers (`getTeamInfo`); `undefined` bei Fehler oder nach 5 s ohne Antwort (Uhr der App) */
+  team(relayId: string): Promise<TeamMember[] | undefined>;
   list(): { name: string; active: boolean }[];
   /** Wechselt den aktiven Server (1-basiert); liefert dessen Namen oder `undefined` */
   use(n: number): string | undefined;
@@ -83,12 +102,68 @@ export function createServerLink(opts: {
       }));
   }
 
-  function pickTarget(): Target | undefined {
-    const server = activeServer();
-    if (!server) return undefined;
-    const all = candidates(server.relayId);
+  function pickFor(relayId: string): Target | undefined {
+    const all = candidates(relayId);
     const main = getState('mainAccount');
     return all.find((c) => c.fingerprint === main) ?? all[0];
+  }
+
+  function pickTarget(): Target | undefined {
+    const server = activeServer();
+    return server && pickFor(server.relayId);
+  }
+
+  /** Antwort von `getTeamInfo` oder Fehler; ohne Antwort nach 5 s (Uhr der App) `undefined` */
+  async function team(relayId: string): Promise<TeamMember[] | undefined> {
+    const started = now();
+    let poll: NodeJS.Timeout | undefined;
+    let temp: RelayConnection | undefined;
+    const deadline = new Promise<undefined>((resolve) => {
+      poll = setInterval(() => now() - started >= TEAM_WAIT_MS && resolve(undefined), TEAM_POLL_MS);
+    });
+    const ask = async (c: () => RelayConnection | undefined): Promise<TeamMember[] | undefined> => {
+      const res = await c()?.request({ getTeamInfo: {} });
+      const members = (res?.teamInfo as { members?: unknown } | undefined)?.members;
+      if (!Array.isArray(members)) return undefined;
+      return members.map((m: { steamId?: unknown; name?: unknown; isOnline?: unknown }) => ({
+        steamId: String(m.steamId ?? ''),
+        name: printable(String(m.name ?? ''), 50),
+        online: m.isOnline === true,
+      }));
+    };
+    const query = (async () => {
+      if (activeServer()?.relayId === relayId && conn && connectedAt !== undefined) return ask(() => conn);
+      const target = pickFor(relayId);
+      if (!target) return undefined;
+      return new Promise<TeamMember[] | undefined>((resolve, reject) => {
+        let asked = false;
+        temp = relay.connect(
+          { serverId: relayId, token: target.token, playerId: target.playerId, playerToken: target.playerToken },
+          {
+            status(s, why) {
+              if (s === 'closed') return reject(new Error(why ?? 'getrennt'));
+              if (s !== 'connected' || asked) return;
+              asked = true;
+              // erst nach der Rückkehr von `relay.connect` steht `temp`
+              void Promise.resolve()
+                .then(() => ask(() => temp))
+                .then(resolve, reject);
+            },
+            broadcast() {},
+          },
+        );
+      });
+    })();
+    try {
+      return await Promise.race([query, deadline]);
+    } catch (e) {
+      log('rustplus', `getTeamInfo für ${relayId} fehlgeschlagen: ${String(e)}`);
+      return undefined;
+    } finally {
+      clearInterval(poll);
+      temp?.close();
+      query.catch(() => {});
+    }
   }
 
   function teardown(): void {
@@ -227,10 +302,17 @@ export function createServerLink(opts: {
         const entries = await auth.history(account.token);
         for (const e of [...entries].sort((a, b) => a.at - b.at)) store(account, e.body);
         reselect();
+        return entries;
       } catch (e) {
         log('rustplus', `Verlauf für ${account.steamId} nicht lesbar: ${String(e)}`);
+        return [];
       }
     },
+    active() {
+      const server = activeServer();
+      return server && { relayId: server.relayId, name: server.name };
+    },
+    team,
     list() {
       const active = getState('activeServer');
       return serverRows().map((s) => ({ name: s.name, active: s.relayId === active }));

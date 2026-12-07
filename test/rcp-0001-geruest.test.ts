@@ -22,7 +22,9 @@ class FakeChat implements ChatPort {
   }
   async send(channelId: number, content: string) {
     this.sent.push({ channelId, content });
+    return this.sent.length;
   }
+  async edit(): Promise<void> {}
   async openDm(): Promise<number> {
     return 99;
   }
