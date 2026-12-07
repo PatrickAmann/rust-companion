@@ -38,10 +38,11 @@ export interface Info {
 }
 
 const number = new Intl.NumberFormat('de-DE');
-/** Zahl mit Tausenderpunkt; alles andere als Fremdtext */
-const formatted = (raw: unknown, max = 30): string => {
+const plain = new Intl.NumberFormat('de-DE', { useGrouping: false });
+/** Zahl mit Tausenderpunkt (ohne: `grouped = false`, für Kartengröße und Seed); alles andere als Fremdtext */
+const formatted = (raw: unknown, max = 30, grouped = true): string => {
   const n = typeof raw === 'string' && raw.trim() === '' ? NaN : Number(raw);
-  return Number.isFinite(n) ? number.format(n) : neutral(String(raw ?? ''), max);
+  return Number.isFinite(n) ? (grouped ? number : plain).format(n) : neutral(String(raw ?? ''), max);
 };
 
 export function createInfo(opts: {
@@ -121,7 +122,10 @@ export function createInfo(opts: {
           value: `${formatted(info.players)}/${formatted(info.maxPlayers)} · Queue ${formatted(info.queuedPlayers ?? 0)}`,
         },
         { name: 'Im Spiel', value: gameTime(time) },
-        { name: 'Karte', value: `${formatted(info.mapSize)} · Seed ${formatted(info.seed ?? 0)}` },
+        {
+          name: 'Karte',
+          value: `${formatted(info.mapSize, 30, false)} · Seed ${formatted(info.seed ?? 0, 30, false)}`,
+        },
       ];
       const perf = await leistung(relayId);
       if (perf) fields.push(perf);
