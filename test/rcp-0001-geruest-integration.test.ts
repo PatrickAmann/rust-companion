@@ -124,13 +124,25 @@ describe.skipIf(!repo)('RCP-0001 Integration mit Piscord', () => {
 
     const a = await admin();
     const ch = a.welcome.channels.find((c: any) => c.kind === 'text');
-    const reply = a.c.next((f: any) => f.t === 'message.created' && /rust-companion/.test(f.d.content), 15_000);
+    const reply = a.c.next(
+      (f: any) => f.t === 'message.created' && /rust-companion/.test(f.d.content + (f.d.cards?.[0]?.title ?? '')),
+      15_000,
+    );
     await a.c.request('message.send', { channelId: ch.id, content: '!rust status' });
     const f: any = await reply;
     expect(f.d.channelId).toBe(ch.id);
-    expect(f.d.content).toMatch(/rust-companion \S+/);
-    expect(f.d.content).toContain('läuft seit');
-    expect(f.d.content).toContain('Piscord: connected');
+    const card = f.d.cards?.[0];
+    if (card) {
+      // Piscord mit Karten: Antwort ist eine Karte
+      expect(card.title).toMatch(/rust-companion \S+/);
+      const names = (card.fields ?? []).map((x: any) => x.name);
+      expect(names).toContain('Laufzeit');
+      expect(names).toContain('Piscord');
+    } else {
+      expect(f.d.content).toMatch(/rust-companion \S+/);
+      expect(f.d.content).toContain('läuft seit');
+      expect(f.d.content).toContain('Piscord: connected');
+    }
 
     s2.child.kill('SIGTERM');
     expect(await s2.exit).toBe(0);
