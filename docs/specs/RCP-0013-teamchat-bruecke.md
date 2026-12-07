@@ -1,11 +1,12 @@
 ---
 id: RCP-0013
 title: Teamchat-Brücke zwischen #rust-team und dem Spiel
-status: ready
+status: in-progress
 type: feature
 priority: 2
 depends_on: [RCP-0012]
 created: 2026-12-07
+started: 2026-12-07
 ---
 
 # RCP-0013: Teamchat-Brücke zwischen #rust-team und dem Spiel
@@ -38,3 +39,45 @@ Zielbild: `docs/mockups/`.
 ## Notizen
 
 - Rust+ `sendTeamMessage` (`AppSendMessage`) und die Nachricht `teamMessage` (`AppNewTeamMessage`), `getTeamChat` (`proto/rustplus.proto`). Die Längengrenze im Spiel prüft der Orchestrator live.
+
+## Schnittstelle RCP-0013-chat
+
+**Chat (`src/chat.ts`, `src/piscord-chat.ts`)**
+
+- `ChatMessage` bekommt `bot?: true`. Es ist gesetzt, wenn der Absender in Piscord ein Bot ist (`MemberDto.bot`, aus Welcome und `member.updated`). Eigene Nachrichten des Bots kommen wie bisher gar nicht an.
+
+**Rust+ (`src/servers.ts`)**
+
+- Broadcasts kommen weiter über `onBroadcast` (RCP-0012). `app.ts` gibt sie an Team-Modul und Brücke weiter.
+- Neu: `ServerLink.playerId(): string | undefined` liefert die SteamID (`playerId`) des Accounts der bestehenden Verbindung zum aktiven Server, ohne Verbindung `undefined`.
+
+**Brücke (`src/teamchat.ts`, neu)**
+
+- Spiel → Piscord:
+  - Ein Broadcast `{ teamMessage: { message: { steamId, name, message, color, time } } }` geht als Textnachricht `<Name>: <Text>` in den Kanal `team` (`app.channelFor('team')`). Name: `neutral(name, 50)`, Text: `neutral(message, 500)`. Ist der Text danach leer, wird nichts gesendet.
+  - Ohne Kanal `team` wird nichts gesendet. Fehler beim Senden werden protokolliert (`teamchat`).
+  - Nach jeder neuen Verbindung (`connected`) ruft die Brücke einmal `servers.request({ getTeamChat: {} })` auf (damit der Server Teamchat-Broadcasts schickt). Die Antwort wird nicht in den Kanal übernommen (kein Nachholen). Ein Fehler dabei wird protokolliert.
+- Piscord → Spiel:
+  - Betroffen sind Nachrichten im Kanal `team`, nicht in DMs, ohne `bot`, deren Inhalt nach `trim()` nicht leer ist und nicht mit `!` beginnt. Befehle (`!rust …`) laufen unverändert über die bisherigen Befehle.
+  - Text im Spiel: `[<Piscord-Name>] <Text>`. Name: `chat.memberName(author)`, ohne Namen die ersten 8 Zeichen des Fingerprints. Text und Name laufen durch `printable(…)` (eine Zeile).
+  - Höchstens 128 Zeichen (Unicode-Codepunkte). Ist der Text länger, wird er auf 127 Zeichen gekürzt und `…` angehängt.
+  - Gesendet wird mit `servers.request({ sendTeamMessage: { message } })`.
+  - Ist `servers.connected()` falsch, antwortet der Bot im Kanal `team` mit `Nicht ins Spiel gesendet: <Grund>`. Grund: die Zeile `Rust+: …` aus `statusLines()` ohne `Rust+: `, sonst `nicht verbunden`. Es geht keine Anfrage raus.
+  - Wirft `request`, antwortet der Bot mit `Nicht ins Spiel gesendet: Server antwortet nicht` und protokolliert den Fehler.
+  - Mehrere Nachrichten gehen in der Reihenfolge ihres Eintreffens ins Spiel.
+- Kein Echo:
+  - Die Brücke merkt sich jeden ins Spiel gesendeten Text mit der SteamID aus `servers.playerId()` und dem Zeitpunkt.
+  - Ein Broadcast `teamMessage` mit derselben SteamID und genau diesem Text innerhalb von 60 s danach geht nicht in den Kanal; der gemerkte Eintrag wird dabei verbraucht (je gesendetem Text höchstens ein Broadcast unterdrückt).
+  - Andere Nachrichten desselben Spielers (er tippt selbst im Spiel) gehen normal in den Kanal.
+
+**Tests**
+
+- Einheit mit Fake-Relay (Broadcasts `teamMessage`, Antworten auf `sendTeamMessage`/`getTeamChat`), Fake-Chat (mit `bot`), steuerbarer Uhr, echter SQLite. Abzudecken:
+  - Spiel → Kanal mit Neutralisierung (`<@`, Steuerzeichen, Zeilenumbrüche), ohne Kanal `team`, leerer Text;
+  - `getTeamChat` nach `connected`, Verlauf wird nicht nachgeholt;
+  - Kanal → Spiel mit Piscord-Name, ohne Namen, Kürzung auf 128, mehrzeiliger Text;
+  - ausgenommen: Befehle, Bots, DMs, andere Kanäle, leerer Text;
+  - ohne Verbindung (Antwort mit Grund, keine Anfrage), `request` wirft;
+  - Echo unterdrückt, gleicher Text zweimal gesendet (zwei Echos unterdrückt, das dritte nicht), nach 60 s nicht mehr unterdrückt, eigene Nachricht desselben Spielers im Spiel kommt durch, gleicher Text von anderer SteamID kommt durch;
+  - Reihenfolge mehrerer Nachrichten.
+- Live (Orchestrator): Nachrichten in beide Richtungen auf piscord-test; Längengrenze im Spiel prüfen.
