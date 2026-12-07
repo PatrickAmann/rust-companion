@@ -291,6 +291,7 @@ describe('RCP-0021-karte Team', () => {
     let max = 0;
     for (let y = cy - 20; y <= cy + 20; y++) {
       for (let x = cx + 12; x <= cx + 150; x++) {
+        if (changedRect(ref, img, x, y, x, y) === 0) continue; // nur Pixel, die der Name verändert (nicht Rasterlinien)
         min = Math.min(min, lum(img, x, y));
         max = Math.max(max, lum(img, x, y));
       }
