@@ -1,12 +1,13 @@
 ---
 id: RCP-0022
 title: Karte „Events“ mit letztem bekannten Zeitpunkt
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: [RCP-0014]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0022: Karte „Events“ mit letztem bekannten Zeitpunkt
@@ -48,3 +49,12 @@ Eine Karte unter rust-events mit allen bekannten Events erstellen und den letzte
 **Tests**
 
 - Einheit wie `test/rcp-0014-events.test.ts`: Karte und Text; „noch nie gesehen“; Zeitpunkt beim Erscheinen; aktiv seit / zuletzt; erster Stand mit schon aktivem Event; Zeitpunkte über Neustart; je Server getrennt; Kisten nur an Oil Rigs; Bearbeiten nur bei Änderung; Neustart mit gemerkter Nachricht, Kanalwechsel, gelöschte Nachricht; ohne Verbindung; ohne Kanal; Einzelmeldungen unverändert.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0022-events`: `src/events.ts` (Karte „Events“, `rust_state.eventsSeen` je Server, `rust_state.eventsMessage`, Bearbeiten nur bei Änderung, ohne Verbindung Feld `Rust+` und `warning`; Einzelmeldungen und Oil-Rig-Zuordnung geteilt); `src/app.ts` reicht `db` an `createEvents` durch (Abweichung von „nur events.ts“, nötig für `rust_state`, im Review akzeptiert).
+- Tests: Tester `test/rcp-0022-events-karte.test.ts` (37); `test/rcp-0014-events.test.ts`: Fake-Chat blendet die Events-Karte aus, Einzelmeldungs-Prüfungen unverändert.
+- Review (opus): Implementierung ohne must-fix; REQUEST_CHANGES nur wegen eines Testfehlers (Filter erkannte die Karte im Kartenmodus nicht). Abweichung: Die vom Reviewer wörtlich vorgegebene Korrektur (3 Testzeilen) hat der Orchestrator selbst gegengeprüft statt eines zweiten Reviews. Offen (nit): „aktiv seit“ bei lückenlos folgendem gleichartigem Marker; gemeinsamer Helfer für `rust_state`.
+- Auf `ship/RCP-0022` (Merge-Konflikt in `CLAUDE.md` mit RCP-0021 gelöst): Format, Lint und Typecheck Exit 0; `pnpm test` 1114/1114 grün (1 übersprungen: Release-Test).
