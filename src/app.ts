@@ -402,6 +402,7 @@ export function createApp(opts: AppOptions): App {
       const name = servers.use(n);
       if (!name) return reply(m.channelId, 'Server unbekannt. Die Nummern stehen in `!rust server`.');
       log('app', `Server ${name} aktiv`);
+      team.switched();
       infoTick().catch(failed('Info-Karte'));
       teamTick().catch(failed('Team'));
       return reply(m.channelId, `Server ${name} ist jetzt aktiv`);

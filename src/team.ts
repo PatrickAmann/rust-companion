@@ -48,6 +48,8 @@ export interface Team {
   broadcast(b: Record<string, unknown>): void;
   /** Neue Verbindung: die gemerkte Kartengröße gilt nicht mehr (Wipe) */
   connected(): void;
+  /** Der aktive Server wurde gewechselt: der gemerkte Stand gilt nicht mehr */
+  switched(): void;
 }
 
 /** Planquadrat wie auf der Karte im Spiel („K14“); `undefined` außerhalb der Karte */
@@ -84,6 +86,8 @@ export function createTeam(opts: {
   const hhmm = (ms: number) => clock.format(ms);
 
   let snap: Snapshot | undefined;
+  /** zählt Serverwechsel */
+  let epoch = 0;
   const mapSizes = new Map<string, number>();
   let lastKey: string | undefined;
   let lastEditAt = 0;
@@ -164,7 +168,10 @@ export function createTeam(opts: {
     if (!parsed) return;
     const at = now();
     const prev = snap;
+    const started = epoch;
     const lines = prev ? await events(prev, parsed.members, parsed.leader, at) : [];
+    // Ein Serverwechsel während der Auswertung macht das Ergebnis hinfällig
+    if (epoch !== started) return;
     snap = { relayId, at, leader: parsed.leader, members: parsed.members };
     const channelId = channelFor('team');
     if (lines.length === 0 || channelId === undefined) return;
@@ -285,6 +292,10 @@ export function createTeam(opts: {
 
   return {
     connected: () => mapSizes.clear(),
+    switched() {
+      epoch += 1;
+      snap = undefined;
+    },
     tick() {
       const result = queue.then(run);
       queue = result.catch(() => {});
