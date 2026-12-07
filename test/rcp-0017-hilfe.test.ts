@@ -31,6 +31,7 @@ const COMMANDS: [string, string, boolean | null][] = [
   ['Kopplung', '!rust accounts', false],
   ['Server', '!rust status', false],
   ['Server', '!rust server', false],
+  ['Server', '!rust karte', false],
   ['Server', '!rust server use <n>', true],
   ['Server', '!rust main @Mitglied', true],
   ['Battlemetrics', '!rust bm [<id|url>]', null],
