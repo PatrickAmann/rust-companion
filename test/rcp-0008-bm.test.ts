@@ -1367,7 +1367,7 @@ describe('RCP-0008-bm Review-Befunde', () => {
     await ready(env);
     await cmd(env, '!rust track 1 "Raid Team"');
     await cmd(env, '!rust track 2 "Raid Team"');
-    await cmd(env, '!rust track 3');
+    await cmd(env, '!rust track 4');
     expect(await cmd(env, '!rust tracked')).toContain('Tracker „Raid Team“');
     expect(await cmd(env, '!rust untrack "Raid Team" alle')).toContain('Gruppe Raid Team entfernt (2 Spieler)');
     const t = await cmd(env, '!rust tracked');
