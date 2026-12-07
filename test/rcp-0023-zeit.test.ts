@@ -524,3 +524,33 @@ describe('RCP-0023-zeit Hilfe', () => {
     expect(server?.text).toContain('`!time`');
   });
 });
+
+describe('RCP-0023-zeit Verbindungswechsel und Rückschritt', () => {
+  it('[AK Wechsel der Verbindung verwirft nur die letzte Probe] keine Messung über den Wechsel, gespeicherte bleibt', async () => {
+    const env = await boot();
+    await pairing(env);
+    await learn(env, 8, 0.5, 10); // 5 min bei 0,5 h/min, letzte Probe 10,5
+    const connsBefore = env.relay.conns.length;
+    env.relay.open()[0]!.events.status('closed', 'weg');
+    await vi.waitFor(() => expect(env.relay.conns.length).toBeGreaterThan(connsBefore), { timeout: 12_000 });
+    await settle();
+    // Probe nach dem Wechsel mit absurdem Sprung: wäre sie Messung, änderte sie die Rate
+    await probe(env, 14.5, 30 * SEC);
+    const a = stored(env.file)!['relay-1']!.day!;
+    expect(a.minutes).toBeCloseTo(5, 6);
+    expect(a.rate).toBeCloseTo(0.5, 6);
+    // danach misst es weiter
+    await probe(env, 14.75, 30 * SEC);
+    const b = stored(env.file)!['relay-1']!.day!;
+    expect(b.minutes).toBeCloseTo(5.5, 6);
+    expect(b.rate).toBeCloseTo(0.5, 6);
+  }, 20_000);
+
+  it('[AK Rückschritt der Spielzeit] am Tag 12,0 -> 11,5 ergibt keine Messung', async () => {
+    const env = await boot();
+    await pairing(env);
+    await learn(env, 12, -0.25, 10); // nur Rückschritte, 5 min Echtzeit
+    expect(await reply(env, 9.5)).toBe('09:30 (Tag-/Nacht-Länge wird noch gemessen)');
+    expect(stored(env.file)?.['relay-1']?.day?.minutes ?? 0).toBe(0);
+  });
+});
