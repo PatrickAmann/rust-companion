@@ -202,6 +202,7 @@ export function createApp(opts: AppOptions): App {
   const teamchat = createTeamChat({ chat, servers, channelFor: () => channelFor('team'), now, log });
   const teamTick = () => (closing ? Promise.resolve() : team.tick());
   const events = createEvents({
+    db,
     chat,
     servers,
     channelFor: () => channelFor('events'),

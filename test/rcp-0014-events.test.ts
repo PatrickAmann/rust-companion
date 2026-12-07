@@ -80,7 +80,10 @@ class FakeChat {
     for (const cb of this.msgCbs) cb({ channelId: ch, messageId: this.id++, author, content, dm } as ChatMessage);
   }
   to(channelId: number) {
-    return this.sent.filter((s) => s.channelId === channelId).map((s) => s.content);
+    // Die Karte „Events“ (RCP-0022) zählt hier nicht: dieser Test prüft die Einzelmeldungen
+    return this.sent
+      .filter((s) => s.channelId === channelId && !s.content.startsWith('Events\nZeigt nur, was'))
+      .map((s) => s.content);
   }
 }
 
