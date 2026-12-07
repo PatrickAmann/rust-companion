@@ -108,9 +108,14 @@ export class PiscordChat implements ChatPort {
     await this.bot?.close();
   }
 
-  async send(channelId: number, content: string): Promise<void> {
+  async send(channelId: number, content: string): Promise<number> {
     if (!this.bot) throw new Error('nicht verbunden');
-    await this.bot.request('message.send', { channelId, content });
+    return (await this.bot.request('message.send', { channelId, content })).id;
+  }
+
+  async edit(messageId: number, content: string): Promise<void> {
+    if (!this.bot) throw new Error('nicht verbunden');
+    await this.bot.request('message.edit', { messageId, content });
   }
 
   async openDm(fingerprint: string): Promise<number> {

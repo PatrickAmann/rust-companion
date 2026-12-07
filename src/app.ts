@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import { CHANNEL_ROLES, channelByName, isChannelRole, type ChannelRole } from './channels.js';
 import type { ChatMessage, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
+import { createAlarms } from './alarms.js';
 import { channelRoles, accounts, serverPlayers } from './db/schema.js';
 import { createLog } from './log.js';
 import { createServerLink } from './servers.js';
@@ -23,6 +24,8 @@ export interface AppOptions {
   relay: RustPlusRelay;
   version: string;
   now?: () => number;
+  /** Zeitzone der Uhrzeiten in Alarmen (Standard `Europe/Berlin`) */
+  timeZone?: string;
   /** bekommt fertige Zeilen `<ISO-Zeitstempel> <bereich>: <text>` */
   log?: (line: string) => void;
 }
@@ -45,6 +48,7 @@ const ACCOUNTS_COMMAND = /^!rust accounts(?!\S)/i;
 const SETUP_COMMAND = /^!rust setup(?!\S)/i;
 const SERVER_COMMAND = /^!rust server(?!\S)/i;
 const MAIN_COMMAND = /^!rust main(?!\S)/i;
+const ALARM_COMMAND = /^!rust alarm(?!\S)/i;
 const INVALID_CODE_TEXT = 'Code ungültig, abgelaufen oder schon benutzt. Hole mit `!rust link` einen neuen Link.';
 const PUSH_ID_LIMIT = 200;
 const STOP_WAIT_MS = 5_000;
@@ -77,6 +81,16 @@ export function createApp(opts: AppOptions): App {
     log,
     memberName: (fingerprint) => chat.memberName(fingerprint),
     formatDuration,
+  });
+
+  const alarms = createAlarms({
+    db,
+    chat,
+    servers,
+    channelFor: () => channelFor('alarme'),
+    now,
+    log,
+    timeZone: opts.timeZone ?? 'Europe/Berlin',
   });
 
   let status = 'connecting';
@@ -129,6 +143,7 @@ export function createApp(opts: AppOptions): App {
     const pushIds = [...row.pushIds, p.id].slice(-PUSH_ID_LIMIT);
     db.update(accounts).set({ pushIds }).where(eq(accounts.fingerprint, account.fingerprint)).run();
     log('rustplus', `Push ${p.channel} für ${account.steamId}`);
+    if (p.channel === 'alarm') return alarms.onPush(account, p);
     if (p.channel !== 'pairing') return;
     const pairing = servers.store(account, p.body);
     if (!pairing) return;
@@ -320,6 +335,17 @@ export function createApp(opts: AppOptions): App {
     await reply(m.channelId, `Haupt-Account: ${chat.memberName(target) ?? target}`);
   }
 
+  async function handleAlarm(m: ChatMessage): Promise<void> {
+    const word = m.content.trim().slice('!rust alarm'.length).trim().toLowerCase();
+    if (word !== 'test') return reply(m.channelId, 'Aufruf: `!rust alarm test`');
+    if (!isStaff(m.author)) return reply(m.channelId, 'Den Test-Alarm dürfen nur Admins und Moderatoren auslösen.');
+    const server = servers.active();
+    if (!server) return reply(m.channelId, 'kein Server gekoppelt');
+    const { channelId, delivered } = await alarms.test(server.relayId, server.name);
+    if (delivered === 0) return reply(m.channelId, 'niemand zu erreichen: kein Kanal `alarme` und kein Teammitglied');
+    if (channelId !== m.channelId) await reply(m.channelId, 'Test-Alarm gesendet');
+  }
+
   function channelFor(role: ChannelRole): number | undefined {
     const row = db.select().from(channelRoles).where(eq(channelRoles.role, role)).get();
     const channels = chat.channels();
@@ -430,6 +456,7 @@ export function createApp(opts: AppOptions): App {
     if (SETUP_COMMAND.test(text)) return { ownChain: false, task: () => handleSetup(m) };
     if (SERVER_COMMAND.test(text)) return { ownChain: false, task: () => handleServer(m) };
     if (MAIN_COMMAND.test(text)) return { ownChain: false, task: () => handleMain(m) };
+    if (ALARM_COMMAND.test(text)) return { ownChain: false, task: () => handleAlarm(m) };
     if (m.dm && (/code=/i.test(text) || CODE_PATTERN.test(text))) return { ownChain: true, task: () => handleCode(m) };
     return undefined;
   }
@@ -500,6 +527,8 @@ export function createApp(opts: AppOptions): App {
     async start() {
       startedAt = now();
       await chat.connect();
+      const since = alarms.lastAlive();
+      alarms.holdPushes();
       const active = db
         .select()
         .from(accounts)
@@ -508,7 +537,15 @@ export function createApp(opts: AppOptions): App {
         .filter((a) => a.expiresAt > now());
       servers.reselect();
       for (const account of active) startListen(account);
-      await Promise.all(active.map((a) => servers.importHistory(a)));
+      const histories = await Promise.all(
+        active.map(async (account) => ({ account, entries: await servers.importHistory(account) })),
+      );
+      // Lebendmarke erst nach der Meldung: ein Absturz davor verliert keine verpassten Alarme
+      void alarms
+        .reportMissed(since, histories)
+        .catch(failed('Meldung verpasster Alarme'))
+        .finally(() => alarms.startAlive())
+        .catch(failed('Lebendmarke'));
       await global(tick).catch(failed('Prüfung der Kopplungen'));
     },
     async stop() {
@@ -522,6 +559,7 @@ export function createApp(opts: AppOptions): App {
         }),
       ]);
       clearTimeout(timer);
+      alarms.stopAlive();
       servers.stop();
       for (const fingerprint of [...listeners.keys()]) stopListen(fingerprint);
       await chat.close();
