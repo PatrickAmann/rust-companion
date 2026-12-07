@@ -62,6 +62,12 @@ Button hat den Hinweis gezeigt – das ist ziemlich räudig so. Können wir bei 
   - Kein Button verweist mehr nur auf einen Befehl (die bisherige Antwort „Umbenennen mit !rust geraet …“ entfällt).
 - Befehle `!rust geraete`, `!rust geraet <Nummer> name|entfernen` unverändert.
 
+**Klarstellungen nach dem Review (2026-12-07)**
+
+- Umbenennen und Entfernen per Druck wirken auf das gedrückte Gerät (`relayId` + `entityId` der Karte), nicht auf eine Nummer, und sofort im Druck, ohne Warten auf die Warteschlange. Die Antwort kommt danach; die Karte wird über die Warteschlange aufgefrischt bzw. gelöscht. Ein zweiter Druck auf eine schon entfernte Karte antwortet `Gerät unbekannt.`.
+- Die Vorbelegung ist `printable(alias ?? name)` (nicht neutralisiert, unverändertes Abschicken ergibt denselben Namen), gekürzt auf höchstens 50 UTF-16-Einheiten, ohne ein Surrogatpaar zu teilen (Piscord zählt `.length`).
+- Wird eine Karte bearbeitet und hat sie im Button-Modus keine Buttons mehr, schickt der Bot `buttons: null`, damit alte Buttons verschwinden.
+
 **Tests**
 
 - Einheit wie `test/rcp-0015-geraete.test.ts` (Fake-Chat mit `buttons` und `buttonInputs`, Interaktionen mit `value`): Buttons mit und ohne `buttonInputs` (je Gerätetyp, auch leere Reihe), Umbenennen und Entfernen nicht gesperrt bei „nicht erreichbar“ und ohne Verbindung, Umbenennen per Druck (Staff, Nicht-Staff, leerer/fehlender Wert, 50 Zeichen, Neutralisierung), Entfernen per Druck (Staff, Nicht-Staff, Karte gelöscht), alte Karte/anderer Kanal, Befehle unverändert.
