@@ -3,16 +3,7 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: [
-      '**/dist/**',
-      '**/drizzle/**',
-      '**/node_modules/**',
-      '.claude/**',
-      'spikes/**',
-      'proto/**',
-      'tools/**',
-      'vendor/**',
-    ],
+    ignores: ['**/dist/**', '**/drizzle/**', '**/node_modules/**', '.claude/**', 'spikes/**', 'tools/**', 'vendor/**'],
   },
   ...tseslint.configs.recommended,
   {

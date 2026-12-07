@@ -103,8 +103,10 @@ export function createServerLink(opts: {
 
   function open(target: Target): void {
     const gen = generation;
+    let ended = false;
     const onClosed = (raw: string) => {
-      if (gen !== generation) return;
+      if (gen !== generation || ended) return;
+      ended = true;
       const why = printable(raw, 80) || 'getrennt';
       conn?.close();
       conn = undefined;
@@ -142,6 +144,7 @@ export function createServerLink(opts: {
                   players = { players: Number(info.players ?? 0), maxPlayers: Number(info.maxPlayers ?? 0) };
                 },
                 (e: unknown) => {
+                  if (gen !== generation || ended) return;
                   log('rustplus', `getInfo fehlgeschlagen: ${String(e)}`);
                   onClosed('Server antwortet nicht');
                 },

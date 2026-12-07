@@ -1,6 +1,6 @@
 // Rust+ companion protocol.
 // Source: https://github.com/liamcottle/rustplus.js (rustplus.proto, MIT License, Copyright (c) Liam Cottle).
-// Lizenztext: LICENSE-rustplus.js
+// Lizenztext: LICENSE-rustplus
 
 syntax = "proto2";
 package rustplus;

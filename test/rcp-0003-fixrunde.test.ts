@@ -59,13 +59,18 @@ async function boot() {
     },
   };
   const conns: { opts: { token: string; playerToken: string }; events: Events; closed: number }[] = [];
-  const relayState = { failInfo: false };
+  const relayState = { failInfo: false, hangInfo: false, rejectHanging: () => {} };
   const relay = {
     connect: (opts: { token: string; playerToken: string }, events: Events) => {
       const c = { opts, events, closed: 0 };
       conns.push(c);
       return {
         request: async () => {
+          if (relayState.hangInfo) {
+            return new Promise<never>((_, reject) => {
+              relayState.rejectHanging = () => reject(new RustPlusError('UNAVAILABLE', 'closed'));
+            });
+          }
           if (relayState.failInfo) throw new RustPlusError('UNAVAILABLE', 'timeout');
           return { seq: 1, info: { name: 'S', players: 5, maxPlayers: 10 } };
         },
@@ -172,6 +177,30 @@ describe('RCP-0003 Fix-Runde getInfo', () => {
     expect(env.conns).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(env.conns).toHaveLength(3);
+  });
+});
+
+describe('RCP-0003 Fix-Runde closed während getInfo', () => {
+  it('der Grund von closed bleibt, ein Wiederverbinden nach 5 s, nicht mehrere', async () => {
+    const env = await boot();
+    env.relayState.hangInfo = true;
+    await env.link(ALICE);
+    await env.pair(ALICE);
+    await vi.waitFor(() => expect(env.open()).toHaveLength(1));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    env.conns[0]!.events.status('connected');
+    await vi.advanceTimersByTimeAsync(10);
+    env.conns[0]!.events.status('closed', 'Relay weg');
+    env.relayState.rejectHanging();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await env.ask('!rust status')).toContain('nicht verbunden: Relay weg');
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(env.conns).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(env.conns).toHaveLength(2);
+    env.relayState.hangInfo = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(env.conns).toHaveLength(2);
   });
 });
 
