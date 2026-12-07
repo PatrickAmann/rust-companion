@@ -98,7 +98,11 @@ export class UdpA2s implements A2s {
           ask(reply.subarray(1, 5), result);
         }),
       );
-      socket.connect(port, host);
+      try {
+        socket.connect(port, host);
+      } catch (e) {
+        finish(e as Error);
+      }
     });
   }
 }
