@@ -1,11 +1,12 @@
 ---
 id: RCP-0006
 title: Google-Check-in-Antwort wird falsch gelesen, Push-Registrierung scheitert
-status: ready
+status: in-progress
 type: bug
 priority: 1
 depends_on: []
 created: 2026-12-07
+started: 2026-12-07
 ---
 
 # RCP-0006: Google-Check-in-Antwort wird falsch gelesen, Push-Registrierung scheitert
@@ -38,3 +39,8 @@ piscord-test ist am laufen und über `ssh piscord-test` zu erreichen. Verifizier
 ## Notizen
 
 - Gefunden bei der Verifikation auf piscord-test / gegen die echten Dienste am 2026-12-07; Unit-Tests nutzten nur Antworten ohne Felder mit Längenangabe.
+
+## Schnittstelle RCP-0006-checkin
+
+- Unverändert: `parseCheckinResponse(buf: Uint8Array): { androidId: string; securityToken: string }` in `src/rustplus/fcm.ts` (Dezimalstrings der fixed64-Felder 7 und 8, vorzeichenlos); Fehler als `Error` bei abgeschnittener Antwort oder fehlenden Feldern 7/8.
+- Testdaten: nachgebaute Antworten im Aufbau der echten (Felder 1 varint, 3 varint, 7 fixed64, 8 fixed64, 11 string Länge 31, 12 bytes Länge ≥ 128, also mit zweibytiger Längenangabe), keine echten Zugangsdaten im Repo.
