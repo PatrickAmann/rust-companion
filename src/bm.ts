@@ -472,8 +472,8 @@ export function createBm(opts: {
         const members = rows.filter((r) => r.groupKey === key);
         const here = members.flatMap((r) => online.get(r.bmPlayerId) ?? []).sort((a, b) => a.since - b.since);
         if (here.length === 0) continue;
-        const names = here.map((p) => `${safe(p.name)} (${duration(p)})`).join(', ');
-        parts.push(`${safe(members[0]!.groupName, 32)} ${here.length} von ${members.length}: ${names}`);
+        const names = here.map((p) => `${p.name} (${duration(p)})`).join(', ');
+        parts.push(`${members[0]!.groupName} ${here.length} von ${members.length}: ${names}`);
       }
       const lines = [`Getrackte Gegner online: ${parts.length ? parts.join('; ') : 'keine'}`];
       const tracked = new Set(rows.map((r) => r.bmPlayerId));
@@ -481,7 +481,7 @@ export function createBm(opts: {
         .filter((p) => tracked.has(p.id) && p.known && p.since >= at - RECENT_LOGIN_MS && p.since <= at)
         .sort((a, b) => b.since - a.since);
       if (recent.length > 0) {
-        lines.push(`Zuletzt eingeloggt: ${recent.map((p) => `${safe(p.name)} ${hhmm(p.since)}`).join(', ')}`);
+        lines.push(`Zuletzt eingeloggt: ${recent.map((p) => `${p.name} ${hhmm(p.since)}`).join(', ')}`);
       }
       return lines;
     },

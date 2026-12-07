@@ -195,6 +195,7 @@ export function createAlarms(opts: {
     }
     const name = serverName(relayId, p.body.name);
     for (const [k, c] of counted) if (t - c.last > AMEND_MS) counted.delete(k);
+    // build ist nur Platzhalter: amend liest es erst nach `await c.sent`, wo es gesetzt ist
     const entry: Counted = { build: () => '', count: 1, last: t, sent: Promise.resolve([]), edits: Promise.resolve() };
     counted.set(key, entry);
     entry.sent = (async () => {
