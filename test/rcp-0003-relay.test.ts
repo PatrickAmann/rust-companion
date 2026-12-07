@@ -57,6 +57,7 @@ class FakeChat implements ChatPort {
     return this.sent.length;
   }
   async edit(): Promise<void> {}
+  async delete(): Promise<void> {}
   async openDm(fp: string) {
     return DM[fp] ?? 599;
   }

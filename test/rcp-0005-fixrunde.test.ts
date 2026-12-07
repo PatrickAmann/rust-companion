@@ -71,6 +71,7 @@ function setup(
       return sent.length;
     },
     edit: async () => {},
+    delete: async () => {},
     openDm: async () => 9,
     memberName: () => 'A',
     memberRole: () => 'admin',

@@ -1,5 +1,5 @@
-import { PiscordBot } from '@piscord/bot';
-import type { Card, ChatChannel, ChatMessage, ChatPort, MemberRole } from './chat.js';
+import { PiscordBot, type ButtonDto } from '@piscord/bot';
+import type { Button, Card, ChatChannel, ChatMessage, ChatPort, Interaction, MemberRole } from './chat.js';
 
 export interface PiscordChatOptions {
   url: string;
@@ -12,6 +12,7 @@ export interface PiscordChatOptions {
 export class PiscordChat implements ChatPort {
   private bot: PiscordBot | undefined;
   private readonly messageListeners: ((m: ChatMessage) => void)[] = [];
+  private readonly interactionListeners: ((i: Interaction) => void)[] = [];
   private readonly statusListeners: ((s: string) => void)[] = [];
   private readonly dmChannels = new Set<number>();
   private readonly names = new Map<string, string>();
@@ -29,6 +30,10 @@ export class PiscordChat implements ChatPort {
 
   onMessage(cb: (m: ChatMessage) => void): void {
     this.messageListeners.push(cb);
+  }
+
+  onInteraction(cb: (i: Interaction) => void): void {
+    this.interactionListeners.push(cb);
   }
 
   onChannels(cb: () => void): void {
@@ -116,6 +121,9 @@ export class PiscordChat implements ChatPort {
       };
       for (const cb of this.messageListeners) cb(msg);
     });
+    bot.on('interaction.created', (i) => {
+      for (const cb of this.interactionListeners) cb(i);
+    });
     await bot.connect();
   }
 
@@ -123,20 +131,44 @@ export class PiscordChat implements ChatPort {
     await this.bot?.close();
   }
 
-  async send(channelId: number, content: string, extra?: { cards?: Card[]; alarm?: boolean }): Promise<number> {
+  async send(
+    channelId: number,
+    content: string,
+    extra?: { cards?: Card[]; alarm?: boolean; buttons?: Button[][] },
+  ): Promise<number> {
     if (!this.bot) throw new Error('nicht verbunden');
     const payload = {
       channelId,
       content,
       ...(extra?.cards && { cards: extra.cards }),
+      ...(extra?.buttons && { buttons: extra.buttons as ButtonDto[][] }),
       ...(extra?.alarm && { priority: 'alarm' as const }),
     };
     return (await this.bot.request('message.send', payload)).id;
   }
 
-  async edit(messageId: number, content: string, extra?: { cards?: Card[] }): Promise<void> {
+  async edit(
+    messageId: number,
+    content: string,
+    extra?: { cards?: Card[]; buttons?: Button[][] | null },
+  ): Promise<void> {
     if (!this.bot) throw new Error('nicht verbunden');
-    await this.bot.request('message.edit', { messageId, content, ...(extra?.cards && { cards: extra.cards }) });
+    await this.bot.request('message.edit', {
+      messageId,
+      content,
+      ...(extra?.cards && { cards: extra.cards }),
+      ...(extra?.buttons !== undefined && { buttons: extra.buttons as ButtonDto[][] | null }),
+    });
+  }
+
+  async delete(messageId: number): Promise<void> {
+    if (!this.bot) throw new Error('nicht verbunden');
+    await this.bot.request('message.delete', { messageId });
+  }
+
+  async respond(id: string, text?: string): Promise<void> {
+    if (!this.bot) throw new Error('nicht verbunden');
+    await this.bot.request('interaction.respond', { id, ...(text !== undefined && { text }) });
   }
 
   async openDm(fingerprint: string): Promise<number> {

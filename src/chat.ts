@@ -34,6 +34,24 @@ export interface Card {
   tone?: CardTone;
 }
 
+/** Schaltfläche unter einer Nachricht (wie `ButtonDto` aus Piscord, Fähigkeit `buttons`) */
+export interface Button {
+  id: string;
+  label: string;
+  style?: 'normal' | 'primary' | 'danger';
+  icon?: string;
+  disabled?: true;
+}
+
+export interface Interaction {
+  id: string;
+  messageId: number;
+  channelId: number;
+  buttonId: string;
+  /** Fingerprint des Drückenden */
+  user: string;
+}
+
 export type MemberRole = 'admin' | 'moderator' | 'user' | 'guest';
 
 /** Schnittstelle zur Chat-Plattform; die Bot-Logik kennt nur diesen Port. */
@@ -41,13 +59,24 @@ export interface ChatPort {
   connect(): Promise<void>;
   close(): Promise<void>;
   /** liefert die ID der gesendeten Nachricht; `alarm`: Alarm-Priorität (Piscord-Fähigkeit `alarms`) */
-  send(channelId: number, content: string, extra?: { cards?: Card[]; alarm?: boolean }): Promise<number>;
+  send(
+    channelId: number,
+    content: string,
+    extra?: { cards?: Card[]; alarm?: boolean; buttons?: Button[][] },
+  ): Promise<number>;
   /**
    * ändert den Inhalt einer eigenen Nachricht (löst keinen neuen Web Push aus);
-   * `cards` ersetzt die Karten, ohne `extra` bleiben vorhandene Karten unverändert
+   * `cards` ersetzt die Karten, ohne `extra` bleiben vorhandene Karten unverändert;
+   * `buttons` ersetzt die Buttons, `null` entfernt sie, fehlt es, bleiben sie
    */
-  edit(messageId: number, content: string, extra?: { cards?: Card[] }): Promise<void>;
-  /** Fähigkeiten des Piscord-Servers aus dem Welcome (`cards`, `alarms`); fehlt die Methode, gilt die Menge als leer */
+  edit(messageId: number, content: string, extra?: { cards?: Card[]; buttons?: Button[][] | null }): Promise<void>;
+  /** löscht eine eigene Nachricht; Fehler wie bei `edit` mit `code` */
+  delete(messageId: number): Promise<void>;
+  /** Button-Druck (Piscord `interaction.created`) */
+  onInteraction?(cb: (i: Interaction) => void): void;
+  /** beantwortet einen Button-Druck (innerhalb von 10 s) mit einer kurzen Rückmeldung für den Drückenden */
+  respond?(id: string, text?: string): Promise<void>;
+  /** Fähigkeiten des Piscord-Servers aus dem Welcome (`cards`, `alarms`, `buttons`); fehlt die Methode, gilt die Menge als leer */
   capabilities?(): ReadonlySet<string>;
   /** Kanal-ID der DM mit dem Mitglied; legt sie bei Bedarf an */
   openDm(fingerprint: string): Promise<number>;

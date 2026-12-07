@@ -11,12 +11,14 @@ import { channelRoles, accounts, serverPlayers } from './db/schema.js';
 import { createInfo } from './info.js';
 import { createLog } from './log.js';
 import { createServerLink } from './servers.js';
+import { createDevices } from './devices.js';
 import { createEvents } from './events.js';
 import { createTeam } from './team.js';
 import { createTeamChat } from './teamchat.js';
 import {
   CODE_PATTERN,
   codeFromInput,
+  printable,
   RustPlusError,
   type PushNotification,
   type RustPlusAuth,
@@ -55,6 +57,8 @@ export interface App {
   teamTick(): Promise<void>;
   /** Meldet Ereignisse der Kartenmarker (Cargo Ship, Heli, Chinook, Oil-Rig-Kisten) im Kanal `events`; `main.ts` ruft es alle 15 s auf */
   eventsTick(): Promise<void>;
+  /** Hält im Kanal `geraete` je Gerät des aktiven Servers eine Karte aktuell; `main.ts` ruft es alle 60 s auf, die App nach `connected`, Serverwechsel und Geräte-Kopplung */
+  devicesTick(): Promise<void>;
   /** Kanal der Rolle: ausdrückliche Zuordnung, sonst sichtbarer Kanal `rust-<rolle>`, sonst `undefined` */
   channelFor(role: ChannelRole): number | undefined;
 }
@@ -74,6 +78,9 @@ const PLAYERS_COMMAND = /^!rust players(?!\S)/i;
 const TRACK_COMMAND = /^!rust track(?!\S)/i;
 const UNTRACK_COMMAND = /^!rust untrack(?!\S)/i;
 const TRACKED_COMMAND = /^!rust tracked(?!\S)/i;
+const DEVICES_COMMAND = /^!rust geraete(?!\S)/i;
+const DEVICE_COMMAND = /^!rust geraet(?!\S)/i;
+const DEVICE_ARGS = /^!rust geraet\s+(\d+)\s+(name|entfernen)(?!\S)\s*([\s\S]*)$/i;
 const INVALID_CODE_TEXT = 'Code ungültig, abgelaufen oder schon benutzt. Hole mit `!rust link` einen neuen Link.';
 const PUSH_ID_LIMIT = 200;
 const STOP_WAIT_MS = 5_000;
@@ -112,8 +119,10 @@ export function createApp(opts: AppOptions): App {
       teamchat.connected();
       void infoTick().catch(failed('Info-Karte'));
       void teamTick().catch(failed('Team'));
+      void devicesTick().catch(failed('Geräte'));
     },
     onBroadcast: (b) => {
+      devices.broadcast(b);
       team.broadcast(b);
       teamchat.broadcast(b);
     },
@@ -176,6 +185,17 @@ export function createApp(opts: AppOptions): App {
     timeZone: opts.timeZone ?? 'Europe/Berlin',
     log,
   });
+  const devices = createDevices({
+    db,
+    chat,
+    servers,
+    channelFor: () => channelFor('geraete'),
+    formatDuration,
+    now,
+    timeZone: opts.timeZone ?? 'Europe/Berlin',
+    log,
+  });
+  const devicesTick = () => (closing ? Promise.resolve() : devices.tick());
   const eventsTick = () => (closing ? Promise.resolve() : events.tick());
 
   let status = 'connecting';
@@ -247,7 +267,11 @@ export function createApp(opts: AppOptions): App {
     const pushIds = [...row.pushIds, p.id].slice(-PUSH_ID_LIMIT);
     db.update(accounts).set({ pushIds }).where(eq(accounts.fingerprint, account.fingerprint)).run();
     log('rustplus', `Push ${p.channel} für ${account.steamId}`);
-    if (p.channel === 'alarm') return alarms.onPush(account, p);
+    if (p.channel === 'alarm') {
+      alarms.onPush(account, p);
+      if (typeof p.body.id === 'string') devices.alarmed(p.body.id, printable(p.title, 100), now());
+      return;
+    }
     if (p.channel !== 'pairing') return;
     const pairing = servers.store(account, p.body);
     if (!pairing) return;
@@ -255,6 +279,7 @@ export function createApp(opts: AppOptions): App {
       pairing.kind === 'server'
         ? `Server gekoppelt: ${pairing.name}`
         : `${pairing.type} gekoppelt: ${pairing.name} (Server ${pairing.server})`;
+    if (pairing.kind === 'device') void devicesTick().catch(failed('Geräte'));
     sendDm(account.fingerprint, text).catch(failed('Pairing-DM'));
   }
 
@@ -376,6 +401,7 @@ export function createApp(opts: AppOptions): App {
       `Gekoppelt: ${steamName} (SteamID ${login.steamId}), gültig bis ${formatDate(login.expiresAt)}`,
     );
     await servers.importHistory(row);
+    void devicesTick().catch(failed('Geräte'));
   }
 
   async function handleUnlink(m: ChatMessage): Promise<void> {
@@ -425,11 +451,42 @@ export function createApp(opts: AppOptions): App {
       events.switched();
       infoTick().catch(failed('Info-Karte'));
       teamTick().catch(failed('Team'));
+      devicesTick().catch(failed('Geräte'));
       return reply(m.channelId, `Server ${name} ist jetzt aktiv`);
     }
     const list = servers.list();
     if (list.length === 0) return reply(m.channelId, 'keine Server');
     await reply(m.channelId, list.map((s, i) => `${i + 1}. ${s.name}${s.active ? ' (aktiv)' : ''}`).join('\n'));
+  }
+
+  const deviceLine = (d: { number: number; type: string; name: string }) => `${d.number}. ${d.type} ${d.name}`;
+
+  async function handleDevices(m: ChatMessage): Promise<void> {
+    const list = devices.list();
+    await reply(m.channelId, list.length === 0 ? 'Keine Geräte gekoppelt.' : list.map(deviceLine).join('\n'));
+  }
+
+  async function handleDevice(m: ChatMessage): Promise<void> {
+    if (!isStaff(m.author)) {
+      return reply(m.channelId, 'Geräte umbenennen und entfernen dürfen nur Admins und Moderatoren.');
+    }
+    const args = DEVICE_ARGS.exec(m.content.trim());
+    if (!args)
+      return reply(m.channelId, 'Aufruf: `!rust geraet <Nummer> name <Name>` oder `!rust geraet <Nummer> entfernen`');
+    const n = Number(args[1]);
+    const unknown = 'Gerät unbekannt. Die Nummern stehen in `!rust geraete`.';
+    if (args[2]!.toLowerCase() === 'entfernen') {
+      const removed = await devices.remove(n);
+      if (!removed) return reply(m.channelId, unknown);
+      log('app', `Gerät ${n} entfernt`);
+      return reply(m.channelId, `Gerät ${n} (${removed.name}) entfernt`);
+    }
+    const alias = printable(args[3]!, 50);
+    if (!devices.list()[n - 1]) return reply(m.channelId, unknown);
+    if (!alias) return reply(m.channelId, 'Name fehlt.');
+    const renamed = await devices.rename(n, alias);
+    if (!renamed) return reply(m.channelId, unknown);
+    await reply(m.channelId, `Gerät ${n} heißt jetzt ${renamed.name}`);
   }
 
   async function handleMain(m: ChatMessage): Promise<void> {
@@ -568,6 +625,8 @@ export function createApp(opts: AppOptions): App {
     if (SERVER_COMMAND.test(text)) return { ownChain: false, task: () => handleServer(m) };
     if (MAIN_COMMAND.test(text)) return { ownChain: false, task: () => handleMain(m) };
     if (ALARM_COMMAND.test(text)) return { ownChain: false, task: () => handleAlarm(m) };
+    if (DEVICES_COMMAND.test(text)) return { ownChain: false, task: () => handleDevices(m) };
+    if (DEVICE_COMMAND.test(text)) return { ownChain: false, task: () => handleDevice(m) };
     const argsOf = (word: string) => text.slice(`!rust ${word}`.length);
     if (BM_COMMAND.test(text)) {
       return { ownChain: false, task: async () => reply(m.channelId, await battlemetrics.bm(m.author, argsOf('bm'))) };
@@ -612,6 +671,10 @@ export function createApp(opts: AppOptions): App {
     if (!command) return;
     if (command.ownChain) inMemberChain(m.author, command.task);
     else void command.task().catch(failed('Befehl'));
+  });
+
+  chat.onInteraction?.((i) => {
+    if (!closing) void devices.press(i).catch(failed('Button'));
   });
 
   chat.onChannels(() => {
@@ -709,6 +772,7 @@ export function createApp(opts: AppOptions): App {
     infoTick,
     teamTick,
     eventsTick,
+    devicesTick,
     channelFor,
   };
 }
