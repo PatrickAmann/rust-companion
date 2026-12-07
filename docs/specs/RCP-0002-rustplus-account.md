@@ -57,9 +57,9 @@ Erst mit Rust-companion weitermachen.
   - `exchange(input: string): Promise<{ steamId: string; token: string; expiresAt: number }>` – `input` ist eine Adresse mit `#code=`/`?code=` oder der Code selbst; Fehler als `RustPlusError` mit `code: 'CODE_INVALID' | 'UNAVAILABLE'`.
   - `steamName(steamId: string): Promise<string | null>` – Steam-Anzeigename (öffentliche Profil-XML, ohne Key).
 - `RustPlusPush`:
-  - `register(token: string): Promise<PushCredentials>` – Push-Empfänger anlegen (FCM/Expo) und bei Facepunch registrieren; `PushCredentials` ist ein JSON-serialisierbares Objekt.
+  - `register(token: string): Promise<PushCredentials>` – Push-Empfänger anlegen (FCM/Expo) und bei Facepunch registrieren; `PushCredentials` ist ein JSON-serialisierbares Objekt. Bleibt die Registrierung hängen, wird sie nach spätestens 60 s mit `RustPlusError('UNAVAILABLE')` abgebrochen.
   - `unregister(token: string, creds: PushCredentials): Promise<void>` – bei Facepunch abmelden.
-  - `listen(creds: PushCredentials, onPush: (p: PushNotification) => void): Promise<{ stop(): Promise<void> }>` mit `PushNotification = { channel: string; title: string; message: string; body: Record<string, unknown> }` (Rohdaten für RCP-0003/RCP-0005).
+  - `listen(creds: PushCredentials, opts: { persistentIds: string[] }, onPush: (p: PushNotification) => void): Promise<{ stop(): Promise<void> }>` mit `PushNotification = { id: string; channel: string; title: string; message: string; body: Record<string, unknown> }` (`id` = Push-ID von Google; Rohdaten für RCP-0003/RCP-0005). `listen` kehrt sofort zurück und verbindet im Hintergrund (die Verbindung zu Google kann lange dauern); nach `stop()` wird nichts mehr empfangen. `persistentIds` sind die schon zugestellten IDs, damit Google sie nach einem Neustart nicht erneut zustellt.
 
 **App (`src/app.ts`)**
 
@@ -71,7 +71,7 @@ Erst mit Rust-companion weitermachen.
   - `!rust unlink` → `unregister` und Löschen der eigenen Kopplung, Antwort mit „entfernt“; ohne Kopplung Antwort mit „nicht gekoppelt“.
   - `!rust accounts` → eine Zeile je Kopplung: Piscord-Name, Steam-Name, „gültig bis <TT.MM.JJJJ>“ bzw. „abgelaufen“; keine Kopplung → „keine“.
 - `tick()`: läuft eine aktive Kopplung in ≤ 3 Tagen ab und wurde noch nicht erinnert → DM mit `loginUrl()` und Ablaufdatum (einmal); ist sie abgelaufen → Status abgelaufen, `listen` gestoppt, DM mit „abgelaufen“ (einmal).
-- Beim Start: `listen` für jede aktive Kopplung; Log-Zeilen `rustplus: …` ohne Token, Code oder Push-Zugangsdaten.
+- Beim Start: `listen` für jede aktive, noch nicht abgelaufene Kopplung (mit ihren gespeicherten Push-IDs), danach sofort einmal `tick()`. Die App speichert je Kopplung die IDs der letzten 200 empfangenen Pushes. Ein hängender Port (`register`, `listen`) blockiert keine anderen Befehle; `tick()` läuft in derselben Reihenfolge wie die Befehle. Ein Code, der nicht `[A-Za-z0-9_-]{20,}` entspricht, wird ohne Facepunch-Aufruf mit „ungültig“ beantwortet. Log-Zeilen `rustplus: …` ohne Token, Code oder Push-Zugangsdaten.
 
 **Tests**
 
