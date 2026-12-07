@@ -51,7 +51,7 @@ export function createEvents(opts: {
   let epoch = 0;
   let map: { size: number; monuments: Monument[] } | undefined;
   let prev: Marker[] | undefined;
-  let since: number | undefined;
+  let lastId: number | undefined;
   let queue: Promise<void> = Promise.resolve();
 
   const reset = () => {
@@ -118,12 +118,12 @@ export function createEvents(opts: {
   }
 
   async function run(): Promise<void> {
-    const connectedSince = servers.connectedSince();
-    if (!servers.active() || !servers.connected() || connectedSince === undefined) return;
+    const connectionId = servers.connectionId();
+    if (!servers.active() || !servers.connected() || connectionId === undefined) return;
     // Neue Verbindung, auch wenn `connected()` noch nicht gelaufen ist
-    if (connectedSince !== since) {
+    if (connectionId !== lastId) {
       reset();
-      since = connectedSince;
+      lastId = connectionId;
     }
     const started = epoch;
     let text: string[];

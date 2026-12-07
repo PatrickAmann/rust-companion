@@ -55,8 +55,8 @@ export interface ServerLink {
   connected(): boolean;
   /** SteamID des Accounts der bestehenden Verbindung zum aktiven Server; ohne Verbindung `undefined` */
   playerId(): string | undefined;
-  /** Zeitpunkt (`now()`) der bestehenden Verbindung zum aktiven Server; ohne Verbindung `undefined` */
-  connectedSince(): number | undefined;
+  /** Zähler, der mit jeder neuen Verbindung wächst; für die bestehende Verbindung zum aktiven Server, sonst `undefined` */
+  connectionId(): number | undefined;
   stop(): void;
 }
 
@@ -82,6 +82,7 @@ export function createServerLink(opts: {
   let timer: NodeJS.Timeout | undefined;
   let attempt = 0;
   let connectedAt: number | undefined;
+  let connections = 0;
   let connPlayerId: string | undefined;
   let players: { players: number; maxPlayers: number } | undefined;
   let reason = 'verbindet';
@@ -226,6 +227,7 @@ export function createServerLink(opts: {
             if (s === 'closed') return onClosed(why ?? 'getrennt');
             if (s === 'connecting') return;
             connectedAt = now();
+            connections += 1;
             log('rustplus', `Verbunden mit ${target.relayId}`);
             // erst nach der Rückkehr von `relay.connect`, denn erst dann steht `conn`
             void Promise.resolve()
@@ -364,7 +366,7 @@ export function createServerLink(opts: {
       return conn.request(body);
     },
     playerId: () => (conn && connectedAt !== undefined ? connPlayerId : undefined),
-    connectedSince: () => (conn && connectedAt !== undefined && activeServer() !== undefined ? connectedAt : undefined),
+    connectionId: () => (conn && connectedAt !== undefined && activeServer() !== undefined ? connections : undefined),
     connected: () => connectedAt !== undefined && activeServer() !== undefined && pickTarget() !== undefined,
     statusLines() {
       const server = activeServer();
