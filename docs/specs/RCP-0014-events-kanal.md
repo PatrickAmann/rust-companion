@@ -1,12 +1,13 @@
 ---
 id: RCP-0014
 title: Events-Kanal aus den Kartenmarkern
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: [RCP-0012]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0014: Events-Kanal aus den Kartenmarkern
@@ -86,3 +87,21 @@ Zielbild: `docs/mockups/`.
   - ohne Kanal `events`;
   - BM-Meldungen weiter im Kanal (bestehende Tests aus RCP-0008 bleiben grün).
 - Live (Orchestrator): Meldungen auf piscord-test, Abschuss-Erkennung und Oil-Rig-Kiste soweit beobachtbar.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0014-events`:
+  - `src/events.ts` (neu): Marker-Abfrage alle 15 s, Meldungen für Cargo Ship, Patrol Helicopter (erschienen, abgeschossen, verlassen), Chinook und Oil-Rig-Kisten, Karte (`getInfo`/`getMap`) einmal je Verbindung.
+  - `src/servers.ts`: `connectionId()`.
+  - `src/app.ts`: `App.eventsTick`, `events.connected()` nach `connected`, `events.switched()` nach `!rust server use`.
+  - `src/main.ts`: Takt 15 s.
+- Tests: Tester `test/rcp-0014-events.test.ts` (38). Keine bestehenden Tests geändert.
+- Review (opus):
+  - Runde 1: REQUEST_CHANGES. Zwei Tester-Tests hatten die Uhrzeit falsch berechnet. Echte Fehler: Bei einem Fehler von `getMapMarkers` lud jeder Tick die Karte neu; ein Tick zwischen Wiederverbinden und Handshake verglich mit dem alten Stand. Dazu ein irreführender Log bei Sendefehlern. Klarstellungen in der Spec.
+  - Gegenprobe: die vier neuen Tests rot auf dem Stand vor dem Fix.
+  - Abweichung vom Ablauf: Nach der Fix-Runde gab es eine kurze Nachkorrektur vor dem Delta-Review. Die Kennung der Verbindung war zuerst ein Zeitpunkt, der bei zwei Verbindungen gleich sein kann; jetzt ein Zähler (`connectionId`). Außerdem zwei weitere Uhrzeiten in neuen Tests.
+  - Runde 2 (Delta): APPROVE. Offen (nit): Während des Ladens der Karte zusätzlich `connectionId` prüfen (`stale()`).
+- Auf `ship/RCP-0014`: Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 756/756 grün.
+- Live: noch offen (Abschuss-Erkennung, Oil-Rig-Kiste, Grenzen 500 m/200 m).
