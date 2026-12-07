@@ -32,6 +32,7 @@ const COMMANDS: [string, string, boolean | null][] = [
   ['Server', '!rust status', false],
   ['Server', '!rust server', false],
   ['Server', '!rust karte', false],
+  ['Server', '!time', false],
   ['Server', '!rust server use <n>', true],
   ['Server', '!rust main @Mitglied', true],
   ['Battlemetrics', '!rust bm [<id|url>]', null],
@@ -56,7 +57,7 @@ const cardText = (cards: Card[]) =>
     .join('\n');
 const linesOf = (s: string) => s.split('\n');
 const cmdLine = (text: string, cmd: string) => linesOf(text).filter((l) => l.includes(`\`${cmd}\``));
-const cmdLinesAll = (text: string) => linesOf(text).filter((l) => /^\s*[-*•]?\s*`!rust[^`]*`/.test(l));
+const cmdLinesAll = (text: string) => linesOf(text).filter((l) => /^\s*[-*•]?\s*`!(?:rust|time)[^`]*`/.test(l));
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // ---------- Einheit ----------
