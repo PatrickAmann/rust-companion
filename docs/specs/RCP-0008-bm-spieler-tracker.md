@@ -1,11 +1,12 @@
 ---
 id: RCP-0008
 title: Battlemetrics-Modul – Online-Spieler und Tracker
-status: ready
+status: in-progress
 type: feature
 priority: 1
 depends_on: [RCP-0004]
 created: 2026-12-07
+started: 2026-12-07
 ---
 
 # RCP-0008: Battlemetrics-Modul – Online-Spieler und Tracker
@@ -80,3 +81,105 @@ Aus `docs/PLAN.md` (Patrick, 2026-12-04/06): „BM-Modul (Pflicht, ‚das A und 
   - PROVEN: Namensverlauf über `GET /players/<id>?include=identifier` (Identifier `type: name`).
   - UNPROVEN, mit Token zu klären: Limits mit Basic (alte Doku: 60/min, 15/s; Header `X-Rate-Limit-*`), ob ein Sitzungsbeginn geliefert wird (`meta.metadata`, `/players/<id>/relationships/sessions`), ob die Namenssuche für RustForNoobs eindeutig trifft, ob BM dort echte Namen liefert (Website zeigt sie laut Patrick).
 - Live-Prüfung auf piscord-test mit Patricks Token in `/etc/rust-companion/test.env` (nur lesen, nie ausgeben).
+
+## Live-Befunde (2026-12-07, mit Patricks Token)
+
+Abfrage auf piscord-test mit Basic-Token gegen RustForNoobs, ausgegeben wurden nur Statuscodes, Header und Datenformen:
+
+- Limit: `X-Rate-Limit-Limit: 300`, `X-Rate-Limit-Remaining` je Antwort.
+- Ungültiger Token → 401 `{"errors":[{"status":401,"title":"Unauthorized",…}]}`. Ungültige Server-ID → 400 `Invalid Server ID`.
+- `GET /servers?filter[search]=<name>&filter[game]=rust`: Für „RustForNoobs.com | Solo/Duo | Monthly EU“ gibt es genau einen exakten Treffer, ID `32425690`, dazu 9 ähnliche Server des Netzwerks.
+- `GET /servers/<id>?include=player` liefert `included[]` mit `type: player`, `id`, `attributes.{name, private, positiveMatch, createdAt, updatedAt}` und `meta.metadata` (nur Key `firstTime`). Echte Namen kommen an (48 Spieler).
+- Bei 6 von 6 geprüften Spielern ist `attributes.updatedAt` gleich `start` der laufenden Sitzung (`/players/<id>/relationships/sessions`, `stop: null`). Damit ist der Sitzungsbeginn bekannt.
+- `GET /players/<id>?include=server` liefert je Server `meta.{online, lastSeen, firstSeen, timePlayed}`. `include=identifier` liefert mit Basic keine Identifier, also weder Namensverlauf noch SteamID. `GET /sessions?filter[servers]=…` antwortet mit 403.
+
+## Schnittstelle RCP-0008-bm
+
+**Konfiguration:** `loadConfig` liest zusätzlich `RC_BM_TOKEN` (optional, getrimmt; leer bedeutet nicht gesetzt) und liefert es als `Config.bmToken?: string`. `main.ts` erzeugt die echte Umsetzung nur mit Token, übergibt sie als `AppOptions.bm` und ruft `app.bmPoll()` sofort nach dem Start und danach alle 60 s auf. Fehler protokolliert es mit `log('bm', …)` ohne Token.
+
+**Port (`src/battlemetrics/ports.ts`, echte Umsetzung `src/battlemetrics/api.ts`, im Test ein Fake)**
+
+```ts
+export class BattlemetricsError extends Error {
+  constructor(readonly code: 'UNAUTHORIZED' | 'RATE_LIMITED' | 'NOT_FOUND' | 'UNAVAILABLE', message: string, readonly retryAfterMs?: number);
+}
+export interface BmServer { id: string; name: string; players: number; maxPlayers: number }
+export interface BmOnlinePlayer { id: string; name: string; /** ms seit Epoche, null = unbekannt */ sessionStart: number | null }
+export interface BmPlayerStatus { id: string; name: string; online: boolean; /** ms, null = unbekannt */ lastSeen: number | null }
+export interface Battlemetrics {
+  searchServers(name: string): Promise<BmServer[]>;
+  server(id: string): Promise<{ server: BmServer; players: BmOnlinePlayer[] }>;
+  /** Status des Spielers auf diesem Server (nicht dort gesehen → online false, lastSeen null) */
+  player(id: string, serverId: string): Promise<BmPlayerStatus>;
+}
+```
+
+Echte Umsetzung: `new BattlemetricsApi(token, fetchImpl = fetch)` gegen `https://api.battlemetrics.com`, Header `Authorization: Bearer <token>`, `Accept: application/json`, Abbruch nach 15 s.
+- `searchServers`: `GET /servers?filter[search]=…&filter[game]=rust&page[size]=10`.
+- `server`: `GET /servers/<id>?include=player`. `sessionStart` ist `Date.parse(attributes.updatedAt)`, bei ungültigem Wert `null`.
+- `player`: `GET /players/<id>?include=server&fields[server]=name`. `name` kommt aus `data.attributes.name`, `online` und `lastSeen` aus dem `included`-Server mit dieser ID.
+- Fehler:
+  - 401 und 403 → `UNAUTHORIZED`;
+  - 429 → `RATE_LIMITED` mit `retryAfterMs` aus `Retry-After` in Sekunden, sonst 60 s;
+  - 400 und 404 → `NOT_FOUND`;
+  - alles andere, Netzwerkfehler und Abbruch → `UNAVAILABLE`.
+  - Die Fehlertexte enthalten nie den Token.
+- `parseBmServerRef(input)` (exportiert): erkennt eine nackte Ziffernfolge oder eine URL `https://www.battlemetrics.com/servers/rust/<id>` (mit oder ohne `www.`, Pfad dahinter erlaubt). Ergebnis ist die ID oder `null`. `parseBmPlayerRef(input)` macht dasselbe für `…/players/<id>`.
+
+**App**
+
+- `AppOptions.bm?: Battlemetrics`. `App.bmPoll(): Promise<void>` holt einmal die Daten. Ohne `bm` oder ohne aktiven Server tut es nichts. Sonst:
+  - Fehlt die Zuordnung, sucht es per `searchServers(<Servername aus dem Pairing>)` und übernimmt den Server bei genau einem Treffer mit exakt gleichem Namen. Ohne Treffer bleibt der Server unzugeordnet, eine neue Suche gibt es frühestens nach 10 min.
+  - Danach ruft es `server(<BM-ID>)` auf.
+  - Bei `RATE_LIMITED` setzen alle Abrufe bis `retryAfterMs` aus. Bei `UNAVAILABLE` wird die Pause verdoppelt: 1, 2, 4 … bis höchstens 15 min.
+  - Je Zustandswechsel schreibt es höchstens eine Log-Zeile.
+- Die Uhr kommt aus `opts.now`. Tests rufen `bmPoll()` direkt auf.
+- Neue Tabellen mit Migration (`pnpm db:generate`):
+  - Zuordnung Relay-ID → BM-Server-ID und Name;
+  - Tracker: BM-Spieler-ID, Gruppe, letzter bekannter Name, `lastSeen`.
+- Befehle, auf Deutsch. Die Antwort geht in den Kanal des Befehls.
+  - `!rust bm`:
+    - ohne Modul: „Battlemetrics ist nicht eingerichtet“;
+    - ohne aktiven Server: „kein Server gekoppelt“;
+    - mit Zuordnung: Zeile mit „Battlemetrics:“, BM-Name und ID;
+    - ohne Zuordnung: Antwort mit „keine Zuordnung“ und dem Hinweis auf `!rust bm <BM-Server-ID oder URL>`.
+  - `!rust bm <ref>` (Admin oder Moderator über `memberRole`):
+    - Prüft mit `server(id)`; bei Erfolg Antwort mit „zugeordnet“ und BM-Name, danach sofort `bmPoll`.
+    - Andere Rollen: „nur Admins und Moderatoren“. Ungültige Referenz oder `NOT_FOUND`: „unbekannt“.
+  - `!rust players`:
+    - ohne Daten: „noch keine Daten“ bzw. der Grund aus der Status-Zeile;
+    - sonst Kopfzeile `Online (Battlemetrics): <n> auf <BM-Name>`, danach Zeilen `<nr>. <name> – <dauer>`, absteigend nach Dauer;
+    - Dauer per `formatDuration`; ist `sessionStart` null, „mind. <dauer>“ seit dem ersten Sehen;
+    - getrackte Spieler bekommen ` (getrackt: <Gruppe>)`;
+    - höchstens 40 Zeilen, dann `… <n> weitere`.
+    - Die Nummern beziehen sich auf diese Reihenfolge beim letzten Abruf.
+  - `!rust track <ref> [<Gruppe>]` (jedes Mitglied):
+    - `<ref>` ist eine Nummer aus `!rust players`, eine BM-Spieler-ID bzw. -URL (Name über `player(id, serverId)`) oder ein Name unter den Online-Spielern: zuerst gleich ohne Groß/Klein, sonst eindeutiger Teilstring.
+    - Gruppe Standard `Allgemein`, Groß/Klein egal, gespeichert wie zuerst geschrieben.
+    - Antwort mit „getrackt“, Name und Gruppe. Mehrdeutig: „mehrdeutig“ und bis zu 5 Treffer. Kein Treffer: „nicht gefunden“. Schon in dieser Gruppe: „schon getrackt“.
+  - `!rust untrack <ref>`:
+    - `<ref>` ist eine Nummer aus `!rust tracked`, eine BM-ID oder ein Name unter den Getrackten. Antwort „nicht mehr getrackt: <name>“.
+    - `!rust untrack <Gruppe> alle`: „Gruppe <g> entfernt (<n> Spieler)“.
+    - Unbekannt: „nicht gefunden“.
+  - `!rust tracked`:
+    - Je Gruppe `Tracker „<g>“: <x> von <y> online`, dann nummerierte Zeilen `<nr>. <name> – online seit <dauer>` oder `offline seit <dauer>`; ohne bekanntes `lastSeen` nur `offline`.
+    - Keine Tracker: „keine Spieler getrackt“.
+- Meldungen im Kanal `channelFor('events')`, ohne Kanal nur eine Log-Zeile:
+  - `Login: <name> (<Gruppe>)`
+  - `Logout: <name> (<Gruppe>) nach <dauer>`
+  - `Namenswechsel: <alt> → <neu> (<Gruppe>)`
+  - Ist ein Spieler in mehreren Gruppen, gibt es eine Meldung mit allen Gruppen, kommagetrennt.
+  - Login und Logout ergeben sich aus dem Vergleich zweier erfolgreicher Abrufe. Der erste erfolgreiche Abruf nach Start oder neuer Zuordnung meldet keine Logins.
+  - Ein Namenswechsel ist ein abweichender Name zur gespeicherten BM-ID; er wird auch beim ersten Abruf gemeldet.
+  - Logout setzt `lastSeen`.
+- Alle Namen aus Battlemetrics laufen vor der Ausgabe durch `printable` (höchstens 64 Zeichen), und `<@` wird wie in `alarms.ts` neutralisiert.
+- `!rust status` ergänzt eine Zeile:
+  - mit Daten: `Battlemetrics: <BM-Name>, <n> online, Stand vor <dauer>`;
+  - sonst: `Battlemetrics: <Grund>` mit einem von „nicht eingerichtet“, „kein Server zugeordnet“, „Token abgelehnt“, „Limit erreicht“, „nicht erreichbar“, „noch keine Daten“.
+- Dürfen `!rust players`, `!rust tracked` und die Meldungen noch Daten anzeigen, wenn der letzte erfolgreiche Abruf älter als 5 min ist? Dann zeigen sie ihn mit dem Hinweis „Stand vor <dauer>“.
+
+**Tests**
+
+- Einheit mit Fake-`Battlemetrics` (steuerbare Antworten und Fehler), steuerbarer Uhr, echter SQLite und Fake-Chat wie in `test/rcp-0005-alarm.test.ts`.
+- `api.ts` mit ersetztem `fetch`, Antworten im Format der Live-Befunde (Server-Suche, `include=player`, Spieler mit `included`-Servern, 401/429/400, Abbruch).
+- Live (Orchestrator, nach dem Merge): auf piscord-test mit Patricks Token `!rust bm`, `!rust players`, `!rust track`, `!rust tracked` und eine Login/Logout-Meldung.
