@@ -40,7 +40,7 @@ export function fitCards(cards: Card[]): Card[] {
   const result: Card[] = [];
   for (const card of cards.slice(0, MAX_CARDS)) {
     const title = fit(card.title, MAX_TITLE);
-    if (title === undefined) break;
+    if (title === undefined) continue;
     left -= title.length;
     const { text, fields, footer, ...rest } = card;
     const fitted: Card = { ...rest, title };

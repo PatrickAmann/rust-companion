@@ -35,7 +35,8 @@ const contentOf = (m: Message, dm: boolean) => (m.card ? (dm ? '' : m.mention) :
 
 interface Counted {
   /** baut die Nachricht mit den Gegner-Angaben für den Zeitpunkt `at` */
-  build: (at: number) => Message;
+  /** `asCard` erzwingt Karte oder Text, sonst gilt der Modus des Servers */
+  build: (at: number, asCard?: boolean) => Message;
   count: number;
   last: number;
   /** abgeschlossen, sobald die erste Nachricht gesendet (oder gescheitert) ist */
@@ -126,15 +127,8 @@ export function createAlarms(opts: {
         .filter((a) => holders.has(a.fingerprint) || a.fingerprint === extra)
         .map((a) => a.fingerprint);
     }
-    const onlineMembers = team?.filter((m) => m.online) ?? [];
-    const names = onlineMembers.map((m) => neutral(m.name, 50)).filter(Boolean);
-    const online = !team
-      ? 'unbekannt'
-      : names.length
-        ? names.join(', ')
-        : onlineMembers.length
-          ? 'unbekannt'
-          : 'niemand';
+    const names = team?.filter((m) => m.online).map((m) => neutral(m.name, 50)) ?? [];
+    const online = team ? (names.length ? names.join(', ') : 'niemand') : 'unbekannt';
     return { fingerprints, online };
   }
 
@@ -210,11 +204,12 @@ export function createAlarms(opts: {
     online: string;
     enemy: string[];
     tone: 'danger' | 'info';
+    asCard?: boolean;
   }): Message {
     const modes = cardModes(chat);
     const mention = o.fingerprints.map((f) => `<@${f}>`).join(' ');
     const text = body(o.head, o.text, o.shownAt, o.fingerprints, o.online, o.enemy);
-    if (!modes.cards) return { text, mention, alarm: modes.alarms };
+    if (!(o.asCard ?? modes.cards)) return { text, mention, alarm: modes.alarms };
     const card: Card = {
       title: o.cardTitle,
       ...(o.text && { text: o.text }),
@@ -222,7 +217,7 @@ export function createAlarms(opts: {
       timestamp: o.shownAt,
       fields: [
         { name: 'Uhrzeit', value: hhmm(o.shownAt) },
-        { name: 'Online im Spiel', value: o.online },
+        { name: 'Online im Spiel', value: o.online.trim() ? o.online : 'unbekannt' },
         ...o.enemy.map((line) => lineField(line, true)),
       ],
     };
@@ -231,9 +226,10 @@ export function createAlarms(opts: {
 
   async function amend(c: Counted): Promise<void> {
     const sent = await c.sent;
-    const built = c.build(c.last);
+    const plain = c.build(c.last, false);
+    const built = c.build(c.last, true);
     const count = `${c.count}×, zuletzt ${hhmm(c.last)}`;
-    const asText: Message = { text: `${built.text}\nAusgelöst: ${count}`, mention: built.mention };
+    const asText: Message = { text: `${plain.text}\nAusgelöst: ${count}`, mention: plain.mention };
     const asCard: Message | undefined = built.card && {
       ...built,
       card: { ...built.card, fields: [...(built.card.fields ?? []), { name: 'Ausgelöst', value: count }] },
@@ -293,7 +289,7 @@ export function createAlarms(opts: {
     counted.set(key, entry);
     entry.sent = (async () => {
       const { fingerprints, online } = await mentions(relayId, account.fingerprint);
-      entry.build = (at) =>
+      entry.build = (at, asCard) =>
         raid({
           head: `Raid-Alarm: ${title} auf ${name}`,
           cardTitle: `Raid-Alarm: ${title} auf ${name}`,
@@ -303,6 +299,7 @@ export function createAlarms(opts: {
           online,
           enemy: enemyLines(relayId, at),
           tone: 'danger',
+          asCard,
         });
       return (await deliver(entry.build(t), fingerprints)).sent;
     })()
@@ -387,7 +384,7 @@ export function createAlarms(opts: {
       const card: Card | undefined = cardModes(chat).cards
         ? { title: 'Verpasste Alarme (Bot lief nicht)', text: lines.join('\n'), tone: 'warning' }
         : undefined;
-      await deliver({ text, mention: '', ...(card && { card }) }, members);
+      await deliver({ text, mention: '', ...(card && { card, textFallback: true as const }) }, members);
     },
 
     lastAlive() {

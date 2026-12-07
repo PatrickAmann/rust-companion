@@ -14,13 +14,15 @@ interface Sent {
   extra?: { cards?: Card[]; alarm?: boolean };
 }
 
-function setup(o: { team?: { steamId: string; name: string; online: boolean }[]; reject?: boolean } = {}) {
+function setup(
+  o: { team?: { steamId: string; name: string; online: boolean }[]; reject?: boolean; plain?: boolean } = {},
+) {
   const sent: Sent[] = [];
   const edits: { id: number; content: string; cards?: Card[] }[] = [];
   const logs: string[] = [];
   let n = 100;
   const chat = {
-    capabilities: () => new Set(['cards', 'alarms']),
+    capabilities: () => new Set(o.plain ? [] : ['cards', 'alarms']),
     async send(_ch: number, content: string, extra?: Sent['extra']) {
       if (o.reject && extra?.cards) throw Object.assign(new Error('bad'), { code: 'BAD_REQUEST' });
       sent.push({ id: n, content, ...(extra && { extra }) });
@@ -58,6 +60,13 @@ it('Online im Spiel ohne verwertbaren Namen ist nie leer', async () => {
   await alarms.test('r1', 'S');
   const field = sent[0]!.extra!.cards![0]!.fields!.find((f) => f.name === 'Online im Spiel');
   expect(field?.value).toBe('unbekannt');
+});
+
+it('ohne Karten bleibt der Text wie vor RCP-0010, auch bei nur leeren Namen', async () => {
+  const { alarms, sent } = setup({ plain: true, team: [{ steamId: '1', name: '\u0007', online: true }] });
+  await alarms.test('r1', 'S');
+  expect(sent[0]!.content).toMatch(/\nOnline im Spiel: (\n|$)/);
+  expect(sent[0]!.content).not.toContain('unbekannt');
 });
 
 it('Test-Alarm: BAD_REQUEST auf die Karte, dann Text mit alarm', async () => {
