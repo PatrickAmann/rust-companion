@@ -71,6 +71,28 @@ describe('FCM-Registrierung (reine Teile)', () => {
     expect(() => parseCheckinResponse(Buffer.from([0x39, 1, 2]))).toThrow();
   });
 
+  it('springt über Felder mit Längenangabe (Feld 11 kurz, Feld 12 zweibytig)', () => {
+    const id = Buffer.alloc(8);
+    id.writeBigUInt64LE(5123456789012345678n);
+    const token = Buffer.alloc(8);
+    token.writeBigUInt64LE(18446744073709551615n);
+    const body = Buffer.concat([
+      Buffer.from([0x08, 0x01, 0x18, 0x01, 0x39]),
+      id,
+      Buffer.from([0x41]),
+      token,
+      Buffer.from([0x5a, 31]), // Feld 11, Länge 31
+      Buffer.alloc(31, 0x61),
+      Buffer.from([0x62, 0xf7, 0x01]), // Feld 12, Länge 247
+      Buffer.alloc(247, 0x62),
+    ]);
+    expect(parseCheckinResponse(body)).toEqual({
+      androidId: '5123456789012345678',
+      securityToken: '18446744073709551615',
+    });
+    expect(() => parseCheckinResponse(body.subarray(0, body.length - 1))).toThrow();
+  });
+
   it('baut die Registrierung mit AidLogin und Formularfeldern', () => {
     const { url, init } = registerRequest(cfg, { androidId: '11', securityToken: '22' }, 'iat');
     expect(url).toBe('https://android.clients.google.com/c2dm/register3');
