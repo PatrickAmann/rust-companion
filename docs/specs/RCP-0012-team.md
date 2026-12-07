@@ -100,6 +100,13 @@ Zielbild: `docs/mockups/`.
   - Nach einem Wechsel des aktiven Servers gilt der Stand des alten Servers nicht mehr.
 - **Ohne Karten:** derselbe Inhalt als Text, erste Zeile der Titel, danach je Feld `<Name>: <Wert>`, zuletzt die Fußzeile.
 
+**Klarstellungen nach dem Review (2026-12-07)**
+
+- Eine Position (0, 0) gilt als unbekannt, im neuen wie im vorigen Stand. Ist auch die vorige Position (0, 0), lautet die Zeile `(Position unbekannt)`.
+- Ein Wechsel des aktiven Servers verwirft den gemerkten Stand, auch beim Zurückwechseln (A → B → A): Der erste Stand danach wird ohne Meldung übernommen, und die Karte zeigt bis dahin keinen Stand des alten Servers.
+- Ein Broadcast gehört zu dem Server, der beim Eintreffen aktiv war. Ist bei seiner Verarbeitung ein anderer Server aktiv, wird er verworfen.
+- `mapSize` gilt je Verbindung: Nach jeder neuen Verbindung wird sie bei Bedarf neu geholt (Wipe mit anderer Kartengröße).
+
 **Tests**
 
 - Einheit mit Fake-Relay (Antworten auf `getTeamInfo`/`getInfo`, Broadcasts `teamChanged`), Fake-Chat mit und ohne `cards`, steuerbarer Uhr, echter SQLite. Abzudecken:
