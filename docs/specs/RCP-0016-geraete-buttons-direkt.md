@@ -1,11 +1,12 @@
 ---
 id: RCP-0016
 title: Geräte per Button umbenennen und entfernen
-status: ready
+status: in-progress
 type: feature
 priority: 2
 depends_on: [RCP-0015]
 created: 2026-12-07
+started: 2026-12-07
 ---
 
 # RCP-0016: Geräte per Button umbenennen und entfernen
@@ -35,3 +36,34 @@ Button hat den Hinweis gezeigt – das ist ziemlich räudig so. Können wir bei 
 
 - Braucht Piscord PSC-0018 (Texteingabe und Bestätigung an Bot-Buttons) und ein Piscord-Release damit; danach `@piscord/bot` neu einbinden (`scripts/update-piscord-bot.sh`). Die Abhängigkeit steht hier, weil `depends_on` nur Specs dieses Repos kennt.
 - Ausgangslage: RCP-0015, Button `geraet:<entityId>:name` antwortet mit einem Hinweis auf den Befehl (Live-Test 2026-12-07).
+
+## Schnittstelle RCP-0016-buttons
+
+**Chat (`src/chat.ts`, `src/piscord-chat.ts`, `src/cards.ts`)**
+
+- `Button` bekommt `input?: { label: string; placeholder?: string; maxLength: number; value?: string }` und `confirm?: { text: string; label?: string }` (wie `ButtonDto` aus PSC-0018, höchstens eines).
+- `Interaction` bekommt `value?: string` (aus `interaction.created`).
+- `PiscordChat` reicht `input`/`confirm` beim Senden und Bearbeiten und `value` beim Druck unverändert durch.
+- `cardModes(chat)` liefert zusätzlich `buttonInputs: boolean` (Fähigkeit `buttonInputs`).
+
+**Geräte (`src/devices.ts`)**
+
+- `createDevices` bekommt die Option `isStaff: (fingerprint: string) => boolean` (in `app.ts` dieselbe Prüfung wie für die Befehle).
+- Buttons (nur mit `buttons`), eine Reihe:
+  - Smart Switch wie bisher `Einschalten`/`Ausschalten` (gesperrt bei „nicht erreichbar“ und ohne Verbindung).
+  - Nur mit `buttonInputs` zusätzlich bei jedem Gerät, nicht gesperrt (Umbenennen und Entfernen brauchen keine Verbindung zum Spiel):
+    - `{ id: 'geraet:<entityId>:name', label: 'Umbenennen', icon: 'edit', input: { label: 'Neuer Name', maxLength: 50, value: <aktueller Name, höchstens 50 Zeichen> } }`
+    - `{ id: 'geraet:<entityId>:entfernen', label: 'Entfernen', style: 'danger', icon: 'trash', confirm: { text: '<Name> wirklich entfernen?', label: 'Entfernen' } }`
+  - Ohne `buttonInputs` gibt es weder `Umbenennen` noch `Entfernen`. Bleibt die Reihe leer, hat die Nachricht keine Buttons.
+  - `<Name>` ist `alias ?? name` (wie der Kartentitel).
+- Druck (weiter ohne Warten auf die Warteschlange beantwortet, dieselbe Prüfung „aktuelle Karte im Kanal `geraete`“ wie bisher, sonst `Gerät unbekannt.`):
+  - `geraet:<entityId>:name`: Nicht-Staff → `Geräte umbenennen und entfernen dürfen nur Admins und Moderatoren.` Sonst Name = `printable(value ?? '', 50)`; leer → `Name fehlt.` Sonst umbenennen wie `!rust geraet <Nummer> name <Name>` und `Gerät <Nummer> heißt jetzt <Name>`; die Karte zeigt den neuen Namen.
+  - `geraet:<entityId>:entfernen`: Nicht-Staff → dieselbe Rechte-Antwort. Sonst entfernen wie `!rust geraet <Nummer> entfernen` (Gerät und Karte) und `Gerät <Nummer> (<Name>) entfernt`.
+  - Kein Button verweist mehr nur auf einen Befehl (die bisherige Antwort „Umbenennen mit !rust geraet …“ entfällt).
+- Befehle `!rust geraete`, `!rust geraet <Nummer> name|entfernen` unverändert.
+
+**Tests**
+
+- Einheit wie `test/rcp-0015-geraete.test.ts` (Fake-Chat mit `buttons` und `buttonInputs`, Interaktionen mit `value`): Buttons mit und ohne `buttonInputs` (je Gerätetyp, auch leere Reihe), Umbenennen und Entfernen nicht gesperrt bei „nicht erreichbar“ und ohne Verbindung, Umbenennen per Druck (Staff, Nicht-Staff, leerer/fehlender Wert, 50 Zeichen, Neutralisierung), Entfernen per Druck (Staff, Nicht-Staff, Karte gelöscht), alte Karte/anderer Kanal, Befehle unverändert.
+- `PiscordChat` gegen echtes Piscord (nur mit `RC_TEST_PISCORD_REPO`, Piscord mit PSC-0018): Button mit `input`, Druck mit Wert kommt als `Interaction.value` an; Button mit `confirm`.
+- Live (Orchestrator): nach Piscord 0.30.0 auf piscord-test Umbenennen und Entfernen per Button.
