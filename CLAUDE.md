@@ -25,9 +25,12 @@ Vorher: `export PATH=$HOME/.local/node22/bin:$HOME/.local/bin:$PATH` (Node 22, p
 - Volle Testsuite: `pnpm test` (baut vorher; ~10 s, Stand RCP-0001)
 - Lint/Format ohne Schreibzugriff: `pnpm format:check && pnpm lint && pnpm typecheck` (~3 s)
 - Build: `pnpm build` (`tsc` → `dist/`, ~3 s); Start: `pnpm start` (Konfiguration über `RC_*`, siehe `deploy/README.md`)
+- Release-Tarball bauen: `scripts/build-release.sh [<ausgabeordner>]` (Standard `release/`; Tarball + `.sha256`, ~20 MB)
 - Piscord-Tarball aktualisieren: `scripts/update-piscord-bot.sh <pfad-zum-piscord-repo>`
 - Neue Migration nach Schema-Änderung: `pnpm db:generate`
 - Integrationstest gegen echtes Piscord nur mit `RC_TEST_PISCORD_REPO=<piscord-checkout>`
+
+Release: `version` in `package.json` anheben, committen, Tag `v<version>` pushen (erst nach Rückfrage, das Repo ist öffentlich). `.github/workflows/release.yml` prüft Tag = Version, läuft Format/Lint/Typecheck/Tests, baut den Tarball und legt das GitHub-Release an (Assets: Tarball, `.sha256`, `install.sh`). `workflow_dispatch` baut nur ein Artefakt. Installation/Update auf dem Host: `deploy/install.sh` (Node der passenden Hauptversion muss dort vorhanden sein, siehe `deploy/README.md`).
 
 Außerhalb des Gerüsts (geprüft 2026-12-06):
 
@@ -40,7 +43,7 @@ Außerhalb des Gerüsts (geprüft 2026-12-06):
 ## Repo-Layout
 
 - `src/main.ts` Prozess (Konfiguration, Signale, Exit-Codes) · `src/app.ts` Bot-Logik (`createApp`) · `src/chat.ts` `ChatPort` · `src/channels.ts` Kanalrollen · `src/piscord-chat.ts` `ChatPort` über `@piscord/bot` · `src/config.ts` Umgebungsvariablen · `src/log.ts` Log-Zeilen (`log(area, text)`) · `src/db/` Drizzle-Schema (`accounts`, `channel_roles`) und `openDb` · `src/servers.ts` Server, Haupt-Account, Relay-Verbindung · `src/rustplus/` Ports (`ports.ts`) und echte Umsetzung gegen Facepunch/FCM/Expo (`facepunch.ts`) und Relay (`relay.ts`)
-- `drizzle/` Migrationen (eingecheckt) · `proto/` Rust+-Protobuf · `vendor/` `@piscord/bot`-Tarball · `deploy/` systemd-Vorlage und Installationsanleitung · `scripts/` Hilfsskripte · `spikes/`, `tools/` Experimente (nicht in Lint/Format/tsc)
+- `drizzle/` Migrationen (eingecheckt) · `proto/` Rust+-Protobuf · `vendor/` `@piscord/bot`-Tarball · `deploy/` systemd-Vorlage, `install.sh` und Installationsanleitung (englisch) · `scripts/` Hilfsskripte · `spikes/`, `tools/` Experimente (nicht in Lint/Format/tsc)
 
 ## Specs
 
