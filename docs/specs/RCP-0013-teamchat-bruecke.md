@@ -1,12 +1,13 @@
 ---
 id: RCP-0013
 title: Teamchat-Brücke zwischen #rust-team und dem Spiel
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: [RCP-0012]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-07
 ---
 
 # RCP-0013: Teamchat-Brücke zwischen #rust-team und dem Spiel
@@ -81,3 +82,20 @@ Zielbild: `docs/mockups/`.
   - Echo unterdrückt, gleicher Text zweimal gesendet (zwei Echos unterdrückt, das dritte nicht), nach 60 s nicht mehr unterdrückt, eigene Nachricht desselben Spielers im Spiel kommt durch, gleicher Text von anderer SteamID kommt durch;
   - Reihenfolge mehrerer Nachrichten.
 - Live (Orchestrator): Nachrichten in beide Richtungen auf piscord-test; Längengrenze im Spiel prüfen.
+
+## Umsetzung
+
+**2026-12-07 – abgeschlossen**
+
+- Einheit `RCP-0013-chat`:
+  - `src/teamchat.ts` (neu): Brücke in beide Richtungen, Kürzung auf 128 Codepunkte, Antworten ohne Verbindung, Echo-Unterdrückung (Eintrag vor der Anfrage gemerkt, bei Fehler entfernt, abgelaufene Einträge beim Senden und beim Broadcast entfernt).
+  - `src/chat.ts`/`src/piscord-chat.ts`: `ChatMessage.bot` aus dem Bot-Flag der Mitglieder.
+  - `src/servers.ts`: `playerId()`.
+  - `src/app.ts`: Broadcasts an Team und Brücke, Kanalnachrichten an die Brücke vor den Befehlen, `getTeamChat` nach jedem `connected`.
+- Tests: Tester `test/rcp-0013-teamchat.test.ts` (27). Keine bestehenden Tests geändert.
+- Review (opus): APPROVE ohne must-fix. Umgesetzt: should-fix (Echo-Liste auch beim Senden bereinigen). Offen:
+  - Tests fehlen für `getTeamChat` nach Wiederverbinden, `!rust …` im Kanal `team` mit Antwort, Echo vor der Antwort auf `sendTeamMessage`, Bot-Flag im echten `PiscordChat`.
+  - Live prüfen, ob Rust das Echo unverändert zurückgibt (128 Zeichen, Emoji, `<3`, `<b>x</b>`). Weicht es ab, legt die Spec den Vergleich neu fest.
+  - nit: Piscord-Name begrenzen, leeren Namen durch Fingerprint ersetzen; `channelFor()` erst nach der Inhaltsprüfung.
+  - Hinweis für eine Folge-Spec: Begrenzung von `sendTeamMessage` gegen Spam (Rust+-Tokens des Haupt-Accounts).
+- Auf `ship/RCP-0013`: Format, Lint und Typecheck Exit 0; `RC_TEST_PISCORD_REPO=… pnpm test` 718/718 grün.
