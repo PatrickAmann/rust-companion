@@ -1,5 +1,6 @@
+# Template: deploy/install.sh puts the absolute path of the host's Node into ExecStart.
 [Unit]
-Description=rust-companion (Rust+ Companion-Bot für Piscord) %i
+Description=rust-companion (Rust+ companion bot for Piscord) %i
 After=network-online.target
 Wants=network-online.target
 
@@ -7,7 +8,7 @@ Wants=network-online.target
 User=rust-companion
 Group=rust-companion
 EnvironmentFile=/etc/rust-companion/%i.env
-ExecStart=/usr/bin/node /opt/rust-companion/dist/main.js
+ExecStart=@NODE@ /opt/rust-companion/dist/main.js
 Restart=on-failure
 RestartPreventExitStatus=2
 RestartSec=5

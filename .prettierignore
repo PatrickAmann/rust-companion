@@ -6,3 +6,4 @@ tools
 pnpm-lock.yaml
 docs
 .claude
+release
