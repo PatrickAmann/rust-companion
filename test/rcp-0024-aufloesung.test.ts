@@ -228,7 +228,7 @@ describe('RCP-0024-aufloesung Raster in Zielauflösung', () => {
     }
   });
 
-  it('[AK Raster scharf] Randschrift skaliert mit: Schrifthöhe im oberen Rand der Prod-Geometrie mindestens 15 px', async () => {
+  it('[AK Raster scharf] Randschrift skaliert mit: Schrifthöhe im oberen Rand der Prod-Geometrie mindestens 24 px (unskaliert ~20 px, skaliert ~30 px)', async () => {
     const g = geom(2048, 394, 3750);
     const img = await decode(await renderMap(base(PROD)));
     const ref = flat(img.w, img.h);
@@ -241,7 +241,7 @@ describe('RCP-0024-aufloesung Raster in Zielauflösung', () => {
         y1 = Math.max(y1, y);
       }
     }
-    expect(y1 - y0 + 1).toBeGreaterThanOrEqual(15);
+    expect(y1 - y0 + 1).toBeGreaterThanOrEqual(24);
   });
 
   it('[AK Raster scharf] keine Randbeschriftung unten und rechts', async () => {
@@ -338,7 +338,7 @@ describe('RCP-0024-aufloesung Team', () => {
     else expect(max - v).toBeGreaterThan(80);
   });
 
-  it('[AK Namen scharf] Name in Prod-Geometrie mindestens 40 px breit', async () => {
+  it('[AK Namen scharf] Name in Prod-Geometrie mindestens 60 px breit (unskaliert ~50 px, skaliert ~80 px)', async () => {
     const g = geom(2048, 394, 3750);
     const ref = await decode(await renderMap(base(PROD)));
     const img = await decode(await renderMap(base({ ...PROD, team: [member({ name: 'Alice', x: 1500, y: 2250 })] })));
@@ -348,7 +348,7 @@ describe('RCP-0024-aufloesung Team', () => {
     for (let x = cx + 14; x <= cx + 400; x++) {
       if (changedRect(ref, img, x, cy - 40, x, cy + 40) > 0) x1 = Math.max(x1, x);
     }
-    expect(x1 - (cx + 14)).toBeGreaterThanOrEqual(40);
+    expect(x1 - (cx + 14)).toBeGreaterThanOrEqual(60);
   });
 
   it('[AK Lage] zwei Mitglieder am selben Ort: Namen überlappen nicht', async () => {
