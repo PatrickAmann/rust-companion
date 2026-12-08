@@ -1,4 +1,4 @@
-// Kartenbild: `!rust karte` und die Live-Nachricht im Kanal `info` (alle 5 min neu senden, alte löschen).
+// Kartenbild: `!rust karte` und die Live-Nachricht im Kanal `info` (alle 5 min bearbeiten, ohne `editAttachments` neu senden und alte löschen).
 import { eq } from 'drizzle-orm';
 import { cardModes, fitCards } from './cards.js';
 import type { Card, ChatPort } from './chat.js';
@@ -125,12 +125,8 @@ export function createMap(opts: {
     return renderMap({ ...map, team, markers });
   }
 
-  /** Lädt das Bild hoch und sendet die Nachricht; liefert, was gesendet wurde */
-  async function post(
-    channelId: number,
-    jpg: Uint8Array,
-    serverName: string,
-  ): Promise<Omit<Stored, 'relayId'> & { messageId: number }> {
+  /** Lädt das Bild hoch und baut die Nachricht dazu */
+  async function prepare(channelId: number, jpg: Uint8Array, serverName: string) {
     const time = hhmm();
     const image = await chat.upload(channelId, {
       name: `karte-${time.replace(':', '')}.jpg`,
@@ -141,13 +137,30 @@ export function createMap(opts: {
       const cards = fitCards([
         { title: `Karte: ${serverName}`, image, footer: `Stand ${time}`, tone: 'info' as const },
       ]);
-      const messageId = await chat.send(channelId, '', { cards, attachments: [image] });
-      return { channelId, messageId, cards };
+      return { image, content: '', cards };
     }
-    const content = `Karte: ${serverName} · Stand ${time}`;
-    const messageId = await chat.send(channelId, content, { attachments: [image] });
-    return { channelId, messageId, content };
+    return { image, content: `Karte: ${serverName} · Stand ${time}`, cards: undefined };
   }
+  type Prepared = Awaited<ReturnType<typeof prepare>>;
+
+  /** Gemerkter Inhalt zu einer vorbereiteten Nachricht */
+  const shown = (p: Prepared) => (p.cards ? { cards: p.cards } : { content: p.content });
+
+  /** Sendet die vorbereitete Nachricht; liefert, was gesendet wurde */
+  async function sendPrepared(
+    channelId: number,
+    p: Prepared,
+  ): Promise<Omit<Stored, 'relayId'> & { messageId: number }> {
+    const messageId = await chat.send(channelId, p.content, {
+      ...(p.cards && { cards: p.cards }),
+      attachments: [p.image],
+    });
+    return { channelId, messageId, ...shown(p) };
+  }
+
+  /** Lädt das Bild hoch und sendet die Nachricht */
+  const post = async (channelId: number, jpg: Uint8Array, serverName: string) =>
+    sendPrepared(channelId, await prepare(channelId, jpg, serverName));
 
   const readStored = (): Stored | undefined => {
     const raw = db.select().from(rustState).where(eq(rustState.key, STATE_KEY)).get()?.value;
@@ -182,10 +195,29 @@ export function createMap(opts: {
     }
   }
 
-  /** Neues Bild in den Kanal `info`, danach die alte Nachricht löschen und die neue merken */
+  /**
+   * Neues Bild in den Kanal `info`: mit `editAttachments` wird die gemerkte Nachricht bearbeitet (kein Ton),
+   * sonst neu gesendet, die alte gelöscht und die neue gemerkt
+   */
   async function publish(channelId: number, jpg: Uint8Array, server: { relayId: string; name: string }): Promise<void> {
     const old = readStored();
-    const sent = await post(channelId, jpg, neutral(server.name, 100));
+    const prepared = await prepare(channelId, jpg, neutral(server.name, 100));
+    if (old && old.channelId === channelId && chat.capabilities?.().has('editAttachments')) {
+      try {
+        await chat.edit(old.messageId, prepared.content, {
+          ...(prepared.cards && { cards: prepared.cards }),
+          attachments: [prepared.image],
+        });
+        const { cards: _c, content: _t, why: _w, ...base } = old;
+        store({ ...base, ...shown(prepared), relayId: server.relayId });
+        return;
+      } catch (e) {
+        // NOT_FOUND kann auch ein ungültiger Upload sein: die alte Nachricht wird danach trotzdem gelöscht
+        log('map', `Bearbeiten fehlgeschlagen: ${String(e)}`);
+      }
+    }
+    // Ein gescheitertes Bearbeiten rollt zurück, der Upload bleibt frei
+    const sent = await sendPrepared(channelId, prepared);
     const stale = old?.stale ?? [];
     if (old && !(await remove(old.messageId))) stale.push(old.messageId);
     store({ ...sent, relayId: server.relayId, ...(stale.length > 0 && { stale }) });
