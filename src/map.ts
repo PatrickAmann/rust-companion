@@ -1,4 +1,4 @@
-// Kartenbild: `!rust karte` und die Live-Nachricht im Kanal `info` (alle 5 min neu senden, alte löschen).
+// Kartenbild: `!rust karte` und die Live-Nachricht im Kanal `info` (alle 5 min bearbeiten, ohne `editAttachments` neu senden und alte löschen).
 import { eq } from 'drizzle-orm';
 import { cardModes, fitCards } from './cards.js';
 import type { Card, ChatPort } from './chat.js';
@@ -125,12 +125,8 @@ export function createMap(opts: {
     return renderMap({ ...map, team, markers });
   }
 
-  /** Lädt das Bild hoch und sendet die Nachricht; liefert, was gesendet wurde */
-  async function post(
-    channelId: number,
-    jpg: Uint8Array,
-    serverName: string,
-  ): Promise<Omit<Stored, 'relayId'> & { messageId: number }> {
+  /** Lädt das Bild hoch und baut die Nachricht dazu */
+  async function prepare(channelId: number, jpg: Uint8Array, serverName: string) {
     const time = hhmm();
     const image = await chat.upload(channelId, {
       name: `karte-${time.replace(':', '')}.jpg`,
@@ -141,12 +137,21 @@ export function createMap(opts: {
       const cards = fitCards([
         { title: `Karte: ${serverName}`, image, footer: `Stand ${time}`, tone: 'info' as const },
       ]);
-      const messageId = await chat.send(channelId, '', { cards, attachments: [image] });
-      return { channelId, messageId, cards };
+      return { image, content: '', cards, text: undefined };
     }
-    const content = `Karte: ${serverName} · Stand ${time}`;
-    const messageId = await chat.send(channelId, content, { attachments: [image] });
-    return { channelId, messageId, content };
+    const text = `Karte: ${serverName} · Stand ${time}`;
+    return { image, content: text, cards: undefined, text };
+  }
+
+  /** Lädt das Bild hoch und sendet die Nachricht; liefert, was gesendet wurde */
+  async function post(
+    channelId: number,
+    jpg: Uint8Array,
+    serverName: string,
+  ): Promise<Omit<Stored, 'relayId'> & { messageId: number }> {
+    const { image, content, cards, text } = await prepare(channelId, jpg, serverName);
+    const messageId = await chat.send(channelId, content, { ...(cards && { cards }), attachments: [image] });
+    return { channelId, messageId, ...(cards ? { cards } : { content: text }) };
   }
 
   const readStored = (): Stored | undefined => {
@@ -182,12 +187,29 @@ export function createMap(opts: {
     }
   }
 
-  /** Neues Bild in den Kanal `info`, danach die alte Nachricht löschen und die neue merken */
+  /**
+   * Neues Bild in den Kanal `info`: mit `editAttachments` wird die gemerkte Nachricht bearbeitet (kein Ton),
+   * sonst neu gesendet, die alte gelöscht und die neue gemerkt
+   */
   async function publish(channelId: number, jpg: Uint8Array, server: { relayId: string; name: string }): Promise<void> {
     const old = readStored();
-    const sent = await post(channelId, jpg, neutral(server.name, 100));
+    const name = neutral(server.name, 100);
+    let oldGone = false;
+    if (old && old.channelId === channelId && chat.capabilities?.().has('editAttachments')) {
+      try {
+        const { image, content, cards, text } = await prepare(channelId, jpg, name);
+        await chat.edit(old.messageId, content, { ...(cards && { cards }), attachments: [image] });
+        const { cards: _c, content: _t, why: _w, ...base } = old;
+        store({ ...base, ...(cards ? { cards } : { content: text }), relayId: server.relayId });
+        return;
+      } catch (e) {
+        log('map', `Bearbeiten fehlgeschlagen: ${String(e)}`);
+        oldGone = gone(e);
+      }
+    }
+    const sent = await post(channelId, jpg, name);
     const stale = old?.stale ?? [];
-    if (old && !(await remove(old.messageId))) stale.push(old.messageId);
+    if (old && !oldGone && !(await remove(old.messageId))) stale.push(old.messageId);
     store({ ...sent, relayId: server.relayId, ...(stale.length > 0 && { stale }) });
   }
 

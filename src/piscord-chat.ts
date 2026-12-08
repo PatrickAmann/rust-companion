@@ -156,7 +156,7 @@ export class PiscordChat implements ChatPort {
   async edit(
     messageId: number,
     content: string,
-    extra?: { cards?: Card[]; buttons?: Button[][] | null },
+    extra?: { cards?: Card[]; buttons?: Button[][] | null; attachments?: string[] },
   ): Promise<void> {
     if (!this.bot) throw new Error('nicht verbunden');
     await this.bot.request('message.edit', {
@@ -164,6 +164,7 @@ export class PiscordChat implements ChatPort {
       content,
       ...(extra?.cards && { cards: extra.cards }),
       ...(extra?.buttons !== undefined && { buttons: extra.buttons as ButtonDto[][] | null }),
+      ...(extra?.attachments && { attachments: extra.attachments }),
     });
   }
 

@@ -77,9 +77,14 @@ export interface ChatPort {
   /**
    * ändert den Inhalt einer eigenen Nachricht (löst keinen neuen Web Push aus);
    * `cards` ersetzt die Karten, ohne `extra` bleiben vorhandene Karten unverändert;
-   * `buttons` ersetzt die Buttons, `null` entfernt sie, fehlt es, bleiben sie
+   * `buttons` ersetzt die Buttons, `null` entfernt sie, fehlt es, bleiben sie;
+   * `attachments` ersetzt die Anhänge (IDs aus `upload`, Fähigkeit `editAttachments`), fehlt es, bleiben sie
    */
-  edit(messageId: number, content: string, extra?: { cards?: Card[]; buttons?: Button[][] | null }): Promise<void>;
+  edit(
+    messageId: number,
+    content: string,
+    extra?: { cards?: Card[]; buttons?: Button[][] | null; attachments?: string[] },
+  ): Promise<void>;
   /** löscht eine eigene Nachricht; Fehler wie bei `edit` mit `code` */
   delete(messageId: number): Promise<void>;
   /** Button-Druck (Piscord `interaction.created`) */
