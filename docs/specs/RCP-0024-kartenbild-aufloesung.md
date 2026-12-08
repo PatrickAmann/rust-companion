@@ -1,12 +1,13 @@
 ---
 id: RCP-0024
 title: Kartenbild in höherer Auflösung
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: [RCP-0021]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-08
 ---
 
 # RCP-0024: Kartenbild in höherer Auflösung
@@ -44,3 +45,18 @@ Das ist das Kartenbild. Geht das größer?
 **Tests**
 
 - RCP-0019/0021-Bildtests an die neue Ausgabegröße anpassen, ohne Abschwächung; neu: kleiner Ausschnitt wird auf 2048 hochskaliert; Seitenverhältnis bleibt; Prod-Geometrie (2048/394/3750) ergibt 2048 × 2048; Dateigröße ≤ 2 000 000 Byte auch bei verrauschtem Quellbild; Symbole und Schrift skalieren mit (Symbol in Prod-Geometrie ≥ 18 · 2048/1341 px).
+
+## Umsetzung
+
+- 2026-12-08:
+  - Ein Implementierer: `src/mapimage.ts` skaliert den Ausschnitt immer auf 2048 px (auch hoch) und kodiert als JPEG mit Q80, bei mehr als 2 000 000 Byte mit Q70 und dann Q60.
+  - Größen wie in RCP-0021 mit `max(min·u, faktor·cellPx)`, `u = max(1, scale)`. Damit stimmt das Verhältnis zum Bild in jeder Geometrie, und in Prod ist ein Symbol ≥ 18·2048/1341 px groß.
+  - Tester: `test/rcp-0024-aufloesung.test.ts`. Die Tests aus RCP-0019 und RCP-0021 sind auf die neue Größe angepasst.
+- Opus-Review: REQUEST_CHANGES.
+  - must: Die Zuschnitt-Tests „Ozeanrand 300/0“ waren durch die Anpassung wirkungslos.
+  - should: Proportionalität außerhalb von Prod, Tester-Schwellen zu locker.
+  - Alles in der Fix-Runde umgesetzt. Gegenprobe: Die Zuschnitt-Tests sind gegen eine Variante ohne Zuschnitt rot.
+  - Delta-Review: APPROVE, die nits sind umgesetzt.
+- Gemessen mit einem Prod-Kartenbild: 2048 × 2048, etwa 1 MB, etwa 0,45 s. Bei reinem Rauschen ≤ 1,84 MB.
+- Offen, nicht verlangt: keine Log-Zeile, wenn auch Q60 > 2 MB ist (praktisch nicht erreichbar).
+- Abschlussprüfung: `pnpm format:check && pnpm lint && pnpm typecheck && RC_TEST_RELEASE=1 pnpm test` grün, 61 Dateien und 1195 Tests.
