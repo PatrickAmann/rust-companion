@@ -600,6 +600,7 @@ describe('RCP-0026-bearbeiten Fehler beim Bearbeiten', () => {
       env.time.t += MIN5;
       await tick(env);
       expect(imageEdits(env, second.id)).toHaveLength(1);
+      expect(env.chat.deleteCalls).toEqual([first.id]);
     },
   );
 
