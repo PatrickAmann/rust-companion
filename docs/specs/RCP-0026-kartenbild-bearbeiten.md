@@ -1,8 +1,9 @@
 ---
 id: RCP-0026
 title: Kartenbild still aktualisieren
-status: in-progress
+status: done
 started: 2026-12-08
+finished: 2026-12-08
 type: feature
 priority: 1
 depends_on: [RCP-0019]
@@ -71,3 +72,29 @@ Grundlage ist `@piscord/bot` aus Piscord-main mit PSC-0020 (`vendor/piscord-bot-
   - Nach zwei Ticks gibt es genau eine Kartennachricht im Kanal.
   - Ihr Anhang ist der neue, und die alte Anhang-ID ergibt beim GET 404.
   - Ein zweiter Client bekommt kein `message.created`.
+
+## Umsetzung
+
+- 2026-12-08:
+  - Ein Implementierer:
+    - `ChatPort.edit` mit `attachments`, Weitergabe in `PiscordChat`.
+    - `src/map.ts`: `prepare` lädt hoch, `sendPrepared` sendet, `publish` bearbeitet mit `editAttachments`.
+    - CLAUDE.md.
+  - Tester:
+    - `test/rcp-0026-karte-bearbeiten.test.ts` (über `createApp` und FakeChat).
+    - `test/rcp-0026-piscord.test.ts` gegen echtes Piscord-main mit PSC-0020, auf Chat-Ebene.
+- **Abweichung von der Schnittstelle (Entscheidung des Orchestrators nach dem Review).** Die Sätze „Bei `NOT_FOUND`/`FORBIDDEN` … es gibt kein `delete`“ und im Test „kein `delete`“ sind ersetzt.
+  - Nach einem gescheiterten Bearbeiten wird immer mit demselben Upload neu gesendet, danach wird versucht, die alte Nachricht zu löschen.
+  - `NOT_FOUND`/`FORBIDDEN` beim Löschen gelten als weg, andere Fehler führen zu `stale`.
+  - Grund: Piscord meldet `NOT_FOUND` auch für einen ungültigen Upload, obwohl die Nachricht noch existiert. Sonst blieben zwei Kartenbilder stehen.
+- Opus-Review: APPROVE mit should-Befunden, alle umgesetzt.
+  - Es wird nur ein Upload gemacht, ein Upload-Fehler gilt nicht als Bearbeiten-Fehler.
+  - Löschversuch wie oben.
+  - Testlücken geschlossen: Anzahl Uploads, `stale` bleibt, Upload-Fehler bei Tick und `!rust karte`, `as any` entfernt.
+  - Gegenprobe: Die neuen Erwartungen waren gegen den Stand vor dem Fix rot (5 Tests).
+- Delta-Review: APPROVE, nit umgesetzt.
+- Offen:
+  - Der Wechsel vom Karten- in den Textmodus scheitert beim Bearbeiten an den alten Karten (`BAD_REQUEST`) und heilt sich über Neusenden, einmal mit Ton.
+  - Die Integration läuft auf Chat-Ebene, nicht über den Tick mit echtem Piscord.
+  - Wirksam erst mit einem Piscord-Server, der PSC-0020 kann (Release 0.31.0). `vendor/piscord-bot-0.30.0.tgz` ist aus Piscord-main 79d3cdb gebaut.
+- Abschlussprüfung: `pnpm format:check && pnpm lint && pnpm typecheck && RC_TEST_RELEASE=1 RC_TEST_PISCORD_REPO=<piscord-main> pnpm test` grün, 63 Dateien, 1221 Tests.
