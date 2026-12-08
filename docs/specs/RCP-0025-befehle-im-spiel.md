@@ -1,12 +1,13 @@
 ---
 id: RCP-0025
 title: "`!time` im Teamchat des Spiels"
-status: in-progress
+status: done
 type: feature
 priority: 2
 depends_on: [RCP-0013, RCP-0023]
 created: 2026-12-07
 started: 2026-12-07
+finished: 2026-12-08
 ---
 
 # RCP-0025: `!time` im Teamchat des Spiels
@@ -41,3 +42,16 @@ Außerdem ging !time ingame eben nicht.
 **Tests**
 
 - Einheit wie `test/rcp-0013-teamchat.test.ts`: `!time`/`!TIME`/` !time ` im Spiel → `sendTeamMessage` mit der Ausgabe von `!time`; ohne Kanal `team`; `!timex`/`!time jetzt` nichts; Antwort ohne Echo im Kanal; Fehler von `time()` und beim Senden; Weiterleitung von `!time` in den Kanal bleibt.
+
+## Umsetzung
+
+- 2026-12-08:
+  - Ein Implementierer: `src/teamchat.ts` mit `commands.time`, Erkennung von `!time` nach der Echo-Prüfung und vor der Kanalprüfung. `src/app.ts` übergibt `gameTime.command`.
+  - Tester: `test/rcp-0025-spielbefehl.test.ts`.
+- Opus-Review: APPROVE, mit drei should-fix-Befunden, alle in der Fix-Runde umgesetzt:
+  - Spam-Schutz: Solange eine `!time`-Antwort aussteht, werden weitere `!time` ignoriert.
+  - Der Test „Bot läuft weiter“ prüft jetzt nur erfolgreiche Sendungen.
+  - Neue Einheitstests: `time()` wirft, Kürzung auf 128 Zeichen, Reihenfolge in der gemeinsamen Warteschlange.
+- Gegenprobe: Der Spam-Test war vor dem Fix rot. Delta-Review: APPROVE, die beiden nits sind eingearbeitet.
+- Offen, eigenes Ticket (RCP-0027): `fit` zählt Codepoints, das Spiel begrenzt aber auf 128 UTF-16-Einheiten. Bei der Kanal→Spiel-Richtung kann das bei Emojis zu Echos führen, bei `!time` nicht.
+- Abschlussprüfung: `pnpm format:check && pnpm lint && pnpm typecheck && RC_TEST_RELEASE=1 pnpm test` grün, 60 Dateien und 1157 Tests.
