@@ -152,7 +152,7 @@ describe('RCP-0021-karte Reproduktion (prod: mapSize 3750, 2048 px, Raster 335..
 });
 
 describe('RCP-0021-karte Zuschnitt', () => {
-  it('[AK Zuschnitt] Ausgabegröße = Raster plus 0,8 Zelle Rand je Seite (1000 px, Rand 100, mapSize 1000 -> ~1013 px)', async () => {
+  it('[AK Zuschnitt] Ausgabegröße = Raster plus 0,8 Zelle Rand je Seite (1000 px, Rand 100, mapSize 1000, skaliert auf 2048 px)', async () => {
     const out = await renderMap(base());
     expect(out[0]).toBe(0xff);
     expect(out[1]).toBe(0xd8);
@@ -166,13 +166,15 @@ describe('RCP-0021-karte Zuschnitt', () => {
     const g = geom(SIZE, 300, MAPSIZE);
     expect(Math.abs(img.w - g.out)).toBeLessThanOrEqual(2);
     expect(img.w).toBe(2048);
-    // Zuschnitt stimmt: Teampunkt liegt an der Position nach Raster plus Rand
+    // Zuschnitt stimmt: Teampunkt außerhalb der Mitte liegt nach Raster plus Rand (~377 px), nicht wie ohne Zuschnitt (~696 px)
     const ref = await decode(await renderMap(base({ oceanMargin: 300 })));
-    const m = await decode(await renderMap(base({ oceanMargin: 300, team: [member({ x: 500, y: 500 })] })));
-    expect(changed(ref, m, g.px(500), g.py(500), 4)).toBeGreaterThan(10);
+    const m = await decode(await renderMap(base({ oceanMargin: 300, team: [member({ x: 100, y: 900 })] })));
+    expect(changed(ref, m, g.px(100), g.py(900), 4)).toBeGreaterThan(10);
+    const noCrop = (2048 * (300 + 0.4 * 100)) / 1000;
+    expect(changed(ref, m, noCrop, noCrop, 12)).toBe(0);
   });
 
-  it('[AK Zuschnitt] längste Seite höchstens 2048 px, Koordinaten gelten nach der Verkleinerung', async () => {
+  it('[AK Zuschnitt] längste Seite genau 2048 px, Koordinaten gelten nach der Verkleinerung', async () => {
     const W = 3000;
     const g = geom(W, 300, MAPSIZE);
     expect(g.out).toBe(2048);
@@ -188,6 +190,12 @@ describe('RCP-0021-karte Zuschnitt', () => {
     const img = await decode(await renderMap(base({ oceanMargin: 0 })));
     const g = geom(SIZE, 0, MAPSIZE);
     expect(Math.abs(img.w - g.out)).toBeLessThanOrEqual(2);
+    expect(img.w).toBe(2048);
+    // Teampunkt außerhalb der Mitte liegt an der hochskalierten Position
+    const m = await decode(await renderMap(base({ oceanMargin: 0, team: [member({ x: 100, y: 900 })] })));
+    expect(changed(img, m, g.px(100), g.py(900), 4)).toBeGreaterThan(10);
+    // Randstreifen außerhalb des Quellbilds hat Meeresfarbe (Quellfarbe), nicht leer
+    expect(changed(flat(img.w, img.h), img, 3, 3, 2)).toBe(0);
   });
 });
 

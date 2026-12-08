@@ -110,7 +110,7 @@ describe('RCP-0019-karte renderMap', () => {
     expect(img.h).toBe(2048);
   });
 
-  it('[AK Bild] Ergebnis ist ein gültiges JPEG in der Größe von Raster plus Rand (höchstens 2048 px)', async () => {
+  it('[AK Bild] Ergebnis ist ein gültiges JPEG in der Größe von Raster plus Rand (2048 px)', async () => {
     const out = await renderMap(base());
     expect(out[0]).toBe(0xff);
     expect(out[1]).toBe(0xd8);
