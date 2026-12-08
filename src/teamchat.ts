@@ -20,24 +20,27 @@ export function createTeamChat(opts: {
   chat: ChatPort;
   servers: ServerLink;
   channelFor: () => number | undefined;
+  /** Befehle im Teamchat des Spiels */
+  commands?: { time(): Promise<string> };
   now: () => number;
   log: Log;
 }): TeamChat {
-  const { chat, servers, channelFor, now, log } = opts;
+  const { chat, servers, channelFor, commands, now, log } = opts;
   /** ins Spiel gesendete Texte, die als Echo zurückkommen können */
   let sent: { steamId: string; text: string; at: number }[] = [];
   let queue: Promise<void> = Promise.resolve();
+  /** eine `!time`-Antwort steht aus: weitere `!time` bis dahin ignorieren (Spam) */
+  let timePending = false;
 
   const prune = (t: number) => {
     sent = sent.filter((s) => t - s.at <= ECHO_MS);
   };
 
-  const send = async (m: ChatMessage, text: string): Promise<void> => {
+  /** Sendet ins Spiel; liefert den Grund, wenn es nicht ging */
+  const deliver = async (text: string): Promise<string | undefined> => {
     if (!servers.connected()) {
       const line = servers.statusLines().find((l) => l.startsWith('Rust+: '));
-      const reason = line ? line.slice('Rust+: '.length) : 'nicht verbunden';
-      await chat.send(m.channelId, `Nicht ins Spiel gesendet: ${reason}`);
-      return;
+      return line ? line.slice('Rust+: '.length) : 'nicht verbunden';
     }
     // vor der Anfrage merken: das Echo kann vor der Antwort eintreffen
     prune(now());
@@ -48,8 +51,28 @@ export function createTeamChat(opts: {
     } catch (e) {
       sent = sent.filter((s) => s !== entry);
       log('teamchat', `Senden ins Spiel fehlgeschlagen: ${String(e)}`);
-      await chat.send(m.channelId, 'Nicht ins Spiel gesendet: Server antwortet nicht');
+      return 'Server antwortet nicht';
     }
+    return undefined;
+  };
+
+  const send = async (m: ChatMessage, text: string): Promise<void> => {
+    const reason = await deliver(text);
+    if (reason !== undefined) await chat.send(m.channelId, `Nicht ins Spiel gesendet: ${reason}`);
+  };
+
+  const fit = (line: string): string => {
+    const chars = [...line];
+    return chars.length > GAME_LIMIT ? `${chars.slice(0, GAME_LIMIT - 1).join('')}…` : chars.join('');
+  };
+
+  const enqueue = (task: () => Promise<void>) => {
+    queue = queue.then(task).catch((e: unknown) => log('teamchat', `Antwort fehlgeschlagen: ${String(e)}`));
+  };
+
+  const answerTime = async (time: () => Promise<string>): Promise<void> => {
+    const reason = await deliver(fit(printable(await time(), Infinity)));
+    if (reason !== undefined) log('teamchat', `!time im Spiel nicht beantwortet: ${reason}`);
   };
 
   return {
@@ -64,6 +87,14 @@ export function createTeamChat(opts: {
       if (echo >= 0) {
         sent.splice(echo, 1);
         return;
+      }
+      if (commands && !timePending && raw.trim().toLowerCase() === '!time') {
+        timePending = true;
+        enqueue(() =>
+          answerTime(commands.time).finally(() => {
+            timePending = false;
+          }),
+        );
       }
       const text = neutral(raw, 500);
       const channelId = channelFor();
@@ -82,11 +113,8 @@ export function createTeamChat(opts: {
       const content = m.content.trim();
       if (!content || content.startsWith('!')) return;
       const name = printable(chat.memberName(m.author) ?? m.author.slice(0, 8), Infinity);
-      const chars = [...`[${name}] ${printable(content, Infinity)}`];
-      const text = chars.length > GAME_LIMIT ? `${chars.slice(0, GAME_LIMIT - 1).join('')}…` : chars.join('');
-      queue = queue
-        .then(() => send(m, text))
-        .catch((e: unknown) => log('teamchat', `Antwort fehlgeschlagen: ${String(e)}`));
+      const text = fit(`[${name}] ${printable(content, Infinity)}`);
+      enqueue(() => send(m, text));
     },
   };
 }

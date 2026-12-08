@@ -203,7 +203,15 @@ export function createApp(opts: AppOptions): App {
     timeZone: opts.timeZone ?? 'Europe/Berlin',
     log,
   });
-  const teamchat = createTeamChat({ chat, servers, channelFor: () => channelFor('team'), now, log });
+  const gameTime = createGameTime({ db, servers, now, log });
+  const teamchat = createTeamChat({
+    chat,
+    servers,
+    channelFor: () => channelFor('team'),
+    commands: { time: gameTime.command },
+    now,
+    log,
+  });
   const teamTick = () => (closing ? Promise.resolve() : team.tick());
   const events = createEvents({
     db,
@@ -236,7 +244,6 @@ export function createApp(opts: AppOptions): App {
     log,
   });
   const mapTick = () => (closing ? Promise.resolve() : mapModule.tick());
-  const gameTime = createGameTime({ db, servers, now, log });
   const timeTick = () => (closing ? Promise.resolve() : gameTime.tick());
   const eventsTick = () => (closing ? Promise.resolve() : events.tick());
 
