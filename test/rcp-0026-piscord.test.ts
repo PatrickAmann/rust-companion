@@ -106,7 +106,7 @@ describe.skipIf(!repo)('RCP-0026-bearbeiten PiscordChat edit mit Anhang', () => 
     });
     const neu = await chat.upload(channel.id, { name: 'karte-1105.jpg', mime: 'image/png', data: PNG });
     const upd = viewer.c.next((f: any) => f.t === 'message.updated' && f.d.id === msgId, 15_000);
-    await chat.edit(msgId, '', { cards: [card(neu, 'Stand 11:05')], attachments: [neu] } as any);
+    await chat.edit(msgId, '', { cards: [card(neu, 'Stand 11:05')], attachments: [neu] });
     const f: any = await upd;
     expect(f.d.attachments.map((x: any) => x.id)).toEqual([neu]);
     expect(f.d.cards[0]).toMatchObject({ image: neu, footer: 'Stand 11:05' });
@@ -127,7 +127,7 @@ describe.skipIf(!repo)('RCP-0026-bearbeiten PiscordChat edit mit Anhang', () => 
     const msgId = await chat.send(channel.id, 'Karte: RustForNoobs · Stand 11:00', { attachments: [old] });
     const neu = await chat.upload(channel.id, { name: 'karte-1105.jpg', mime: 'image/png', data: PNG });
     const upd = viewer.c.next((f: any) => f.t === 'message.updated' && f.d.id === msgId, 15_000);
-    await chat.edit(msgId, 'Karte: RustForNoobs · Stand 11:05', { attachments: [neu] } as any);
+    await chat.edit(msgId, 'Karte: RustForNoobs · Stand 11:05', { attachments: [neu] });
     const f: any = await upd;
     expect(f.d.content).toBe('Karte: RustForNoobs · Stand 11:05');
     expect(f.d.attachments.map((x: any) => x.id)).toEqual([neu]);
@@ -141,7 +141,7 @@ describe.skipIf(!repo)('RCP-0026-bearbeiten PiscordChat edit mit Anhang', () => 
     const createdBefore = viewer.c.frames.filter((f: any) => f.t === 'message.created').length;
     const neu = await chat.upload(channel.id, { name: 'karte-1105.jpg', mime: 'image/png', data: PNG });
     const upd = viewer.c.next((f: any) => f.t === 'message.updated' && f.d.id === msgId, 15_000);
-    await chat.edit(msgId, '', { cards: [card(neu, 'Stand 11:05')], attachments: [neu] } as any);
+    await chat.edit(msgId, '', { cards: [card(neu, 'Stand 11:05')], attachments: [neu] });
     await upd;
     await new Promise((r) => setTimeout(r, 300));
     expect(viewer.c.frames.filter((f: any) => f.t === 'message.created')).toHaveLength(createdBefore);
