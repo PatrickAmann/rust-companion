@@ -382,7 +382,7 @@ describe('RCP-0025-spielbefehl !time im Spiel', () => {
     const env = await ready({ logs });
     env.relay.failSend = new RustPlusError('UNAVAILABLE', 'timeout');
     env.relay.game('!time');
-    await vi.waitFor(() => expect(logs.some((l) => l.includes('teamchat'))).toBe(true));
+    await vi.waitFor(() => expect(logs.some((l) => l.includes('!time im Spiel nicht beantwortet'))).toBe(true));
     expect(env.relay.order).toEqual([]);
     env.relay.failSend = null;
     env.relay.game('!time');
@@ -461,8 +461,7 @@ describe('RCP-0025 createTeamChat direkt', () => {
     env.game('!time');
     await vi.waitFor(() => expect(env.requests).toHaveLength(1));
     const msg = (env.requests[0]!.sendTeamMessage as { message: string }).message;
-    expect(msg.length).toBeLessThanOrEqual(128);
-    expect(msg.endsWith('…')).toBe(true);
+    expect(msg).toBe(`${'x'.repeat(127)}…`);
   });
 
   it('[Review] !time-Antwort und Kanal→Spiel-Nachricht bleiben in Eingangsreihenfolge', async () => {
