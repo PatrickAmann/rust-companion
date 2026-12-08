@@ -179,7 +179,7 @@ export async function renderMap(input: MapInput): Promise<Uint8Array> {
     const text = printable(t.name, 32);
     ctx.font = `${nameSize}px "${FONT}"`;
     const box = { x: px + r * 1.6, y: py - r * 1.6, w: ctx.measureText(text).width, h: nameSize * 1.3 };
-    while (used.some((u) => box.x < u.x + u.w && u.x < box.x + box.w && box.y < u.y + u.h && u.y < box.y + box.h))
+    while (used.some((b) => box.x < b.x + b.w && b.x < box.x + box.w && box.y < b.y + b.h && b.y < box.y + box.h))
       box.y += box.h;
     used.push(box);
     ctx.textBaseline = 'top';
