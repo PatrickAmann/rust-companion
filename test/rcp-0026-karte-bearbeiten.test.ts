@@ -570,42 +570,75 @@ describe('RCP-0026-bearbeiten !rust karte', () => {
   });
 });
 
+const staleOf = (env: Env) => (stored(env) as { stale?: number[] } | undefined)?.stale;
+
 describe('RCP-0026-bearbeiten Fehler beim Bearbeiten', () => {
   it.each(['NOT_FOUND', 'FORBIDDEN'])(
-    '[AK 1 Fehler] Bearbeiten wirft %s: neu senden, kein delete, die neue Nachricht wird gemerkt',
+    '[AK 1 Fehler] Bearbeiten wirft %s: neu senden mit derselben Bild-ID, alte löschen, kein stale, neue gemerkt, ein Upload',
     async (code) => {
       const env = await boot({ caps: EDIT });
       await pairing(env);
       const first = await firstMap(env);
+      const uploadsBefore = env.chat.uploads.length;
       env.chat.editErrors.set(first.id, code);
       env.time.t += MIN5;
+      env.chat.log.length = 0;
       await tick(env);
       expect(env.chat.editAttempts).toContain(first.id);
+      expect(env.chat.uploads).toHaveLength(uploadsBefore + 1);
+      const up = env.chat.uploads.at(-1)!;
       const second = mapMsgs(env, INFO).find((m) => m.id !== first.id)!;
       expect(second).toBeDefined();
-      expect(env.chat.deleteCalls).toEqual([]);
-      expect(cardOf(second).image).toBe(env.chat.uploads.at(-1)!.id);
-      expect(second.extra!.attachments).toEqual([env.chat.uploads.at(-1)!.id]);
+      expect(cardOf(second).image).toBe(up.id);
+      expect(second.extra!.attachments).toEqual([up.id]);
+      expect(env.chat.deleteCalls).toEqual([first.id]);
+      expect(env.chat.log).toEqual([`send:${second.id}`, `delete:${first.id}`]);
+      expect(mapMsgs(env, INFO)).toHaveLength(1);
+      expect(staleOf(env)).toBeUndefined();
       expect(stored(env)).toMatchObject({ messageId: second.id });
       // nächster Tick bearbeitet die neue Nachricht
       env.time.t += MIN5;
       await tick(env);
       expect(imageEdits(env, second.id)).toHaveLength(1);
-      expect(env.chat.deleteCalls).toEqual([]);
     },
   );
 
-  it('[AK 1 Fehler] anderer Fehler beim Bearbeiten: neu senden und die alte Nachricht löschen', async () => {
+  it.each(['NOT_FOUND', 'FORBIDDEN'])(
+    '[AK 1 Fehler] Bearbeiten wirft %s und Löschen wirft NOT_FOUND: kein stale, neue gemerkt',
+    async (code) => {
+      const env = await boot({ caps: EDIT });
+      await pairing(env);
+      const first = await firstMap(env);
+      env.chat.editErrors.set(first.id, code);
+      env.chat.deleteErrors.set(first.id, 'NOT_FOUND');
+      env.time.t += MIN5;
+      await tick(env);
+      const second = mapMsgs(env, INFO).find((m) => m.id !== first.id)!;
+      expect(second).toBeDefined();
+      expect(env.chat.deleteCalls).toEqual([first.id]);
+      expect(staleOf(env)).toBeUndefined();
+      expect(stored(env)).toMatchObject({ messageId: second.id });
+      env.time.t += MIN5;
+      await tick(env);
+      expect(env.chat.deleteCalls).toEqual([first.id]);
+    },
+  );
+
+  it('[AK 1 Fehler] anderer Fehler beim Bearbeiten: neu senden mit derselben Bild-ID und die alte Nachricht löschen', async () => {
     const env = await boot({ caps: EDIT });
     await pairing(env);
     const first = await firstMap(env);
+    const uploadsBefore = env.chat.uploads.length;
     env.chat.editErrors.set(first.id, 'INTERNAL');
     env.time.t += MIN5;
     await tick(env);
+    expect(env.chat.uploads).toHaveLength(uploadsBefore + 1);
     const second = mapMsgs(env, INFO).find((m) => m.id !== first.id)!;
     expect(second).toBeDefined();
+    expect(cardOf(second).image).toBe(env.chat.uploads.at(-1)!.id);
     expect(env.chat.deleteCalls).toContain(first.id);
     expect(mapMsgs(env, INFO)).toHaveLength(1);
+    expect(staleOf(env)).toBeUndefined();
     expect(stored(env)).toMatchObject({ messageId: second.id });
   });
 
@@ -619,12 +652,68 @@ describe('RCP-0026-bearbeiten Fehler beim Bearbeiten', () => {
     await tickQuiet(env);
     const second = mapMsgs(env, INFO).find((m) => m.id !== first.id)!;
     expect(second).toBeDefined();
-    expect(JSON.stringify(stored(env))).toContain('stale');
+    expect(staleOf(env)).toEqual([first.id]);
     env.chat.deleteErrors.delete(first.id);
     env.time.t += MIN5;
     await tickQuiet(env);
     expect(env.chat.deleteCalls.filter((id) => id === first.id).length).toBeGreaterThanOrEqual(2);
     expect(mapMsgs(env, INFO).map((m) => m.id)).toEqual([second.id]);
+    expect(staleOf(env)).toBeUndefined();
+  });
+
+  it('[Spec stale bleibt] erfolgreiches Bearbeiten lässt einen vorhandenen stale-Eintrag stehen', async () => {
+    const env = await boot({ caps: EDIT });
+    await pairing(env);
+    const first = await firstMap(env);
+    env.chat.editErrors.set(first.id, 'INTERNAL');
+    env.chat.deleteErrors.set(first.id, 'RATE_LIMITED');
+    env.time.t += MIN5;
+    await tickQuiet(env);
+    const second = mapMsgs(env, INFO).find((m) => m.id !== first.id)!;
+    expect(staleOf(env)).toEqual([first.id]);
+    env.time.t += MIN5;
+    await tickQuiet(env); // bearbeitet die zweite, Löschen der ersten scheitert weiter
+    expect(imageEdits(env, second.id)).toHaveLength(1);
+    expect(stored(env)).toMatchObject({ messageId: second.id });
+    expect(staleOf(env)).toEqual([first.id]);
+  });
+});
+
+describe('RCP-0026-bearbeiten Upload-Fehler mit editAttachments', () => {
+  it('[Spec Upload-Fehler] Tick: nichts bearbeitet, nichts gesendet, gemerkte Nachricht unverändert', async () => {
+    const env = await boot({ caps: EDIT });
+    await pairing(env);
+    const first = await firstMap(env);
+    const before = stored(env);
+    const sentBefore = env.chat.sent.length;
+    env.chat.failUpload = true;
+    env.time.t += MIN5;
+    await tickQuiet(env);
+    expect(env.chat.edits.filter((e) => e.messageId === first.id)).toEqual([]);
+    expect(env.chat.editAttempts.filter((id) => id === first.id)).toEqual([]);
+    expect(env.chat.sent).toHaveLength(sentBefore);
+    expect(env.chat.deleteCalls).toEqual([]);
+    expect(stored(env)).toEqual(before);
+    // nach dem Fehler klappt der nächste Tick wieder durch Bearbeiten
+    env.chat.failUpload = false;
+    env.time.t += MIN5;
+    await tickQuiet(env);
+    expect(imageEdits(env, first.id)).toHaveLength(1);
+  });
+
+  it('[Spec Upload-Fehler] `!rust karte` im Kanal info: „Keine Karte: Hochladen fehlgeschlagen“, kein Bearbeiten', async () => {
+    const env = await boot({ caps: EDIT });
+    await pairing(env);
+    const first = await firstMap(env);
+    const before = stored(env);
+    env.chat.failUpload = true;
+    env.chat.say('!rust karte', ALICE, false, INFO);
+    await vi.waitFor(() =>
+      expect(env.chat.msgs(INFO).some((m) => m.content === 'Keine Karte: Hochladen fehlgeschlagen')).toBe(true),
+    );
+    expect(env.chat.edits.filter((e) => e.messageId === first.id)).toEqual([]);
+    expect(env.chat.deleteCalls).toEqual([]);
+    expect(stored(env)).toEqual(before);
   });
 });
 
