@@ -29,7 +29,7 @@
   "dependencies": {
     "@liamcottle/push-receiver": "0.0.4",
     "@napi-rs/canvas": "1.2.1",
-    "@piscord/bot": "file:vendor/piscord-bot-0.29.0.tgz",
+    "@piscord/bot": "file:vendor/piscord-bot-0.30.0.tgz",
     "better-sqlite3": "13.0.3",
     "drizzle-orm": "0.45.4",
     "protobufjs": "8.8.1",
