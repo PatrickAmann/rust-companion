@@ -10,7 +10,7 @@ Stand: 2026-12-06 – Projekt angelegt, Datenquellen geprüft (`docs/RESEARCH-da
 - **BM-Modul im MVP, aber abschaltbar.** Ohne Token läuft der Rest weiter (Rust+, A2S, optional Steam Web API). BM braucht einen eigenen Token des Betreibers. Es ist die einzige Quelle für echte Online-Namen mit Spielzeit auf Servern mit `censorplayerlist` (z. B. RustForNoobs).
 - **BM nur über die offizielle API**, nie die Website automatisiert abfragen (Bezahlschranke, Nutzungsbedingungen, Cloudflare).
 - **Stack wie Piscord:** Node 22 + TypeScript, pnpm, SQLite (WAL) + Drizzle, zod.
-- **Betrieb (Patrick, 2026-12-06):** eigener Dienst, der sich wie ein Client bei Piscord anmeldet; zuerst als systemd-Dienst auf dem Piscord-Host (z. B. `rust-companion@<instanz>` neben `piscord@<instanz>`, Verbindung über localhost), später zusätzlich als Docker-Container. Nur ausgehende Verbindungen (Piscord, Facepunch-Relay, Google MCS 5228, A2S/UDP, BM/Steam HTTPS), Datenordner mit SQLite. `@piscord/bot` kommt in beiden Fällen als Tarball (`piscord-bot-<Version>.tgz`). Änderungen an `piscord-prod` nur nach Patricks OK, Tests auf `piscord-test`.
+- **Betrieb (Patrick, 2026-12-06):** eigener Dienst, der sich wie ein Client bei Piscord anmeldet; zuerst als systemd-Dienst auf dem Piscord-Host (z. B. `rust-companion@<instanz>` neben `piscord@<instanz>`, Verbindung über localhost), später zusätzlich als Docker-Container. Nur ausgehende Verbindungen (Piscord, Facepunch-Relay, Google MCS 5228, A2S/UDP, BM/Steam HTTPS), Datenordner mit SQLite. `@piscord/bot` kommt in beiden Fällen als Tarball (`piscord-bot-<Version>.tgz`). Änderungen an `piscord-prod` nur nach Patricks OK, Tests auf `piscord-test`. **Geändert 2026-12-09 (Patrick):** rust-companion muss auch ohne Piscord laufen; Piscord ist nur ein zusätzlicher Kanal, um Infos zu verteilen (`ChatPort` optional). Für den Companion-Server ist ein eingehender Port hinter einem Reverse-Proxy erlaubt (Phase 4).
 - **Eigener Code, nicht RustPlusPlus kopieren:** RustPlusPlus steht unter GPL-3.0. Übernehmen wir Code, wird unser Projekt GPL. Protokoll-Wissen (Rust+-Protobuf, Relay) und statische Item-Daten sind nutzbar; Lizenz der Item-Daten (RustLabs-Scrape) vorher klären.
 - **Bot-Logik getrennt von der Chat-Plattform:** Adapter-Schicht `ChatAdapter` (Kanäle, Nachrichten, Embeds, Buttons, Slash-Befehle). Erst Piscord, später ggf. weitere.
 
@@ -126,8 +126,10 @@ Zielbild: `docs/mockups/04-desktop-app.html`. Die App **ergänzt** den Bot und e
 **Entschieden (Patrick, 2026-12-09):**
 
 - **Zeitpunkt:** jetzt, parallel zum Ausbau des Bots.
-- **Architektur C (Hybrid):** Die App koppelt selbst bei Rust+ (eigener Push-Empfänger, eigene Relay-Verbindung; mehrere Empfänger je Account gehen, Spike 2026-12-06) und verbindet sich für Karte, Kameras und Geräte direkt über das Relay. Geteiltes (Team-Marker, Tracker, Alarmverlauf) gleicht sie optional mit dem Bot ab. Ohne Bot läuft sie eigenständig. Verworfen: A (nur eigenständig, keine geteilten Marker) und B (nur Oberfläche des Bots, ohne Bot leer).
-- **Team-Marker liegen im Bot** (SQLite des Bots). Verworfen: Ablage in Piscord.
+- **Architektur C (Hybrid):** Die App koppelt selbst bei Rust+ (eigener Push-Empfänger, eigene Relay-Verbindung; mehrere Empfänger je Account gehen, Spike 2026-12-06) und verbindet sich für Karte, Kameras und Geräte direkt über das Relay. Geteiltes (Team-Marker, Tracker, Alarmverlauf) gleicht sie optional mit einem Companion-Server ab. Ohne Server läuft sie eigenständig. Verworfen: A (nur eigenständig, keine geteilten Marker) und B (nur Oberfläche des Servers, ohne Server leer).
+- **Piscord ist optional (2026-12-09):** rust-companion läuft ohne Piscord. Zwei Betriebsarten mit demselben Kern: (1) **Desktop-App** mit eingebettetem Kern (Sidecar), für sich allein; (2) **Companion-Server** fürs Team, der heutige Bot, Piscord darin nur ein zusätzlicher Ausgabekanal (`ChatPort` optional, `RC_PISCORD_URL` nicht mehr Pflicht). Beide können zusätzlich nach Piscord melden.
+- **Weg App ↔ Server: eigene API des Companion-Servers** (HTTPS/WSS hinter einem Reverse-Proxy auf dem Host, Anmeldung der Apps mit eigenem Token). Verworfen: Abgleich über Piscord (Gerätekopplung plus neue Piscord-Funktion) und versteckte Befehle per DM, weil beides Piscord voraussetzt.
+- **Team-Marker liegen im Companion-Server** (seine SQLite). Verworfen: Ablage in Piscord.
 - **Stack: Tauri mit Node-Sidecar, portabel.** Oberfläche als Web-Frontend in Tauri (WebView2, in Windows 10/11 vorhanden), Karte mit Leaflet (`CRS.Simple`). Rust+, Battlemetrics, A2S und Datenhaltung laufen im gemeinsamen TS-Kern als Node-Prozess neben der App. Auslieferung als Ordner bzw. ZIP ohne Installation und ohne Adminrechte, Daten neben der Exe. Kein automatisches Update; die App weist auf ein neues GitHub-Release hin. Verworfen: Electron.
 - **Monorepo hier:** pnpm-Workspace mit `packages/core` (heutiger Kern aus `src/`, über Ports getrennt: `ChatPort`, `ServerLink`, Battlemetrics-Port), `apps/bot` und `apps/desktop`. Erster Schritt ist das Herauslösen des Kerns, ohne Verhaltensänderung am Bot.
 - **Aktiven Server automatisch erkennen, abschaltbar:** über `Connecting: <ip>:<port>` bzw. `serverAddress` in `output_log.txt`, zugeordnet zu den gekoppelten Servern.
@@ -135,10 +137,11 @@ Zielbild: `docs/mockups/04-desktop-app.html`. Die App **ergänzt** den Bot und e
 
 **Neu offen durch diese Entscheidungen:**
 
-1. **Weg App ↔ Bot:** Der Bot hat heute nur ausgehende Verbindungen (Leitentscheidung Betrieb). Eine eigene API bräuchte einen offenen Port auf dem Piscord-Host. Alternative: Die App meldet sich mit dem Piscord-Konto des Nutzers an und spricht über Piscord mit dem Bot (z. B. DM oder Interaktionen). Damit wären Anmeldung und Rechte schon gelöst, aber es braucht eventuell eine generische Piscord-Erweiterung.
+1. **Anmeldung der App am Companion-Server:** Wie kommt eine App an ihr Token, und wer darf was (Team-Mitglied, Admin)? Ohne Piscord fehlen Konten und Rollen. Ideen: Einladungscode, den ein Admin am Server erzeugt; Zuordnung zum Spieler über die SteamID aus der Rust+-Kopplung der App; Rollen im Server statt aus Piscord. Heute hängen Rechte (`!rust setup`, Geräte umbenennen) an Piscord-Admins/-Moderatoren.
 2. **Sidecar bauen:** Node als Einzel-Exe (Node SEA) kann native Module nicht einbetten. `better-sqlite3` müsste als `.node`-Datei daneben liegen, oder der Kern nutzt das eingebaute `node:sqlite`. `@napi-rs/canvas` braucht die App nicht (Karte zeichnet das Frontend).
 3. **Kopplung in der App:** gleicher Weg wie im Bot (Steam-Login im Tauri-Fenster, Rücksprung auf `app.playrust.com` abfangen), aber ohne Piscord. Zu prüfen im Spike, ob Tauri die Umleitung genauso abfangen kann.
 4. **Build-Werkzeuge:** Für Tauri braucht der Build die Rust-Toolchain (lokal unter Windows oder nur in CI).
+5. **Server ohne Piscord:** Was ersetzt Kanäle, Karten und Alarm-Pushes, wenn kein Piscord angebunden ist? Vorschlag: Der Server führt Ereignisse und Zustände selbst (API), Apps zeigen sie und benachrichtigen lokal; Handy-Push gibt es dann nur über Piscord.
 
 ## Vorgemerkt in Piscord (Patrick, 2026-12-06: später, erst rust-companion)
 
@@ -157,4 +160,4 @@ Folgepunkte aus PSC-0014 (Details in Piscords `docs/specs/PSC-0014-bot-paket.md`
 
 - ~~Lizenz~~ entschieden 2026-12-07: MIT (`LICENSE`); kein RustPlusPlus-Code (GPL-3.0) übernehmen, sonst müsste das Projekt GPL werden.
 - Mehrere Rust-Server/Accounts pro Piscord-Server von Anfang an?
-- ~~Desktop-App (Phase 4): Zeitpunkt, Architektur, Stack, Team-Marker, Repo, Server-Erkennung, Plattform~~ entschieden 2026-12-09, siehe Phase 4. Neu offen: Weg App ↔ Bot (siehe dort, Punkt 1).
+- ~~Desktop-App (Phase 4): Zeitpunkt, Architektur, Stack, Team-Marker, Repo, Server-Erkennung, Plattform, Weg App ↔ Server, Piscord optional~~ entschieden 2026-12-09, siehe Phase 4. Neu offen: Anmeldung der App am Server und Betrieb ohne Piscord (siehe dort, Punkte 1 und 5).
