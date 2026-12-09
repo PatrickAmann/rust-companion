@@ -97,6 +97,49 @@ Alle als privater Kanal fürs Team (bestehende Zugangslisten).
 - Item-Befehle (craft, recycle, decay, upkeep, stack, research)
 - Karte mit Markern als Bild
 
+### Phase 4 – Desktop-App für Windows (Idee 2026-12-08, Grundentscheidungen 2026-12-09)
+
+Zielbild: `docs/mockups/04-desktop-app.html`. Die App **ergänzt** den Bot und ersetzt ihn nicht. Der Bot läuft rund um die Uhr, ist für das ganze Team da und bringt Alarme per Piscord aufs Handy. Die App läuft nur, solange der PC an ist. Ihre Stärken sind Interaktivität, Echtzeit und lokale Daten.
+
+**Funktionen (Entwurf, Reihenfolge = Vorschlag):**
+
+1. **Server-Auswahl:** alle per Rust+ gekoppelten Server als Kacheln (Spieler, Queue, Wipe, Kartengröße, Team online, Ping, zuletzt gespielt). Ein Klick macht den Server zum aktiven Server. Dazu ein Hinweis vor Ablauf der Rust+-Kopplung mit Erneuern per Klick (Steam-Login im App-Fenster wie Phase 1, Punkt 5).
+2. **Übersicht des aktiven Servers:** Info, Team, Ereignisse, Spielerkurve, Events, Schnellschalter, letzter Raid-Alarm mit Kontext. Inhaltlich wie die Karten des Bots.
+3. **Interaktive Karte:** Rust+-Kartenbild mit Raster (`gridLabel`), Monumenten, Team live, Events samt Routen, Automaten, ein- und ausschaltbaren Ebenen und Verlauf zum Zurückspulen. Dazu **eigene Marker und Zonen** (Name, Notiz, Farbe, „nur ich“ oder „Team“) und eine **Automaten-Suche** über `AppMarker.sellOrders` mit Preisverlauf und Benachrichtigung, wenn ein Artikel neu im Angebot ist.
+4. **Geräte und Kameras:** Schalter, **Szenen** (mehrere Schalter auf einmal), **Zeitpläne** (z. B. nach Tag und Nacht im Spiel) und **Regeln** (z. B. bei Raid-Alarm Turrets an). Storage Monitor mit Inhalt und Upkeep-Verlauf (`protectionExpiry`), Warnung bei wenig Upkeep. **CCTV und PTZ live** über `cameraSubscribe`/`cameraRays`/`cameraInput`: Das Bild wird aus Strahlen berechnet, das geht nur in einer eigenen Oberfläche, nicht im Chat.
+5. **Spieler und Tracker** (nur mit BM-Modul): Gruppen, Spielzeit je Woche, Online-Zeiten als Wochentag × Uhrzeit.
+6. **Lokale Benachrichtigungen:** Windows-Benachrichtigung mit Ton, auch ohne offenes Piscord.
+
+**Lokale Daten des Rust-Clients** (geprüft 2026-12-08 auf Patricks Rechner, nur lesen):
+
+| Datei | Inhalt | Nutzen |
+|---|---|---|
+| `%USERPROFILE%\AppData\LocalLow\Facepunch Studios LTD\Rust\menu_data.json` | `SavedServers`: Name, IP, Port, `LastConnected` | „Zuletzt gespielt“ mit Servernamen |
+| `<Rust>\cfg\favorites.cfg` (JSON) | `FavoriteServers` und `HistoryServers` mit Adresse, Hostname, Zeitstempel | Favoriten und Verlauf |
+| `<Rust>\client.serverlist.1.db` (SQLite, WAL) | Tabelle `ping`: `min_ping` je Server (rund 20 000 Einträge) | Ping im Dashboard ohne eigene Messung |
+| `<Rust>\output_log.txt` | Bei jedem Spielstart neu: SteamID und Name, `Connecting: <ip>:<port>`, `[CrashSessionMarker]` (JSON mit `serverAddress`), Karten-URL, Ladezeiten | Optional: aktuellen Server automatisch erkennen |
+
+**Verworfen (Patrick, 2026-12-08):** Auswertung des Kampf-Logs aus `output_log.txt`. Es steht nur nach manueller Eingabe von `combatlog` in der Konsole im Log und ist damit unbrauchbar. Disconnect, Tod und Chat waren im geprüften Log nicht zu sehen.
+
+**Grenze Easy Anti-Cheat:** Die App liest nur Dateien und spricht Rust+, A2S, Battlemetrics und Steam an. Kein Speicherlesen, kein Mitschneiden von Paketen, kein ins Spiel eingeblendetes Overlay, keine automatisierten Eingaben. Ein normales Fenster im Vordergrund oder auf dem zweiten Monitor ist erlaubt.
+
+**Entschieden (Patrick, 2026-12-09):**
+
+- **Zeitpunkt:** jetzt, parallel zum Ausbau des Bots.
+- **Architektur C (Hybrid):** Die App koppelt selbst bei Rust+ (eigener Push-Empfänger, eigene Relay-Verbindung; mehrere Empfänger je Account gehen, Spike 2026-12-06) und verbindet sich für Karte, Kameras und Geräte direkt über das Relay. Geteiltes (Team-Marker, Tracker, Alarmverlauf) gleicht sie optional mit dem Bot ab. Ohne Bot läuft sie eigenständig. Verworfen: A (nur eigenständig, keine geteilten Marker) und B (nur Oberfläche des Bots, ohne Bot leer).
+- **Team-Marker liegen im Bot** (SQLite des Bots). Verworfen: Ablage in Piscord.
+- **Stack: Tauri mit Node-Sidecar, portabel.** Oberfläche als Web-Frontend in Tauri (WebView2, in Windows 10/11 vorhanden), Karte mit Leaflet (`CRS.Simple`). Rust+, Battlemetrics, A2S und Datenhaltung laufen im gemeinsamen TS-Kern als Node-Prozess neben der App. Auslieferung als Ordner bzw. ZIP ohne Installation und ohne Adminrechte, Daten neben der Exe. Kein automatisches Update; die App weist auf ein neues GitHub-Release hin. Verworfen: Electron.
+- **Monorepo hier:** pnpm-Workspace mit `packages/core` (heutiger Kern aus `src/`, über Ports getrennt: `ChatPort`, `ServerLink`, Battlemetrics-Port), `apps/bot` und `apps/desktop`. Erster Schritt ist das Herauslösen des Kerns, ohne Verhaltensänderung am Bot.
+- **Aktiven Server automatisch erkennen, abschaltbar:** über `Connecting: <ip>:<port>` bzw. `serverAddress` in `output_log.txt`, zugeordnet zu den gekoppelten Servern.
+- **Nur Windows.** Gebaut in GitHub Actions auf einem Windows-Runner.
+
+**Neu offen durch diese Entscheidungen:**
+
+1. **Weg App ↔ Bot:** Der Bot hat heute nur ausgehende Verbindungen (Leitentscheidung Betrieb). Eine eigene API bräuchte einen offenen Port auf dem Piscord-Host. Alternative: Die App meldet sich mit dem Piscord-Konto des Nutzers an und spricht über Piscord mit dem Bot (z. B. DM oder Interaktionen). Damit wären Anmeldung und Rechte schon gelöst, aber es braucht eventuell eine generische Piscord-Erweiterung.
+2. **Sidecar bauen:** Node als Einzel-Exe (Node SEA) kann native Module nicht einbetten. `better-sqlite3` müsste als `.node`-Datei daneben liegen, oder der Kern nutzt das eingebaute `node:sqlite`. `@napi-rs/canvas` braucht die App nicht (Karte zeichnet das Frontend).
+3. **Kopplung in der App:** gleicher Weg wie im Bot (Steam-Login im Tauri-Fenster, Rücksprung auf `app.playrust.com` abfangen), aber ohne Piscord. Zu prüfen im Spike, ob Tauri die Umleitung genauso abfangen kann.
+4. **Build-Werkzeuge:** Für Tauri braucht der Build die Rust-Toolchain (lokal unter Windows oder nur in CI).
+
 ## Vorgemerkt in Piscord (Patrick, 2026-12-06: später, erst rust-companion)
 
 Folgepunkte aus PSC-0014 (Details in Piscords `docs/specs/PSC-0014-bot-paket.md`, `## Umsetzung`), als eine kleine Piscord-Spec, wenn es soweit ist:
@@ -114,3 +157,4 @@ Folgepunkte aus PSC-0014 (Details in Piscords `docs/specs/PSC-0014-bot-paket.md`
 
 - ~~Lizenz~~ entschieden 2026-12-07: MIT (`LICENSE`); kein RustPlusPlus-Code (GPL-3.0) übernehmen, sonst müsste das Projekt GPL werden.
 - Mehrere Rust-Server/Accounts pro Piscord-Server von Anfang an?
+- ~~Desktop-App (Phase 4): Zeitpunkt, Architektur, Stack, Team-Marker, Repo, Server-Erkennung, Plattform~~ entschieden 2026-12-09, siehe Phase 4. Neu offen: Weg App ↔ Bot (siehe dort, Punkt 1).
