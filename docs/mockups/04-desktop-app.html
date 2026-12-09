@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desktop-App rust-companion</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
+<style>
+:root{color-scheme:light dark;
+--surface-0:#e9ebef;--surface-1:#ffffff;--surface-2:#f6f7f9;--surface-3:#eef0f3;
+--border:#d9dce1;--border-strong:#b6bbc4;
+--text-primary:#1c1f24;--text-secondary:#5b6270;--text-muted:#8a909c;
+--text-accent:#3451b2;--text-success:#1d7a3e;--text-warning:#9a5b00;--text-danger:#b42318;
+--bg-accent:#e3e9fb;--bg-neutral:#eceef1;--bg-success:#e2f4e8;--bg-warning:#fdf0d9;--bg-danger:#fde4e1;
+--fill-accent:#3d5fd6;--fill-control:#dfe2e7;--fill-danger:#d92d20;--fill-success:#2f9e57;--fill-warning:#e0a020;
+--rust:#c4562a;--on-fill:#ffffff;
+--map-water:#9fc3d6;--map-land:#cdbf94;--map-land-2:#b9ad82;--map-grid:rgba(20,30,40,.22);--map-text:#1c1f24;--map-halo:rgba(255,255,255,.85)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+--surface-0:#101215;--surface-1:#1b1e23;--surface-2:#16181c;--surface-3:#23262c;
+--border:#2e323a;--border-strong:#454a55;
+--text-primary:#eceef1;--text-secondary:#a3a9b5;--text-muted:#6f7581;
+--text-accent:#9db2ff;--text-success:#6fd08f;--text-warning:#f0b860;--text-danger:#ff8a80;
+--bg-accent:#262f55;--bg-neutral:#262a31;--bg-success:#1b3424;--bg-warning:#382b12;--bg-danger:#3d1e1c;
+--fill-accent:#6b85ff;--fill-control:#2b2f36;--fill-danger:#e5484d;--fill-success:#3fb36a;--fill-warning:#e0a020;
+--rust:#e0703f;--on-fill:#ffffff;
+--map-water:#1d3644;--map-land:#5b5440;--map-land-2:#4c4636;--map-grid:rgba(255,255,255,.14);--map-text:#f2f2f2;--map-halo:rgba(0,0,0,.75)}}
+:root[data-theme="dark"]{
+--surface-0:#101215;--surface-1:#1b1e23;--surface-2:#16181c;--surface-3:#23262c;
+--border:#2e323a;--border-strong:#454a55;
+--text-primary:#eceef1;--text-secondary:#a3a9b5;--text-muted:#6f7581;
+--text-accent:#9db2ff;--text-success:#6fd08f;--text-warning:#f0b860;--text-danger:#ff8a80;
+--bg-accent:#262f55;--bg-neutral:#262a31;--bg-success:#1b3424;--bg-warning:#382b12;--bg-danger:#3d1e1c;
+--fill-accent:#6b85ff;--fill-control:#2b2f36;--fill-danger:#e5484d;--fill-success:#3fb36a;--fill-warning:#e0a020;
+--rust:#e0703f;--on-fill:#ffffff;
+--map-water:#1d3644;--map-land:#5b5440;--map-land-2:#4c4636;--map-grid:rgba(255,255,255,.14);--map-text:#f2f2f2;--map-halo:rgba(0,0,0,.75)}
+*{box-sizing:border-box}
+body{margin:0;padding:24px 16px;background:var(--surface-0);color:var(--text-primary);font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1280px;margin:0 auto}
+.note{font-size:12px;color:var(--text-secondary);margin:0 0 6px}
+.hint{font-size:12px;color:var(--text-muted);margin:0 0 14px}
+button{font:inherit;color:inherit;cursor:pointer}
+i.ti{font-size:16px;line-height:1}
+
+/* Fenster */
+.win{border:1px solid var(--border-strong);border-radius:10px;overflow:hidden;background:var(--surface-2);box-shadow:0 12px 40px rgba(0,0,0,.18)}
+.titlebar{display:flex;align-items:center;gap:10px;height:40px;padding:0 0 0 12px;background:var(--surface-1);border-bottom:1px solid var(--border)}
+.logo{display:flex;align-items:center;gap:7px;font-weight:600}
+.logo span.dot{width:18px;height:18px;border-radius:5px;background:var(--rust);display:grid;place-items:center;color:#fff;font-size:11px;font-weight:700}
+.srvchip{display:flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--border);border-radius:999px;background:var(--surface-2);font-size:12px;margin-left:8px}
+.led{width:8px;height:8px;border-radius:50%;background:var(--fill-success);flex:none}
+.led.off{background:var(--text-muted)}.led.warn{background:var(--fill-warning)}
+.spacer{flex:1}
+.tbicons{display:flex;align-items:center;gap:14px;color:var(--text-secondary);margin-right:8px}
+.wbtn{width:46px;height:40px;display:grid;place-items:center;color:var(--text-secondary)}
+.wbtn.x:hover{background:var(--fill-danger);color:#fff}
+
+.app{display:grid;grid-template-columns:190px minmax(0,1fr);min-height:720px}
+nav{background:var(--surface-1);border-right:1px solid var(--border);padding:10px 8px;display:flex;flex-direction:column;gap:2px}
+nav .grp{font-size:11px;color:var(--text-muted);padding:10px 10px 4px;text-transform:uppercase;letter-spacing:.04em}
+nav button{display:flex;align-items:center;gap:10px;width:100%;padding:7px 10px;border:0;border-radius:7px;background:none;text-align:left;color:var(--text-secondary)}
+nav button:hover{background:var(--surface-3);color:var(--text-primary)}
+nav button.on{background:var(--bg-accent);color:var(--text-accent);font-weight:500}
+nav button .cnt{margin-left:auto;font-size:11px;padding:0 6px;border-radius:999px;background:var(--bg-danger);color:var(--text-danger)}
+nav .foot{margin-top:auto;border-top:1px solid var(--border);padding-top:8px}
+.content{padding:18px 20px;min-width:0}
+.view{display:none}.view.on{display:block}
+h1{font-size:19px;font-weight:600;margin:0}
+h2{font-size:14px;font-weight:600;margin:0 0 8px;display:flex;align-items:center;gap:7px}
+.sub{color:var(--text-secondary);font-size:12px}
+.head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:7px;border:1px solid var(--border);background:var(--surface-1)}
+.btn.pri{background:var(--fill-accent);border-color:var(--fill-accent);color:var(--on-fill)}
+.btn.sm{padding:3px 9px;font-size:12px}
+.panel{background:var(--surface-1);border:1px solid var(--border);border-radius:10px;padding:12px 14px;min-width:0}
+.k{color:var(--text-secondary);font-size:12px}
+.m{color:var(--text-muted);font-size:11px}
+.badge{display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:1px 7px;border-radius:999px;background:var(--bg-neutral);color:var(--text-secondary);white-space:nowrap}
+.badge.ok{background:var(--bg-success);color:var(--text-success)}
+.badge.warn{background:var(--bg-warning);color:var(--text-warning)}
+.badge.bad{background:var(--bg-danger);color:var(--text-danger)}
+.badge.acc{background:var(--bg-accent);color:var(--text-accent)}
+.bar{height:6px;border-radius:3px;background:var(--fill-control);overflow:hidden}
+.bar>span{display:block;height:100%;background:var(--fill-accent)}
+.ok{color:var(--text-success)}.warn{color:var(--text-warning)}.bad{color:var(--text-danger)}
+
+/* Dashboard */
+.alertbar{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:9px;background:var(--bg-warning);color:var(--text-warning);margin-bottom:14px;font-size:12px}
+.alertbar b{color:var(--text-primary);font-weight:500}
+.srvgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:12px}
+.srv{display:flex;flex-direction:column;gap:10px;position:relative;cursor:pointer;transition:border-color .15s}
+.srv:hover{border-color:var(--fill-accent)}
+.srv.active{border-color:var(--fill-accent);box-shadow:0 0 0 1px var(--fill-accent) inset}
+.srv .thumb{height:92px;border-radius:7px;background:var(--map-water);position:relative;overflow:hidden}
+.srv .thumb svg{position:absolute;inset:0;width:100%;height:100%}
+.srv .thumb .tag{position:absolute;left:8px;top:8px}
+.srv .name{font-weight:600;font-size:13.5px;line-height:1.3}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;font-size:12px}
+.kv>span:nth-child(odd){color:var(--text-secondary)}
+.srv .row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.newsrv{border-style:dashed;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;color:var(--text-secondary)}
+.newsrv i.ti{font-size:28px;color:var(--text-muted)}
+.histrow{display:grid;grid-template-columns:minmax(0,1.6fr) 80px 70px 110px;gap:8px;padding:7px 0;border-top:1px solid var(--border);font-size:12px;align-items:center}
+.histrow:first-of-type{border-top:0}
+
+/* Übersicht */
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.tile .v{font-size:20px;font-weight:600;margin-top:2px}
+.tile .v small{font-size:12px;font-weight:400;color:var(--text-secondary)}
+.cols{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,1fr);gap:12px}
+.stack{display:flex;flex-direction:column;gap:12px;min-width:0}
+.mem{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 9px;align-items:center;padding:6px 0;border-top:1px solid var(--border)}
+.mem:first-of-type{border-top:0}
+.ava{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:600;background:var(--bg-accent);color:var(--text-accent);grid-row:span 2}
+.feed{display:flex;flex-direction:column}
+.fi{display:grid;grid-template-columns:42px 20px minmax(0,1fr);gap:6px;padding:5px 0;font-size:12px;border-top:1px solid var(--border);align-items:start}
+.fi:first-child{border-top:0}
+.fi .t{color:var(--text-muted)}
+.sw{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--border)}
+.sw:first-of-type{border-top:0}
+.toggle{width:34px;height:19px;border-radius:999px;background:var(--fill-control);border:0;position:relative;flex:none;padding:0}
+.toggle::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;transition:left .15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.toggle.on{background:var(--fill-success)}
+.toggle.on::after{left:17px}
+.spark{width:100%;height:70px;display:block}
+
+/* Karte */
+.mapwrap{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:12px}
+.mapbox{position:relative;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--map-water)}
+.mapbox svg{display:block;width:100%;height:auto;aspect-ratio:1/1;max-height:690px}
+.maptools{position:absolute;left:10px;top:10px;display:flex;flex-direction:column;gap:4px}
+.maptools button{width:32px;height:32px;display:grid;place-items:center;border-radius:7px;border:1px solid var(--border);background:var(--surface-1);color:var(--text-secondary)}
+.maptools button.on{background:var(--bg-accent);color:var(--text-accent)}
+.coords{position:absolute;left:10px;bottom:10px;background:var(--surface-1);border:1px solid var(--border);border-radius:7px;padding:3px 8px;font-size:11px;color:var(--text-secondary)}
+.timeline{position:absolute;left:54px;right:10px;bottom:10px;background:var(--surface-1);border:1px solid var(--border);border-radius:8px;padding:6px 10px;display:flex;align-items:center;gap:10px;font-size:11px;color:var(--text-secondary)}
+.timeline input{flex:1;accent-color:var(--fill-accent)}
+.popup{position:absolute;width:250px;background:var(--surface-1);border:1px solid var(--border-strong);border-radius:10px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.25);font-size:12px;display:none}
+.popup.on{display:block}
+.popup label{display:block;color:var(--text-secondary);font-size:11px;margin:7px 0 2px}
+.popup input,.popup textarea,.side input{width:100%;font:inherit;font-size:12px;padding:5px 7px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);color:var(--text-primary)}
+.popup textarea{resize:none;height:44px}
+.swatches{display:flex;gap:5px}
+.swatches span{width:18px;height:18px;border-radius:50%;border:2px solid transparent}
+.swatches span.sel{border-color:var(--text-primary)}
+.side{display:flex;flex-direction:column;gap:12px;min-width:0}
+.layer{display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12px;cursor:pointer}
+.side .layer input{accent-color:var(--fill-accent);margin:0;width:auto;flex:none}
+.layer .m{margin-left:auto}
+.vm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 8px;padding:6px 0;border-top:1px solid var(--border);font-size:12px;cursor:pointer}
+.vm:hover{color:var(--text-accent)}
+.vm:first-of-type{border-top:0}
+.svg-label{font:600 21px system-ui,sans-serif;fill:var(--map-text);paint-order:stroke;stroke:var(--map-halo);stroke-width:4px}
+.svg-small{font:500 17px system-ui,sans-serif;fill:var(--map-text);paint-order:stroke;stroke:var(--map-halo);stroke-width:3px}
+.svg-grid{font:600 15px system-ui,sans-serif;fill:var(--map-text);opacity:.7}
+.mk{cursor:pointer}
+
+/* Geräte */
+.devgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.dev{display:flex;flex-direction:column;gap:8px}
+.dev .top{display:flex;align-items:center;gap:8px}
+.dev .ic{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;background:var(--bg-neutral);color:var(--text-secondary)}
+.dev .ic.on{background:var(--bg-success);color:var(--text-success)}
+.dev .ic.alarm{background:var(--bg-danger);color:var(--text-danger)}
+.items{display:grid;grid-template-columns:repeat(6,1fr);gap:4px}
+.items span{aspect-ratio:1;border-radius:5px;background:var(--surface-3);border:1px solid var(--border);display:grid;place-items:center;font-size:10px;color:var(--text-secondary);position:relative}
+.items span b{position:absolute;right:2px;bottom:0;font-size:9px;font-weight:500;color:var(--text-primary)}
+.scene{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)}
+.cam{position:relative;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:#0b0f12}
+.cam svg{position:absolute;inset:0;width:100%;height:100%}
+.cam .osd{position:absolute;left:8px;top:6px;font:600 11px ui-monospace,monospace;color:#c8f5c8;text-shadow:0 0 3px #000}
+.cam .rec{position:absolute;right:8px;top:6px;font:600 11px ui-monospace,monospace;color:#ff6b6b}
+.ptz{display:grid;grid-template-columns:repeat(3,30px);gap:3px}
+.ptz button{width:30px;height:30px;border-radius:6px;border:1px solid var(--border);background:var(--surface-2);display:grid;place-items:center;color:var(--text-secondary)}
+.ptz button:disabled{visibility:hidden}
+
+/* Tracker */
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl th{text-align:left;font-weight:500;color:var(--text-secondary);padding:6px 8px;border-bottom:1px solid var(--border)}
+.tbl td{padding:6px 8px;border-bottom:1px solid var(--border)}
+.heat{display:grid;grid-template-columns:28px repeat(24,minmax(0,1fr));gap:2px;font-size:10px;color:var(--text-muted)}
+.heat span{aspect-ratio:1;border-radius:2px}
+
+@media (max-width:1100px){.cols{grid-template-columns:1fr 1fr}.tiles{grid-template-columns:repeat(3,minmax(0,1fr))}.mapwrap{grid-template-columns:1fr}}
+@media (max-width:760px){.app{grid-template-columns:52px minmax(0,1fr)}nav .lbl,nav .grp,nav .cnt{display:none}nav button{justify-content:center;padding:8px 0}.cols{grid-template-columns:1fr}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.srvchip span.n{display:none}.tbicons{display:none}.content{padding:14px 12px}.histrow{grid-template-columns:minmax(0,1fr) 70px}.histrow>:nth-child(n+3){display:none}}
+</style>
+</head>
+<body>
+<main>
+<p class="note">Mockup Desktop-App (Entwurf vom 08.12.2026, Daten erfunden) · Quelle: docs/mockups/README.md</p>
+<p class="hint">Klickbar: Navigation links, Server-Kacheln, Ebenen der Karte, Marker auf der Karte, Schalter.</p>
+
+<div class="win">
+  <div class="titlebar">
+    <div class="logo"><span class="dot">R</span>rust-companion</div>
+    <div class="srvchip"><span class="led"></span><span class="n">RustForNoobs · Solo/Duo · Monthly EU</span><i class="ti ti-chevron-down" aria-hidden="true"></i></div>
+    <div class="spacer"></div>
+    <div class="tbicons"><span title="Im Spiel 14:22, Tag noch 31 min"><i class="ti ti-sun" aria-hidden="true"></i> 14:22</span><span title="Benachrichtigungen"><i class="ti ti-bell" aria-hidden="true"></i></span></div>
+    <span class="wbtn"><i class="ti ti-minus" aria-hidden="true"></i></span><span class="wbtn"><i class="ti ti-square" aria-hidden="true"></i></span><span class="wbtn x"><i class="ti ti-x" aria-hidden="true"></i></span>
+  </div>
+  <div class="app">
+    <nav aria-label="Bereiche">
+      <button data-v="servers"><i class="ti ti-server-2" aria-hidden="true"></i><span class="lbl">Server</span></button>
+      <div class="grp">Aktiver Server</div>
+      <button data-v="overview" class="on"><i class="ti ti-layout-dashboard" aria-hidden="true"></i><span class="lbl">Übersicht</span><span class="cnt">1</span></button>
+      <button data-v="map"><i class="ti ti-map-2" aria-hidden="true"></i><span class="lbl">Karte</span></button>
+      <button data-v="devices"><i class="ti ti-plug-connected" aria-hidden="true"></i><span class="lbl">Geräte &amp; Kameras</span></button>
+      <button data-v="tracker"><i class="ti ti-radar" aria-hidden="true"></i><span class="lbl">Spieler &amp; Tracker</span></button>
+      <div class="foot">
+        <button data-v="servers"><i class="ti ti-user-circle" aria-hidden="true"></i><span class="lbl">Accounts</span></button>
+        <button data-v="servers"><i class="ti ti-settings" aria-hidden="true"></i><span class="lbl">Einstellungen</span></button>
+      </div>
+    </nav>
+
+    <div class="content">
+
+<!-- ============ SERVER-AUSWAHL ============ -->
+<section class="view" id="v-servers">
+  <div class="head">
+    <div><h1>Deine Server</h1><div class="sub">Alle Server, die du über Rust+ gekoppelt hast. Klick öffnet den Server.</div></div>
+    <button class="btn"><i class="ti ti-refresh" aria-hidden="true"></i>Aktualisieren</button>
+  </div>
+  <div class="alertbar"><i class="ti ti-key" aria-hidden="true"></i><span><b>Rust+-Kopplung von .psY läuft in 2 Tagen ab.</b> Erneuern dauert einen Klick (Steam-Login im App-Fenster).</span><span class="spacer"></span><button class="btn sm">Erneuern</button></div>
+
+  <div class="srvgrid">
+    <div class="panel srv active" data-open="overview">
+      <div class="thumb"><svg viewBox="0 0 300 92" preserveAspectRatio="xMidYMid slice"><path d="M60 20 C100 0 190 6 230 22 C268 38 258 76 214 86 C160 98 92 92 62 74 C34 58 30 32 60 20Z" fill="var(--map-land)"/><circle cx="150" cy="48" r="4" fill="var(--fill-success)"/><circle cx="165" cy="44" r="4" fill="var(--fill-success)"/></svg><span class="tag badge ok"><span class="led"></span>verbunden</span></div>
+      <div class="name">RustForNoobs.com | Solo/Duo | Monthly EU</div>
+      <div>
+        <div class="row k"><span>Spieler 171 / 225</span><span>Queue 0</span></div>
+        <div class="bar"><span style="width:76%"></span></div>
+      </div>
+      <div class="kv"><span>Wipe</span><span>03.12. (vor 5 Tagen) · nächster 07.01.</span><span>Karte</span><span>Procedural 3750</span><span>Team</span><span class="ok">2 von 3 online</span><span>Ping</span><span>18 ms</span><span>Zuletzt gespielt</span><span>heute 10:15</span></div>
+      <div class="row"><span><span class="badge acc">Aktiver Server</span> <span class="badge">4 Geräte</span></span><button class="btn sm pri">Öffnen</button></div>
+    </div>
+
+    <div class="panel srv" data-open="overview">
+      <div class="thumb"><svg viewBox="0 0 300 92" preserveAspectRatio="xMidYMid slice"><path d="M40 30 C80 8 150 14 190 10 C240 6 280 30 262 60 C246 86 170 84 120 80 C70 76 20 62 40 30Z" fill="var(--map-land)"/></svg><span class="tag badge"><span class="led off"></span>nicht verbunden</span></div>
+      <div class="name">RustForNoobs.com | Solo/Duo | Weekly | EU</div>
+      <div>
+        <div class="row k"><span>Spieler 94 / 200</span><span>Queue 0</span></div>
+        <div class="bar"><span style="width:47%"></span></div>
+      </div>
+      <div class="kv"><span>Wipe</span><span>Do. 03.12. · nächster Do. 10.12.</span><span>Karte</span><span>Procedural 3500</span><span>Team</span><span class="k">niemand online</span><span>Ping</span><span>19 ms</span><span>Zuletzt gespielt</span><span>vor 4 Tagen</span></div>
+      <div class="row"><span><span class="badge">2 Geräte</span> <span class="badge warn">Wipe in 2 Tagen</span></span><button class="btn sm">Öffnen</button></div>
+    </div>
+
+    <div class="panel srv" data-open="overview">
+      <div class="thumb"><svg viewBox="0 0 300 92" preserveAspectRatio="xMidYMid slice"><path d="M70 14 C130 4 210 10 246 30 C278 50 236 84 180 86 C120 90 60 84 44 60 C30 38 40 20 70 14Z" fill="var(--map-land)"/></svg><span class="tag badge"><span class="led off"></span>nicht verbunden</span></div>
+      <div class="name">RustForNoobs.com | Mondays | Solo Duo Trio | EU</div>
+      <div>
+        <div class="row k"><span>Spieler 212 / 250</span><span class="warn">Queue 14</span></div>
+        <div class="bar"><span style="width:85%"></span></div>
+      </div>
+      <div class="kv"><span>Wipe</span><span>Mo. 07.12. (gestern)</span><span>Karte</span><span>Procedural 4000</span><span>Team</span><span class="k">kein Team</span><span>Ping</span><span>21 ms</span><span>Zuletzt gespielt</span><span>vor 5 Tagen</span></div>
+      <div class="row"><span><span class="badge ok">Frisch gewipet</span></span><button class="btn sm">Öffnen</button></div>
+    </div>
+
+    <div class="panel newsrv">
+      <i class="ti ti-link-plus" aria-hidden="true"></i>
+      <div style="font-weight:500;color:var(--text-primary)">Server koppeln</div>
+      <div class="k">Im Spiel: ESC → Rust+ → „Pair with server“.<br>Der Server erscheint hier automatisch.</div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:12px">
+    <h2><i class="ti ti-history" aria-hidden="true"></i>Zuletzt gespielt <span class="m" style="font-weight:400">aus dem lokalen Rust-Client, auch ohne Rust+-Kopplung</span></h2>
+    <div class="histrow"><span>RustForNoobs.com | Solo/Duo | Monthly EU</span><span class="k">heute</span><span class="k">18 ms</span><span><span class="badge ok">gekoppelt</span></span></div>
+    <div class="histrow"><span>RustForNoobs.com | Solo/Duo | Weekly | EU</span><span class="k">vor 4 Tagen</span><span class="k">19 ms</span><span><span class="badge ok">gekoppelt</span></span></div>
+    <div class="histrow"><span>duo.survivors.gg</span><span class="k">April</span><span class="k">34 ms</span><span><button class="btn sm">Infos ansehen</button></span></div>
+  </div>
+</section>
+
+<!-- ============ ÜBERSICHT ============ -->
+<section class="view on" id="v-overview">
+  <div class="head">
+    <div><h1>RustForNoobs.com | Solo/Duo | Monthly EU</h1><div class="sub"><span class="ok">● verbunden seit 10:15</span> · Haupt-Account .psY · Relay</div></div>
+    <div style="display:flex;gap:8px"><button class="btn" data-goto="map"><i class="ti ti-map-2" aria-hidden="true"></i>Karte</button><button class="btn"><i class="ti ti-message-circle" aria-hidden="true"></i>Teamchat</button></div>
+  </div>
+
+  <div class="tiles">
+    <div class="panel tile"><div class="k">Spieler</div><div class="v">171 <small>/ 225 · Queue 0</small></div></div>
+    <div class="panel tile"><div class="k">Uhrzeit im Spiel</div><div class="v">14:22 <small>Nacht in 31 min</small></div></div>
+    <div class="panel tile"><div class="k">Wipe</div><div class="v">vor 5 T <small>nächster 07.01.</small></div></div>
+    <div class="panel tile"><div class="k">Upkeep Haupt-TC</div><div class="v warn">7 h 40 <small>bis Verfall</small></div></div>
+    <div class="panel tile"><div class="k">Server-Leistung</div><div class="v">114 <small>FPS · 124k Entities</small></div></div>
+  </div>
+
+  <div class="cols">
+    <div class="stack">
+      <div class="panel" style="border-color:var(--fill-danger)">
+        <h2 class="bad"><i class="ti ti-alarm" aria-hidden="true"></i>Raid-Alarm · vor 12 min</h2>
+        <div class="kv"><span>Gerät</span><span>„Seismic Kern“ (Smart Alarm)</span><span>Team online</span><span>Dresh Fumbledore, .psY</span><span>Getrackt online</span><span class="bad">Nachbarn Ost: 2 von 3</span></div>
+        <div style="display:flex;gap:6px;margin-top:10px"><button class="btn sm" data-goto="devices"><i class="ti ti-video" aria-hidden="true"></i>Kamera Eingang</button><button class="btn sm">Gelesen</button></div>
+      </div>
+      <div class="panel">
+        <h2><i class="ti ti-users" aria-hidden="true"></i>Team <span class="m" style="font-weight:400">2 von 3 online</span></h2>
+        <div class="mem"><span class="ava">DF</span><span>Dresh Fumbledore <span class="badge">Leader</span></span><span class="ok">online</span><span class="m">seit 09:31 · lebt · L19</span><span class="m">3,2 h</span></div>
+        <div class="mem"><span class="ava">.p</span><span>.psY <span class="badge acc">du</span></span><span class="ok">online</span><span class="m">seit 10:15 · lebt · L19</span><span class="m">0,4 h</span></div>
+        <div class="mem"><span class="ava" style="background:var(--bg-neutral);color:var(--text-muted)">KL</span><span>Kalle</span><span class="k">offline</span><span class="m">zuletzt 02:14 · gestorben in M18</span><span class="m">—</span></div>
+      </div>
+    </div>
+
+    <div class="stack">
+      <div class="panel">
+        <h2><i class="ti ti-activity" aria-hidden="true"></i>Ereignisse</h2>
+        <div class="feed">
+          <div class="fi"><span class="t">10:41</span><i class="ti ti-alarm bad" aria-hidden="true"></i><span>Raid-Alarm „Seismic Kern“</span></div>
+          <div class="fi"><span class="t">10:38</span><i class="ti ti-ship" aria-hidden="true"></i><span>Cargo Ship erschienen (Westküste)</span></div>
+          <div class="fi"><span class="t">10:29</span><i class="ti ti-login" aria-hidden="true"></i><span>Getrackt: <b>xXRoofCamperXx</b> online (Nachbarn Ost)</span></div>
+          <div class="fi"><span class="t">10:22</span><i class="ti ti-helicopter" aria-hidden="true"></i><span>Patrol Heli abgeschossen bei P12</span></div>
+          <div class="fi"><span class="t">10:15</span><i class="ti ti-user-check ok" aria-hidden="true"></i><span>.psY online</span></div>
+          <div class="fi"><span class="t">10:03</span><i class="ti ti-package" aria-hidden="true"></i><span>Oil Rig groß: Kiste gehackt, offen um 10:18</span></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h2><i class="ti ti-chart-line" aria-hidden="true"></i>Spieler letzte 24 h</h2>
+        <svg class="spark" viewBox="0 0 300 70" preserveAspectRatio="none" aria-label="Spielerkurve, Tief 48 um 6 Uhr, jetzt 171">
+          <path d="M0 30 L25 34 L50 44 L75 56 L100 60 L125 52 L150 40 L175 30 L200 24 L225 18 L250 14 L275 16 L300 19" fill="none" stroke="var(--fill-accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+          <path d="M0 30 L25 34 L50 44 L75 56 L100 60 L125 52 L150 40 L175 30 L200 24 L225 18 L250 14 L275 16 L300 19 L300 70 L0 70Z" fill="var(--fill-accent)" opacity=".12"/>
+        </svg>
+        <div class="row k" style="display:flex;justify-content:space-between"><span>gestern 11:00</span><span>Tief 48 (06:00)</span><span>jetzt 171</span></div>
+      </div>
+    </div>
+
+    <div class="stack">
+      <div class="panel">
+        <h2><i class="ti ti-plug-connected" aria-hidden="true"></i>Schnellschalter</h2>
+        <div class="sw"><span>Licht Base</span><button class="toggle on" aria-label="Licht Base"></button></div>
+        <div class="sw"><span>Turrets Dach</span><button class="toggle on" aria-label="Turrets Dach"></button></div>
+        <div class="sw"><span>SAM Site</span><button class="toggle" aria-label="SAM Site"></button></div>
+        <div class="sw"><span><i class="ti ti-player-play" aria-hidden="true"></i> Szene „Offline-Modus“</span><button class="btn sm">Ausführen</button></div>
+      </div>
+      <div class="panel">
+        <h2><i class="ti ti-box" aria-hidden="true"></i>Haupt-TC <span class="badge warn" style="margin-left:auto">7 h 40</span></h2>
+        <div class="items"><span>Holz<b>4,2k</b></span><span>Stein<b>9,8k</b></span><span>Metall<b>1,1k</b></span><span>HQM<b>38</b></span><span></span><span></span></div>
+        <div class="m" style="margin-top:6px">Warnung an Desktop und Bot bei unter 4 h</div>
+      </div>
+      <div class="panel">
+        <h2><i class="ti ti-ship" aria-hidden="true"></i>Events</h2>
+        <div class="kv"><span>Cargo Ship</span><span class="ok">aktiv seit 10:38</span><span>Patrol Heli</span><span>zuletzt 10:22</span><span>Chinook</span><span>zuletzt 08:51</span><span>Oil Rig groß</span><span>Kiste offen seit 10:18</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ KARTE ============ -->
+<section class="view" id="v-map">
+  <div class="head">
+    <div><h1>Karte</h1><div class="sub">Live aus Rust+ · Rasterquadrate wie im Spiel · eigene Marker nur für dich oder fürs Team</div></div>
+    <div style="display:flex;gap:8px"><button class="btn"><i class="ti ti-pin" aria-hidden="true"></i>Marker setzen</button><button class="btn"><i class="ti ti-pencil" aria-hidden="true"></i>Zeichnen</button><button class="btn"><i class="ti ti-ruler-measure" aria-hidden="true"></i>Messen</button></div>
+  </div>
+  <div class="mapwrap">
+    <div class="mapbox" id="mapbox">
+      <svg id="map" viewBox="0 0 1000 1000" aria-label="Interaktive Rust-Karte mit Raster, Monumenten, Team, Events und eigenen Markern">
+        <rect width="1000" height="1000" fill="var(--map-water)"/>
+        <path d="M150 210 C230 110 420 90 560 120 C700 150 820 140 870 250 C920 360 880 470 900 560 C925 680 860 800 740 850 C620 900 480 880 370 860 C250 840 150 790 120 660 C95 550 140 470 120 380 C105 300 110 260 150 210Z" fill="var(--map-land)"/>
+        <path d="M300 300 C380 260 470 280 520 330 C560 380 520 440 450 450 C380 460 300 420 290 370Z" fill="var(--map-land-2)"/>
+        <path d="M600 560 C660 520 760 540 780 610 C800 680 720 720 660 700 C610 684 570 610 600 560Z" fill="var(--map-land-2)"/>
+        <path d="M200 520 C260 560 340 560 420 600 C500 640 560 640 640 610" fill="none" stroke="var(--map-water)" stroke-width="7" stroke-linecap="round" opacity=".9"/>
+        <g id="L-grid"></g>
+        <g id="L-mon">
+          <g><rect x="402" y="196" width="34" height="26" rx="3" fill="none" stroke="var(--map-text)" stroke-width="1.5" opacity=".6"/><text class="svg-small" x="419" y="240" text-anchor="middle">Airfield</text></g>
+          <g><rect x="690" y="300" width="40" height="22" rx="3" fill="none" stroke="var(--map-text)" stroke-width="1.5" opacity=".6"/><text class="svg-small" x="710" y="340" text-anchor="middle">Launch Site</text></g>
+          <g><circle cx="300" cy="700" r="14" fill="none" stroke="var(--map-text)" stroke-width="1.5" opacity=".6"/><text class="svg-small" x="300" y="730" text-anchor="middle">Outpost</text></g>
+          <g><circle cx="560" cy="470" r="12" fill="none" stroke="var(--map-text)" stroke-width="1.5" opacity=".6"/><text class="svg-small" x="560" y="498" text-anchor="middle">Bandit Camp</text></g>
+          <g><rect x="740" y="720" width="30" height="20" rx="3" fill="none" stroke="var(--map-text)" stroke-width="1.5" opacity=".6"/><text class="svg-small" x="755" y="758" text-anchor="middle">Military Tunnels</text></g>
+          <g><rect x="945" y="120" width="26" height="26" rx="3" fill="none" stroke="var(--map-text)" stroke-width="1.5" opacity=".7"/><text class="svg-small" x="958" y="162" text-anchor="middle">Oil Rig</text></g>
+          <g><rect x="40" y="880" width="20" height="20" rx="3" fill="none" stroke="var(--map-text)" stroke-width="1.5" opacity=".7"/><text class="svg-small" x="50" y="918" text-anchor="middle">Small Rig</text></g>
+          <g><path d="M220 230 l14 0 l0 22 l-14 0z" fill="none" stroke="var(--map-text)" stroke-width="1.5" opacity=".6"/><text class="svg-small" x="227" y="268" text-anchor="middle">Harbor</text></g>
+        </g>
+        <g id="L-trail">
+          <path d="M20 520 C60 420 50 330 70 250" fill="none" stroke="var(--fill-accent)" stroke-width="2.5" stroke-dasharray="4 6" opacity=".9"/>
+          <path d="M460 120 C520 260 600 340 640 420 C660 460 700 480 735 460" fill="none" stroke="var(--fill-danger)" stroke-width="2" stroke-dasharray="3 5" opacity=".8"/>
+        </g>
+        <g id="L-vend">
+          <g class="mk" data-pop="vend"><rect x="292" y="676" width="12" height="12" rx="2" fill="var(--fill-warning)" stroke="#000" stroke-opacity=".4"/></g>
+          <rect x="314" y="684" width="12" height="12" rx="2" fill="var(--fill-warning)" stroke="#000" stroke-opacity=".4"/>
+          <rect x="574" y="452" width="12" height="12" rx="2" fill="var(--fill-warning)" stroke="#000" stroke-opacity=".4"/>
+          <rect x="640" y="250" width="12" height="12" rx="2" fill="var(--fill-warning)" stroke="#000" stroke-opacity=".4"/>
+          <rect x="380" y="560" width="12" height="12" rx="2" fill="var(--fill-warning)" stroke="#000" stroke-opacity=".4" class="mk" data-pop="vend"/>
+          <rect x="800" y="480" width="12" height="12" rx="2" fill="var(--fill-warning)" stroke="#000" stroke-opacity=".4"/>
+        </g>
+        <g id="L-events">
+          <g class="mk" transform="translate(70 250)"><circle r="16" fill="var(--fill-accent)"/><text x="0" y="5" text-anchor="middle" font-size="15" fill="#fff" font-weight="700">C</text><text class="svg-small" x="22" y="5">Cargo · 12 min</text></g>
+          <g class="mk" transform="translate(735 460)"><circle r="13" fill="var(--fill-danger)"/><text x="0" y="4" text-anchor="middle" font-size="12" fill="#fff" font-weight="700">H</text><text class="svg-small" x="18" y="4">Heli-Wrack · Kisten</text></g>
+          <g class="mk" transform="translate(958 133)"><circle r="11" fill="var(--fill-warning)"/><text x="0" y="4" text-anchor="middle" font-size="11" fill="#000" font-weight="700">!</text></g>
+        </g>
+        <g id="L-own">
+          <g class="mk" data-pop="own" transform="translate(470 380)"><path d="M0 -26 C14 -26 22 -16 22 -6 C22 8 0 22 0 22 C0 22 -22 8 -22 -6 C-22 -16 -14 -26 0 -26Z" fill="var(--rust)" stroke="#fff" stroke-width="2"/><text x="0" y="-1" text-anchor="middle" font-size="13" fill="#fff" font-weight="700">⌂</text><text class="svg-label" x="28" y="-4">Base</text></g>
+          <g class="mk" data-pop="enemy" transform="translate(680 600)"><path d="M0 -24 C13 -24 20 -15 20 -6 C20 7 0 20 0 20 C0 20 -20 7 -20 -6 C-20 -15 -13 -24 0 -24Z" fill="var(--fill-danger)" stroke="#fff" stroke-width="2"/><text x="0" y="-1" text-anchor="middle" font-size="12" fill="#fff" font-weight="700">✕</text><text class="svg-label" x="26" y="-4">Nachbarn Ost</text></g>
+          <path d="M640 560 L740 548 L760 640 L660 670 Z" fill="var(--fill-danger)" fill-opacity=".12" stroke="var(--fill-danger)" stroke-width="1.5" stroke-dasharray="6 4"/>
+          <g class="mk" transform="translate(250 440)"><circle r="9" fill="var(--fill-success)" stroke="#fff" stroke-width="2"/><text class="svg-small" x="14" y="4">Hemp-Feld</text></g>
+        </g>
+        <g id="L-team">
+          <g transform="translate(486 400)"><circle r="8" fill="var(--fill-success)" stroke="#fff" stroke-width="2.5"/><text class="svg-small" x="12" y="18">.psY</text></g>
+          <g transform="translate(560 430)"><circle r="8" fill="var(--fill-success)" stroke="#fff" stroke-width="2.5"/><text class="svg-small" x="12" y="4">Dresh Fumbledore</text></g>
+          <g transform="translate(640 800)" opacity=".85"><path d="M-7 -7 L7 7 M7 -7 L-7 7" stroke="var(--fill-danger)" stroke-width="3"/><text class="svg-small" x="12" y="4">Kalle † 02:14</text></g>
+        </g>
+      </svg>
+      <div class="maptools"><button class="on" title="Verschieben"><i class="ti ti-hand-move" aria-hidden="true"></i></button><button title="Vergrößern"><i class="ti ti-plus" aria-hidden="true"></i></button><button title="Verkleinern"><i class="ti ti-minus" aria-hidden="true"></i></button><button title="Auf mich zentrieren"><i class="ti ti-current-location" aria-hidden="true"></i></button></div>
+      <div class="timeline"><i class="ti ti-history" aria-hidden="true"></i><span>Verlauf</span><input type="range" min="0" max="120" value="120" aria-label="Zeitpunkt im Verlauf"><span>jetzt</span><span class="badge">2 h</span></div>
+      <div class="popup" id="pop-own" style="left:3%;top:30%">
+        <div style="display:flex;align-items:center;gap:6px;font-weight:600"><i class="ti ti-home" aria-hidden="true"></i>Base <span class="m" style="font-weight:400;margin-left:auto">M12</span></div>
+        <label>Name</label><input value="Base">
+        <label>Notiz</label><textarea>Code beim Leader. Airlock Nordseite.</textarea>
+        <label>Farbe</label><div class="swatches"><span class="sel" style="background:var(--rust)"></span><span style="background:var(--fill-danger)"></span><span style="background:var(--fill-success)"></span><span style="background:var(--fill-accent)"></span><span style="background:var(--fill-warning)"></span></div>
+        <label style="display:flex;align-items:center;justify-content:space-between;margin-top:9px"><span>Mit dem Team teilen</span><button class="toggle on" aria-label="Mit dem Team teilen"></button></label>
+        <div style="display:flex;gap:6px;margin-top:9px"><button class="btn sm pri">Speichern</button><button class="btn sm">Löschen</button></div>
+      </div>
+      <div class="popup" id="pop-enemy" style="left:40%;top:45%">
+        <div style="display:flex;align-items:center;gap:6px;font-weight:600"><i class="ti ti-crosshair" aria-hidden="true"></i>Nachbarn Ost <span class="m" style="font-weight:400;margin-left:auto">R15</span></div>
+        <div class="kv" style="margin-top:6px"><span>Tracker</span><span>Gruppe „Nachbarn Ost“</span><span>Online</span><span class="bad">2 von 3</span><span>Notiz</span><span>3er Gruppe, raiden nachts. 2×2 Stein + Garage.</span><span>Gesetzt</span><span>Dresh Fumbledore · 05.12.</span></div>
+        <div style="display:flex;gap:6px;margin-top:9px"><button class="btn sm" data-goto="tracker">Tracker öffnen</button><button class="btn sm">Bearbeiten</button></div>
+      </div>
+      <div class="popup" id="pop-vend" style="left:28%;top:52%">
+        <div style="font-weight:600;display:flex;gap:6px;align-items:center"><i class="ti ti-building-store" aria-hidden="true"></i>Automat „Sulfur Shop“ <span class="m" style="font-weight:400;margin-left:auto">H19</span></div>
+        <div class="kv" style="margin-top:6px"><span>Sulfur ×1000</span><span>für Scrap ×120 · 6 auf Lager</span><span>Metal Frags ×1000</span><span>für Scrap ×60 · 12 auf Lager</span><span>Low Grade ×100</span><span>für Scrap ×25 · ausverkauft</span></div>
+        <div class="m" style="margin-top:6px">Preis Sulfur 1000: gestern 140 Scrap</div>
+      </div>
+    </div>
+
+    <div class="side">
+      <div class="panel">
+        <h2><i class="ti ti-stack-2" aria-hidden="true"></i>Ebenen</h2>
+        <label class="layer"><input type="checkbox" data-l="L-grid" checked>Raster<span class="m">26 × 26</span></label>
+        <label class="layer"><input type="checkbox" data-l="L-mon" checked>Monumente</label>
+        <label class="layer"><input type="checkbox" data-l="L-team" checked>Team<span class="m">live</span></label>
+        <label class="layer"><input type="checkbox" data-l="L-events" checked>Events<span class="m">Cargo, Heli, Kisten</span></label>
+        <label class="layer"><input type="checkbox" data-l="L-trail" checked>Routen<span class="m">letzte 2 h</span></label>
+        <label class="layer"><input type="checkbox" data-l="L-vend" checked>Automaten<span class="m">38</span></label>
+        <label class="layer"><input type="checkbox" data-l="L-own" checked>Eigene Marker<span class="m">5 · 3 geteilt</span></label>
+      </div>
+      <div class="panel">
+        <h2><i class="ti ti-search" aria-hidden="true"></i>Automaten durchsuchen</h2>
+        <input value="Sulfur" aria-label="Artikel suchen">
+        <div style="margin-top:8px">
+          <div class="vm" data-pop="vend"><span>Sulfur ×1000 <span class="m">H19 · Outpost</span></span><span class="ok">120 Scrap</span></div>
+          <div class="vm"><span>Sulfur ×500 <span class="m">K14</span></span><span>70 Scrap</span></div>
+          <div class="vm"><span>Sulfur Ore ×2000 <span class="m">U9</span></span><span>2 Metal Frags ×1000</span></div>
+          <div class="vm"><span>Sulfur ×1000 <span class="m">P11 · Bandit</span></span><span class="m">ausverkauft</span></div>
+        </div>
+        <div class="m" style="margin-top:6px">Benachrichtigen, wenn neu im Angebot</div>
+      </div>
+      <div class="panel">
+        <h2><i class="ti ti-map-pin" aria-hidden="true"></i>Eigene Marker</h2>
+        <div class="sw" style="cursor:pointer" data-pop="own"><span><span style="color:var(--rust)">●</span> Base <span class="m">M12</span></span><span class="badge acc">Team</span></div>
+        <div class="sw" style="cursor:pointer" data-pop="enemy"><span><span class="bad">●</span> Nachbarn Ost <span class="m">R15</span></span><span class="badge acc">Team</span></div>
+        <div class="sw"><span><span class="ok">●</span> Hemp-Feld <span class="m">G11</span></span><span class="badge">nur ich</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ GERÄTE & KAMERAS ============ -->
+<section class="view" id="v-devices">
+  <div class="head">
+    <div><h1>Geräte &amp; Kameras</h1><div class="sub">Smart Switches, Smart Alarms, Storage Monitors und CCTV des aktiven Servers</div></div>
+    <button class="btn"><i class="ti ti-plus" aria-hidden="true"></i>Szene anlegen</button>
+  </div>
+
+  <div class="cols" style="grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)">
+    <div class="stack">
+      <div class="panel">
+        <h2><i class="ti ti-video" aria-hidden="true"></i>Kamera „EINGANG01“</h2>
+        <div class="cam">
+          <svg viewBox="0 0 320 180" preserveAspectRatio="none" aria-label="Kamerabild in Graustufen, gerendert aus Rust+-Kameradaten">
+            <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b4650"/><stop offset="1" stop-color="#1b2228"/></linearGradient></defs>
+            <rect width="320" height="90" fill="url(#sky)"/>
+            <rect y="90" width="320" height="90" fill="#2a2e2a"/>
+            <path d="M0 110 L80 92 L170 100 L320 88 L320 180 L0 180Z" fill="#33382f"/>
+            <rect x="190" y="52" width="90" height="70" fill="#4a4f50"/><rect x="215" y="82" width="22" height="40" fill="#262a2b"/>
+            <rect x="70" y="96" width="9" height="26" rx="3" fill="#7e8a7e"/><circle cx="74.5" cy="92" r="5" fill="#7e8a7e"/>
+            <rect x="96" y="100" width="8" height="22" rx="3" fill="#7e8a7e"/><circle cx="100" cy="96" r="4.5" fill="#7e8a7e"/>
+            <g fill="none" stroke="#c8f5c8" stroke-width=".8" opacity=".55"><path d="M150 90 h20 M160 80 v20"/></g>
+          </svg>
+          <span class="osd">EINGANG01 · 10:52:14</span><span class="rec">● LIVE</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:14px;margin-top:10px;flex-wrap:wrap">
+          <div class="ptz"><button disabled></button><button aria-label="hoch"><i class="ti ti-chevron-up" aria-hidden="true"></i></button><button disabled></button><button aria-label="links"><i class="ti ti-chevron-left" aria-hidden="true"></i></button><button aria-label="zentrieren"><i class="ti ti-focus-centered" aria-hidden="true"></i></button><button aria-label="rechts"><i class="ti ti-chevron-right" aria-hidden="true"></i></button><button disabled></button><button aria-label="runter"><i class="ti ti-chevron-down" aria-hidden="true"></i></button><button disabled></button></div>
+          <div class="k" style="flex:1;min-width:160px">2 Spieler im Bild · Nachtsicht aus<br><span class="m">Gespeicherte Kameras: EINGANG01, DACH01, MINI_DOME</span></div>
+          <div style="display:flex;flex-direction:column;gap:6px"><button class="btn sm"><i class="ti ti-camera" aria-hidden="true"></i>Bild speichern</button><button class="btn sm"><i class="ti ti-arrows-exchange" aria-hidden="true"></i>Kamera wechseln</button></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h2><i class="ti ti-player-play" aria-hidden="true"></i>Szenen &amp; Zeitpläne</h2>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div class="scene"><i class="ti ti-moon" aria-hidden="true"></i><div style="flex:1"><div>Offline-Modus</div><div class="m">Turrets an · SAM an · Licht aus</div></div><button class="btn sm pri">Ausführen</button></div>
+          <div class="scene"><i class="ti ti-clock" aria-hidden="true"></i><div style="flex:1"><div>Licht nachts</div><div class="m">Licht Base an bei Nacht im Spiel, aus bei Tag</div></div><button class="toggle on" aria-label="Zeitplan aktiv"></button></div>
+          <div class="scene"><i class="ti ti-alarm" aria-hidden="true"></i><div style="flex:1"><div>Bei Raid-Alarm</div><div class="m">Turrets an · Kamera EINGANG01 öffnen</div></div><button class="toggle on" aria-label="Regel aktiv"></button></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="devgrid" style="grid-template-columns:1fr;align-content:start">
+      <div class="panel dev"><div class="top"><span class="ic on"><i class="ti ti-bulb" aria-hidden="true"></i></span><div style="flex:1"><div>Licht Base</div><div class="m">Smart Switch · M12</div></div><button class="toggle on" aria-label="Licht Base"></button></div></div>
+      <div class="panel dev"><div class="top"><span class="ic on"><i class="ti ti-target" aria-hidden="true"></i></span><div style="flex:1"><div>Turrets Dach</div><div class="m">Smart Switch · M12</div></div><button class="toggle on" aria-label="Turrets Dach"></button></div></div>
+      <div class="panel dev"><div class="top"><span class="ic alarm"><i class="ti ti-alarm" aria-hidden="true"></i></span><div style="flex:1"><div>Seismic Kern</div><div class="m">Smart Alarm · ausgelöst 10:41</div></div><span class="badge bad">Alarm</span></div></div>
+      <div class="panel dev"><div class="top"><span class="ic"><i class="ti ti-box" aria-hidden="true"></i></span><div style="flex:1"><div>Haupt-TC</div><div class="m">Storage Monitor · Upkeep 7 h 40</div></div></div>
+        <div class="items"><span>Holz<b>4,2k</b></span><span>Stein<b>9,8k</b></span><span>Metall<b>1,1k</b></span><span>HQM<b>38</b></span><span></span><span></span></div>
+        <svg class="spark" style="height:40px" viewBox="0 0 300 40" preserveAspectRatio="none" aria-label="Upkeep-Verlauf"><path d="M0 8 L60 12 L120 18 L130 6 L190 12 L250 20 L300 26" fill="none" stroke="var(--fill-warning)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+        <div class="m">Upkeep-Verlauf 24 h · zuletzt aufgefüllt 07:12</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ SPIELER & TRACKER ============ -->
+<section class="view" id="v-tracker">
+  <div class="head">
+    <div><h1>Spieler &amp; Tracker</h1><div class="sub">Battlemetrics-Modul · 171 online · Stand vor 40 s</div></div>
+    <button class="btn"><i class="ti ti-user-plus" aria-hidden="true"></i>Spieler tracken</button>
+  </div>
+  <div class="cols" style="grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)">
+    <div class="panel">
+      <h2><i class="ti ti-radar" aria-hidden="true"></i>Gruppe „Nachbarn Ost“ <span class="badge bad" style="margin-left:auto">2 von 3 online</span></h2>
+      <table class="tbl">
+        <thead><tr><th>Name</th><th>Status</th><th>Sitzung</th><th>Diese Woche</th></tr></thead>
+        <tbody>
+          <tr><td>xXRoofCamperXx</td><td class="ok">online</td><td>23 min</td><td>31 h</td></tr>
+          <tr><td>Bärbel <span class="m">vorher „sprinkles“</span></td><td class="ok">online</td><td>1 h 12</td><td>27 h</td></tr>
+          <tr><td>noxx</td><td class="k">offline · 08:40</td><td>—</td><td>19 h</td></tr>
+        </tbody>
+      </table>
+      <h2 style="margin-top:16px"><i class="ti ti-calendar-time" aria-hidden="true"></i>Wann ist die Gruppe online? <span class="m" style="font-weight:400">letzte 7 Tage</span></h2>
+      <div class="heat" id="heat"></div>
+      <div class="m" style="margin-top:6px">Meist zwischen 18 und 02 Uhr online · morgens 06 bis 11 Uhr fast nie</div>
+    </div>
+    <div class="panel">
+      <h2><i class="ti ti-users-group" aria-hidden="true"></i>Online, längste Sitzung zuerst</h2>
+      <table class="tbl">
+        <tbody>
+          <tr><td>Hannelore</td><td class="k">9 h 02</td></tr>
+          <tr><td>[GER] Kraftwerk</td><td class="k">7 h 41</td></tr>
+          <tr><td>Dresh Fumbledore <span class="badge acc">Team</span></td><td class="k">3 h 12</td></tr>
+          <tr><td>Bärbel <span class="badge bad">Nachbarn Ost</span></td><td class="k">1 h 12</td></tr>
+          <tr><td>.psY <span class="badge acc">Team</span></td><td class="k">0 h 37</td></tr>
+          <tr><td>xXRoofCamperXx <span class="badge bad">Nachbarn Ost</span></td><td class="k">0 h 23</td></tr>
+          <tr><td class="m" colspan="2">… und 165 weitere</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+    </div>
+  </div>
+</div>
+</main>
+
+<script>
+(function(){
+  // Raster 26×26 (Karte 3750 → floor(3750/146.3) = 25, plus Rand)
+  var g=document.getElementById('L-grid'),n=26,c=1000/n,ns='http://www.w3.org/2000/svg',s='';
+  for(var i=1;i<n;i++){s+='<line x1="'+i*c+'" y1="0" x2="'+i*c+'" y2="1000" stroke="var(--map-grid)" stroke-width="1"/><line x1="0" y1="'+i*c+'" x2="1000" y2="'+i*c+'" stroke="var(--map-grid)" stroke-width="1"/>';}
+  for(var j=0;j<n;j++){s+='<text class="svg-grid" x="'+(j*c+3)+'" y="16">'+String.fromCharCode(65+j)+'</text>';
+    if(j>0)s+='<text class="svg-grid" x="3" y="'+(j*c+16)+'">'+j+'</text>';}
+  g.innerHTML=s;
+  // Navigation
+  function show(v){document.querySelectorAll('.view').forEach(function(e){e.classList.toggle('on',e.id==='v-'+v)});
+    document.querySelectorAll('nav button').forEach(function(b){b.classList.toggle('on',b.dataset.v===v&&!b.closest('.foot'))});
+    document.querySelectorAll('.popup').forEach(function(p){p.classList.remove('on')});}
+  document.querySelectorAll('nav button').forEach(function(b){b.onclick=function(){show(b.dataset.v)}});
+  document.querySelectorAll('[data-open]').forEach(function(e){e.onclick=function(){
+    document.querySelectorAll('.srv').forEach(function(x){x.classList.toggle('active',x===e)});show(e.dataset.open)}});
+  document.querySelectorAll('[data-goto]').forEach(function(e){e.onclick=function(ev){ev.stopPropagation();show(e.dataset.goto)}});
+  // Ebenen
+  document.querySelectorAll('[data-l]').forEach(function(cb){cb.onchange=function(){document.getElementById(cb.dataset.l).style.display=cb.checked?'':'none'}});
+  // Popups
+  document.querySelectorAll('[data-pop]').forEach(function(e){e.addEventListener('click',function(ev){ev.stopPropagation();
+    var id='pop-'+e.dataset.pop,on=document.getElementById(id).classList.contains('on');
+    document.querySelectorAll('.popup').forEach(function(p){p.classList.remove('on')});
+    if(!on)document.getElementById(id).classList.add('on');})});
+  document.getElementById('map').addEventListener('click',function(){document.querySelectorAll('.popup').forEach(function(p){p.classList.remove('on')})});
+  // Schalter
+  document.querySelectorAll('.toggle').forEach(function(t){t.addEventListener('click',function(ev){ev.stopPropagation();t.classList.toggle('on')})});
+  // Heatmap Online-Zeiten
+  var h=document.getElementById('heat'),days=['Mo','Di','Mi','Do','Fr','Sa','So'],out='<span></span>';
+  for(var x=0;x<24;x++)out+='<span style="aspect-ratio:auto;text-align:center">'+(x%6===0?x:'')+'</span>';
+  days.forEach(function(d,di){out+='<span style="aspect-ratio:auto">'+d+'</span>';
+    for(var x=0;x<24;x++){var v=(x>=18||x<=2)?0.55+0.4*Math.abs(Math.sin(di*3+x)):(x>=6&&x<=11)?0.04:0.12+0.25*Math.abs(Math.sin(di+x*2));
+      out+='<span title="'+d+' '+x+' Uhr" style="background:var(--fill-danger);opacity:'+Math.max(.06,v).toFixed(2)+'"></span>';}});
+  h.innerHTML=out;
+})();
+</script>
+</body>
+</html>

@@ -7,6 +7,7 @@ Entwürfe vom 06.12.2026: So soll der Bot in Piscord am Ende aussehen. Die Daten
 | [01-piscord-rust-bot.html](01-piscord-rust-bot.html) | Piscord mit den Bot-Kanälen und diesen Elementen: Raid-Alarm-Karte (Team online, getrackte Gegner, Base, Button „Wer ist online?“), Server-Info-Karte (live), Online-Spieler (BM), Smart-Switch-Karte mit Buttons, Push aufs Handy |
 | [02-rust-info-ohne-und-mit-bm.html](02-rust-info-ohne-und-mit-bm.html) | Was `#rust-info` ohne und mit BM-Token zeigt. Ohne Token: Server, Team, anonyme Statistik der Sitzungsdauern, Steam-Tracker, Events, Alarme. Mit Token zusätzlich: Online-Spieler mit Namen und Spielzeit, Tracker mit Namen, Namenswechsel, Logins/Logouts, Raid-Alarm mit Kontext |
 | [03-steam-tracker-ohne-bm.html](03-steam-tracker-ohne-bm.html) | Tracker ohne BM über die Steam Web API: Namen per SteamID, Status nur bei öffentlichem Profil |
+| [04-desktop-app.html](04-desktop-app.html) | Idee Standalone-Desktop-App (Windows, Entwurf vom 08.12.2026, Grundentscheidungen in `docs/PLAN.md` Phase 4), klickbar: Server-Auswahl (gekoppelte Server, „Zuletzt gespielt“ aus `menu_data.json`/`favorites.cfg` des Clients), Übersicht des aktiven Servers, interaktive Karte (Ebenen, eigene Marker, Automaten-Suche, Verlauf), Geräte mit Szenen und CCTV-Kamera, Spieler und Tracker mit Online-Zeiten |
 
 ## Hinweise für die Umsetzung
 
