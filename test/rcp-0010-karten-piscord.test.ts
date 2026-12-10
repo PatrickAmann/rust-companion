@@ -38,7 +38,7 @@ vi.mock('@piscord/bot', () => {
   return { PiscordBot: FakePiscordBot };
 });
 
-const { PiscordChat } = await import('../src/piscord-chat.js');
+const { PiscordChat } = await import('../apps/bot/src/piscord-chat.js');
 
 interface Bot {
   requests: { t: string; d: Record<string, unknown> }[];

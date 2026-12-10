@@ -3,10 +3,10 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import type { Battlemetrics } from '../src/battlemetrics/ports.js';
-import { createBm } from '../src/bm.js';
-import type { ChatPort } from '../src/chat.js';
-import { openDb } from '../src/db/index.js';
+import type { Battlemetrics } from '../packages/core/src/battlemetrics/ports.js';
+import { createBm } from '../packages/core/src/bm.js';
+import type { ChatPort } from '../packages/core/src/chat.js';
+import { openDb } from '../packages/core/src/db/index.js';
 
 it('Name und Gruppe mit <@ erscheinen im Alarm wie in !rust tracked', async () => {
   const t = Date.parse('2026-12-07T10:00:00Z');

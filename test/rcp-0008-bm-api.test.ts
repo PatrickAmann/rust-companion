@@ -1,8 +1,8 @@
 // RCP-0008-bm: BattlemetricsApi mit ersetztem fetch, parseBmServerRef/parseBmPlayerRef, loadConfig
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BattlemetricsApi, parseBmPlayerRef, parseBmServerRef } from '../src/battlemetrics/api.js';
-import { BattlemetricsError } from '../src/battlemetrics/ports.js';
-import { loadConfig } from '../src/config.js';
+import { BattlemetricsApi, parseBmPlayerRef, parseBmServerRef } from '../packages/core/src/battlemetrics/api.js';
+import { BattlemetricsError } from '../packages/core/src/battlemetrics/ports.js';
+import { loadConfig } from '../apps/bot/src/config.js';
 
 const TOKEN = 'eyJSECRETTOKENvalue123';
 const SID = '32425690';

@@ -1,8 +1,9 @@
 // Kartenbild: Rust+-Karte mit Raster, Team und Markern (@napi-rs/canvas).
 import { fileURLToPath } from 'node:url';
 import { createCanvas, GlobalFonts, loadImage, type SKRSContext2D } from '@napi-rs/canvas';
-import { printable } from './rustplus/ports.js';
-import { gridLabel } from './team.js';
+import type { MapInput, MapMarker, MapTeamMember } from '@rust-companion/core/map.js';
+import { printable } from '@rust-companion/core/rustplus/ports.js';
+import { gridLabel } from '@rust-companion/core/team.js';
 
 const MAX_SIDE = 2048;
 const MAX_BYTES = 2_000_000;
@@ -10,29 +11,7 @@ const JPEG_QUALITIES = [80, 70, 60];
 const CELL_METERS = 146.3;
 const FONT = 'DejaVu Sans Bold';
 
-export interface MapMarker {
-  kind: 'cargo' | 'heli' | 'chinook' | 'crate';
-  x: number;
-  y: number;
-}
-
-export interface MapTeamMember {
-  name: string;
-  x: number;
-  y: number;
-  online: boolean;
-  alive: boolean;
-}
-
-export interface MapInput {
-  jpg: Uint8Array;
-  width: number;
-  height: number;
-  oceanMargin: number;
-  mapSize: number;
-  team: MapTeamMember[];
-  markers: MapMarker[];
-}
+export type { MapInput, MapMarker, MapTeamMember };
 
 const MARKER_STYLE: Record<MapMarker['kind'], { label: string; color: string }> = {
   cargo: { label: 'Cargo', color: '#ff9800' },

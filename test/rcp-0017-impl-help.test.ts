@@ -2,12 +2,12 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createApp } from '../src/app.js';
-import { fitCards } from '../src/cards.js';
-import type { ChatMessage, ChatPort } from '../src/chat.js';
-import { openDb } from '../src/db/index.js';
-import { channelRoles } from '../src/db/schema.js';
-import { helpCards, helpText } from '../src/help.js';
+import { createApp } from '../packages/core/src/app.js';
+import { fitCards } from '../packages/core/src/cards.js';
+import type { ChatMessage, ChatPort } from '../packages/core/src/chat.js';
+import { openDb } from '../packages/core/src/db/index.js';
+import { channelRoles } from '../packages/core/src/db/schema.js';
+import { helpCards, helpText } from '../packages/core/src/help.js';
 
 const channels = [
   { role: 'info', name: 'rust-info' },

@@ -1,9 +1,9 @@
 // RCP-0003 Fix-Runde: Erneuerung der Kopplung, getInfo-Fehler, Namen aus Pushes (kompakte Fakes, echte SQLite)
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../src/app.js';
-import type { ChatMessage, ChatPort } from '../src/chat.js';
-import { openDb } from '../src/db/index.js';
-import { RustPlusError, type PushNotification } from '../src/rustplus/ports.js';
+import { createApp } from '../packages/core/src/app.js';
+import type { ChatMessage, ChatPort } from '../packages/core/src/chat.js';
+import { openDb } from '../packages/core/src/db/index.js';
+import { RustPlusError, type PushNotification } from '../packages/core/src/rustplus/ports.js';
 
 interface Events {
   status(s: string, reason?: string): void;

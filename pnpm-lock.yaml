@@ -7,29 +7,13 @@ settings:
 importers:
 
   .:
-    dependencies:
-      '@liamcottle/push-receiver':
-        specifier: 0.0.4
-        version: 0.0.4
+    devDependencies:
       '@napi-rs/canvas':
         specifier: 1.2.1
         version: 1.2.1
       '@piscord/bot':
-        specifier: file:vendor/piscord-bot-0.31.0.tgz
-        version: file:vendor/piscord-bot-0.31.0.tgz
-      better-sqlite3:
-        specifier: 13.0.3
-        version: 13.0.3
-      drizzle-orm:
-        specifier: 0.45.4
-        version: 0.45.4(@types/better-sqlite3@9.6.0)(better-sqlite3@13.0.3)
-      protobufjs:
-        specifier: 8.8.1
-        version: 8.8.1
-      ws:
-        specifier: 8.23.1
-        version: 8.23.1
-    devDependencies:
+        specifier: file:apps/bot/vendor/piscord-bot-0.31.0.tgz
+        version: file:apps/bot/vendor/piscord-bot-0.31.0.tgz
       '@types/better-sqlite3':
         specifier: ^9.6.0
         version: 9.6.0
@@ -39,9 +23,12 @@ importers:
       '@types/ws':
         specifier: 8.18.2
         version: 8.18.2
-      drizzle-kit:
-        specifier: 0.31.11
-        version: 0.31.11
+      better-sqlite3:
+        specifier: 13.0.3
+        version: 13.0.3
+      drizzle-orm:
+        specifier: 0.45.4
+        version: 0.45.4(@types/better-sqlite3@9.6.0)(better-sqlite3@13.0.3)
       eslint:
         specifier: ^10.16.0
         version: 10.16.0
@@ -57,6 +44,40 @@ importers:
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15))
+
+  apps/bot:
+    dependencies:
+      '@napi-rs/canvas':
+        specifier: 1.2.1
+        version: 1.2.1
+      '@piscord/bot':
+        specifier: file:vendor/piscord-bot-0.31.0.tgz
+        version: file:apps/bot/vendor/piscord-bot-0.31.0.tgz
+      '@rust-companion/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+
+  packages/core:
+    dependencies:
+      '@liamcottle/push-receiver':
+        specifier: 0.0.4
+        version: 0.0.4
+      better-sqlite3:
+        specifier: 13.0.3
+        version: 13.0.3
+      drizzle-orm:
+        specifier: 0.45.4
+        version: 0.45.4(@types/better-sqlite3@9.6.0)(better-sqlite3@13.0.3)
+      protobufjs:
+        specifier: 8.8.1
+        version: 8.8.1
+      ws:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      drizzle-kit:
+        specifier: 0.31.11
+        version: 0.31.11
 
 packages:
 
@@ -669,8 +690,8 @@ packages:
   '@oxc-project/types@0.160.0':
     resolution: {integrity: sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA==}
 
-  '@piscord/bot@file:vendor/piscord-bot-0.31.0.tgz':
-    resolution: {integrity: sha512-w99+D7IXZZqndG1Pg61bzyHTY6B0TNFEpwiEQdsbtdp6VegXnW3ynYA+F20ZlF71tVzSOHmiwnGcKyRTXFoyBw==, tarball: file:vendor/piscord-bot-0.31.0.tgz}
+  '@piscord/bot@file:apps/bot/vendor/piscord-bot-0.31.0.tgz':
+    resolution: {integrity: sha512-w99+D7IXZZqndG1Pg61bzyHTY6B0TNFEpwiEQdsbtdp6VegXnW3ynYA+F20ZlF71tVzSOHmiwnGcKyRTXFoyBw==, tarball: file:apps/bot/vendor/piscord-bot-0.31.0.tgz}
     version: 0.31.0
     engines: {node: '>=22'}
 
@@ -2219,7 +2240,7 @@ snapshots:
 
   '@oxc-project/types@0.160.0': {}
 
-  '@piscord/bot@file:vendor/piscord-bot-0.31.0.tgz':
+  '@piscord/bot@file:apps/bot/vendor/piscord-bot-0.31.0.tgz':
     dependencies:
       ws: 8.23.1
       zod: 4.6.7

@@ -1,6 +1,6 @@
 // RCP-0011-info: BattlemetricsApi.server() liefert ip/queryPort aus attributes.ip/attributes.portQuery (fetch ersetzt)
 import { describe, expect, it, vi } from 'vitest';
-import { BattlemetricsApi } from '../src/battlemetrics/api.js';
+import { BattlemetricsApi } from '../packages/core/src/battlemetrics/api.js';
 
 const SID = '32425690';
 

@@ -3,9 +3,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { UdpA2s } from '../src/a2s.js';
-import { openDb } from '../src/db/index.js';
-import { createInfo } from '../src/info.js';
+import { UdpA2s } from '../packages/core/src/a2s.js';
+import { openDb } from '../packages/core/src/db/index.js';
+import { createInfo } from '../packages/core/src/info.js';
 
 const H = Buffer.from([0xff, 0xff, 0xff, 0xff]);
 const z = (s: string) => Buffer.concat([Buffer.from(s), Buffer.from([0])]);

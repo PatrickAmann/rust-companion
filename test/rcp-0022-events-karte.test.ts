@@ -4,12 +4,12 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createApp } from '../src/app.js';
-import type { Card, ChatMessage } from '../src/chat.js';
-import { openDb } from '../src/db/index.js';
-import { RustPlusError } from '../src/rustplus/ports.js';
-import type { PushNotification } from '../src/rustplus/ports.js';
-import { gridLabel } from '../src/team.js';
+import { createApp } from '../packages/core/src/app.js';
+import type { Card, ChatMessage } from '../packages/core/src/chat.js';
+import { openDb } from '../packages/core/src/db/index.js';
+import { RustPlusError } from '../packages/core/src/rustplus/ports.js';
+import type { PushNotification } from '../packages/core/src/rustplus/ports.js';
+import { gridLabel } from '../packages/core/src/team.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

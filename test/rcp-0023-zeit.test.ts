@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
-import { createApp } from '../src/app.js';
-import type { ChatMessage } from '../src/chat.js';
-import { openDb } from '../src/db/index.js';
-import { rustState } from '../src/db/schema.js';
-import { RustPlusError } from '../src/rustplus/ports.js';
-import type { PushNotification } from '../src/rustplus/ports.js';
+import { createApp } from '../packages/core/src/app.js';
+import type { ChatMessage } from '../packages/core/src/chat.js';
+import { openDb } from '../packages/core/src/db/index.js';
+import { rustState } from '../packages/core/src/db/schema.js';
+import { RustPlusError } from '../packages/core/src/rustplus/ports.js';
+import type { PushNotification } from '../packages/core/src/rustplus/ports.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

@@ -3,10 +3,10 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { createAlarms } from '../src/alarms.js';
-import type { Card, ChatPort } from '../src/chat.js';
-import { openDb } from '../src/db/index.js';
-import type { ServerLink } from '../src/servers.js';
+import { createAlarms } from '../packages/core/src/alarms.js';
+import type { Card, ChatPort } from '../packages/core/src/chat.js';
+import { openDb } from '../packages/core/src/db/index.js';
+import type { ServerLink } from '../packages/core/src/servers.js';
 
 interface Sent {
   id: number;

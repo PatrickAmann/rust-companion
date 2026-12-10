@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FacepunchPush } from '../src/rustplus/facepunch.js';
-import { RustPlusError } from '../src/rustplus/ports.js';
+import { FacepunchPush } from '../packages/core/src/rustplus/facepunch.js';
+import { RustPlusError } from '../packages/core/src/rustplus/ports.js';
 
 // RCP-0006 Abmeldung: DELETE mit JSON-Body { AuthToken, DeviceId }
 const creds = { androidId: '1', securityToken: '2', expoPushToken: 'ExponentPushToken[x]', deviceId: 'geraet-123' };

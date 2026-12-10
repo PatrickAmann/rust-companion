@@ -1,6 +1,6 @@
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { describe, expect, it } from 'vitest';
-import { renderMap } from '../src/mapimage.js';
+import { renderMap } from '../apps/bot/src/mapimage.js';
 
 async function background(size: number): Promise<Uint8Array> {
   const canvas = createCanvas(size, size);

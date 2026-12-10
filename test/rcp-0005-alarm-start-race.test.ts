@@ -1,9 +1,9 @@
 // RCP-0005: Ein Alarm-Push während des Verlaufsimports beim Start wird gegen die verpassten Einträge abgeglichen.
 import { describe, expect, it, vi } from 'vitest';
-import { createApp } from '../src/app.js';
-import { openDb } from '../src/db/index.js';
-import { accounts, rustState, serverPlayers, servers } from '../src/db/schema.js';
-import type { HistoryEntry, PushNotification } from '../src/rustplus/ports.js';
+import { createApp } from '../packages/core/src/app.js';
+import { openDb } from '../packages/core/src/db/index.js';
+import { accounts, rustState, serverPlayers, servers } from '../packages/core/src/db/schema.js';
+import type { HistoryEntry, PushNotification } from '../packages/core/src/rustplus/ports.js';
 
 const T0 = Date.parse('2026-12-07T10:00:00Z');
 const MIN = 60_000;

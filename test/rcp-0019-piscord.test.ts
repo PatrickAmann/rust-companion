@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { ChatPort } from '../src/chat.js';
-import { PiscordChat } from '../src/piscord-chat.js';
+import type { ChatPort } from '../packages/core/src/chat.js';
+import { PiscordChat } from '../apps/bot/src/piscord-chat.js';
 
 const repo = process.env.RC_TEST_PISCORD_REPO;
 

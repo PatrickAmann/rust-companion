@@ -14,7 +14,7 @@ interface A2sLike {
  * Exporte des Moduls und nutzt den, der (aufgerufen oder mit `new`) ein Objekt mit `rules` liefert.
  */
 async function realA2s(): Promise<A2sLike> {
-  const mod = (await import('../src/a2s.js')) as Record<string, unknown>;
+  const mod = (await import('../packages/core/src/a2s.js')) as Record<string, unknown>;
   for (const value of Object.values(mod)) {
     if (value && typeof value === 'object' && typeof (value as A2sLike).rules === 'function') return value as A2sLike;
     if (typeof value !== 'function') continue;

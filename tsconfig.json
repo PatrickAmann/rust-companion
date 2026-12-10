@@ -11,7 +11,8 @@
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    "paths": { "@rust-companion/core/*": ["./packages/core/src/*"] }
   },
-  "include": ["src", "test", "drizzle.config.ts", "vitest.config.ts"]
+  "include": ["packages/*/src", "apps/*/src", "test", "packages/core/drizzle.config.ts", "vitest.config.ts"]
 }

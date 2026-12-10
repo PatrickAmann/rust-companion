@@ -1,5 +1,13 @@
 import { PiscordBot, type ButtonDto } from '@piscord/bot';
-import type { Button, Card, ChatChannel, ChatMessage, ChatPort, Interaction, MemberRole } from './chat.js';
+import type {
+  Button,
+  Card,
+  ChatChannel,
+  ChatMessage,
+  ChatPort,
+  Interaction,
+  MemberRole,
+} from '@rust-companion/core/chat.js';
 
 export interface PiscordChatOptions {
   url: string;

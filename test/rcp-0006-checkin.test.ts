@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseCheckinResponse } from '../src/rustplus/fcm.js';
+import { parseCheckinResponse } from '../packages/core/src/rustplus/fcm.js';
 
 // Eigener Protobuf-Encoder für nachgebaute Antworten (keine echten Zugangsdaten).
 const varint = (n: number): number[] => {

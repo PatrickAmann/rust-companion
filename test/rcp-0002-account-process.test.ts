@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const main = path.join(root, 'dist', 'main.js');
+const main = path.join(root, 'apps', 'bot', 'dist', 'main.js');
 let tmp: string;
 
 beforeAll(() => {

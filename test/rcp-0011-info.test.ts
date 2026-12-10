@@ -4,13 +4,18 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createApp } from '../src/app.js';
-import type { ChatMessage } from '../src/chat.js';
-import { openDb } from '../src/db/index.js';
-import { BattlemetricsError } from '../src/battlemetrics/ports.js';
-import type { Battlemetrics, BmOnlinePlayer, BmPlayerStatus, BmServer } from '../src/battlemetrics/ports.js';
-import { RustPlusError } from '../src/rustplus/ports.js';
-import type { PushNotification } from '../src/rustplus/ports.js';
+import { createApp } from '../packages/core/src/app.js';
+import type { ChatMessage } from '../packages/core/src/chat.js';
+import { openDb } from '../packages/core/src/db/index.js';
+import { BattlemetricsError } from '../packages/core/src/battlemetrics/ports.js';
+import type {
+  Battlemetrics,
+  BmOnlinePlayer,
+  BmPlayerStatus,
+  BmServer,
+} from '../packages/core/src/battlemetrics/ports.js';
+import { RustPlusError } from '../packages/core/src/rustplus/ports.js';
+import type { PushNotification } from '../packages/core/src/rustplus/ports.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

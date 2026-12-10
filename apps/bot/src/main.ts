@@ -1,14 +1,15 @@
 import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { UdpA2s } from './a2s.js';
-import { createApp } from './app.js';
-import { BattlemetricsApi } from './battlemetrics/api.js';
+import { UdpA2s } from '@rust-companion/core/a2s.js';
+import { createApp } from '@rust-companion/core/app.js';
+import { BattlemetricsApi } from '@rust-companion/core/battlemetrics/api.js';
 import { ConfigError, loadConfig } from './config.js';
-import { openDb } from './db/index.js';
-import { log } from './log.js';
+import { openDb } from '@rust-companion/core/db/index.js';
+import { log } from '@rust-companion/core/log.js';
+import { renderMap } from './mapimage.js';
 import { PiscordChat } from './piscord-chat.js';
-import { FacepunchAuth, FacepunchPush } from './rustplus/facepunch.js';
-import { FacepunchRelay } from './rustplus/relay.js';
+import { FacepunchAuth, FacepunchPush } from '@rust-companion/core/rustplus/facepunch.js';
+import { FacepunchRelay } from '@rust-companion/core/rustplus/relay.js';
 
 const TICK_INTERVAL_MS = 10 * 60_000;
 const BM_POLL_INTERVAL_MS = 60_000;
@@ -58,6 +59,7 @@ const app = createApp({
   relay: new FacepunchRelay(),
   bm: config.bmToken ? new BattlemetricsApi(config.bmToken) : undefined,
   a2s: new UdpA2s(),
+  renderMap,
   version,
 });
 const tickTimer = setInterval(() => {

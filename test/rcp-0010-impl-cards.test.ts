@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fitCards, lineField } from '../src/cards.js';
+import { fitCards, lineField } from '../packages/core/src/cards.js';
 
 describe('fitCards', () => {
   it('kürzt Längen mit Ellipse und begrenzt Anzahlen', () => {

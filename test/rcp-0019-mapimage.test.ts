@@ -3,8 +3,8 @@
 // Dekodieren des Ergebnisses und Vergleich mit einer Referenz-Darstellung ohne Team und Marker.
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { renderMap } from '../src/mapimage.js';
-import { gridLabel } from '../src/team.js';
+import { renderMap } from '../apps/bot/src/mapimage.js';
+import { gridLabel } from '../packages/core/src/team.js';
 
 type Input = Parameters<typeof renderMap>[0];
 type Member = Input['team'][number];

@@ -15,7 +15,7 @@ import { createLog } from './log.js';
 import { createServerLink } from './servers.js';
 import { createDevices } from './devices.js';
 import { createEvents } from './events.js';
-import { createMap } from './map.js';
+import { createMap, type MapRenderer } from './map.js';
 import { createGameTime } from './gametime.js';
 import { createTeam } from './team.js';
 import { createTeamChat } from './teamchat.js';
@@ -41,6 +41,8 @@ export interface AppOptions {
   bm?: Battlemetrics;
   /** Steam-Server-Abfrage für FPS und Entities der Info-Karte (mit Battlemetrics-Adresse) */
   a2s?: A2s;
+  /** Zeichner des Kartenbilds; ohne ihn gibt es kein Kartenbild (`mapTick` ohne Wirkung, `!rust karte` antwortet mit dem Grund) */
+  renderMap?: MapRenderer;
   version: string;
   now?: () => number;
   /** Zeitzone der Uhrzeiten in Alarmen (Standard `Europe/Berlin`) */
@@ -234,16 +236,19 @@ export function createApp(opts: AppOptions): App {
     isStaff: (fingerprint) => isStaff(fingerprint),
   });
   const devicesTick = () => (closing ? Promise.resolve() : devices.tick());
-  const mapModule = createMap({
-    db,
-    chat,
-    servers,
-    channelFor: () => channelFor('info'),
-    now,
-    timeZone: opts.timeZone ?? 'Europe/Berlin',
-    log,
-  });
-  const mapTick = () => (closing ? Promise.resolve() : mapModule.tick());
+  const mapModule = opts.renderMap
+    ? createMap({
+        db,
+        chat,
+        servers,
+        renderMap: opts.renderMap,
+        channelFor: () => channelFor('info'),
+        now,
+        timeZone: opts.timeZone ?? 'Europe/Berlin',
+        log,
+      })
+    : undefined;
+  const mapTick = () => (closing || !mapModule ? Promise.resolve() : mapModule.tick());
   const timeTick = () => (closing ? Promise.resolve() : gameTime.tick());
   const eventsTick = () => (closing ? Promise.resolve() : events.tick());
 
@@ -683,6 +688,9 @@ export function createApp(opts: AppOptions): App {
       };
     }
     if (MAP_COMMAND.test(text)) {
+      if (!mapModule) {
+        return { ownChain: false, task: () => reply(m.channelId, 'Keine Karte: Kartenbild nicht verfügbar') };
+      }
       return { ownChain: false, task: () => mapModule.command(m.channelId).catch(failed('Karte')) };
     }
     if (TIME_COMMAND.test(text)) {

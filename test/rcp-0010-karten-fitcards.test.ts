@@ -1,7 +1,7 @@
 // RCP-0010-karten: reiner Helfer `fitCards` (src/cards.ts) kürzt Karten auf die Grenzen von Piscord
 import { describe, expect, it } from 'vitest';
-import { fitCards } from '../src/cards.js';
-import type { Card } from '../src/chat.js';
+import { fitCards } from '../packages/core/src/cards.js';
+import type { Card } from '../packages/core/src/chat.js';
 
 const x = (n: number) => 'x'.repeat(n);
 const total = (cards: Card[]) =>

@@ -8,7 +8,7 @@ It is shipped as a release tarball on [GitHub Releases](https://github.com/Patri
 
 - Linux x64 with systemd, installation as root.
 - `curl` or `wget` (only needed to download releases; not needed for a local tarball; only `curl` restricts redirects to https, `wget` does not), `tar`, `sha256sum` (coreutils).
-- **Node.js in the major version the release was built with (currently 22).** Node is not part of the tarball and is not shared with Piscord: the service uses the `node` found on the host's `PATH` when you run the installer. The tarball contains a native module (`better-sqlite3`) bound to that major version; the installer refuses to install if `node` is missing or has a different major version. The map image feature adds `@napi-rs/canvas` (MIT, prebuilt Skia binary for linux-x64 glibc only, about 35 MB unpacked, tarball about 29 MB) and the bundled font `assets/fonts/DejaVuSans-Bold.ttf`.
+- **Node.js in the major version the release was built with (currently 22).** Node is not part of the tarball and is not shared with Piscord: the service uses the `node` found on the host's `PATH` when you run the installer. The tarball contains a native module (`better-sqlite3`) bound to that major version; the installer refuses to install if `node` is missing or has a different major version. The map image feature adds `@napi-rs/canvas` (MIT, prebuilt Skia binary for linux-x64 glibc only, about 35 MB unpacked, tarball about 29 MB) and the bundled font `apps/bot/assets/fonts/DejaVuSans-Bold.ttf`. Inside the tarball the code lives in `packages/core` and `apps/bot`; `dist/main.js` in the package root only loads `apps/bot/dist/main.js`, so the service path is unchanged.
 
 Debian 13 ships Node 20 through apt, which is too old: use one of the options below.
 

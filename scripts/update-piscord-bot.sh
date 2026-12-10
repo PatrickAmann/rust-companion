@@ -10,9 +10,11 @@ pnpm -C "$piscord/packages/bot" pack --pack-destination "$piscord/packages/bot" 
 tgz=$(ls -t "$piscord"/packages/bot/piscord-bot-*.tgz | head -n 1)
 name=$(basename "$tgz")
 
-rm -f "$root"/vendor/piscord-bot-*.tgz
-cp "$tgz" "$root/vendor/$name"
+rm -f "$root"/apps/bot/vendor/piscord-bot-*.tgz
+cp "$tgz" "$root/apps/bot/vendor/$name"
 cd "$root"
-pnpm pkg set "dependencies.@piscord/bot=file:vendor/$name"
+# Der Bot nutzt das Paket; der Wurzelordner braucht es für die Tests (vi.mock auf '@piscord/bot').
+pnpm -C apps/bot pkg set "dependencies.@piscord/bot=file:vendor/$name"
+pnpm pkg set "devDependencies.@piscord/bot=file:apps/bot/vendor/$name"
 pnpm install
-echo "vendor/$name eingebunden"
+echo "apps/bot/vendor/$name eingebunden"

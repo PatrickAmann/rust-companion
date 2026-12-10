@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { UdpA2s } from '../src/a2s.js';
+import { UdpA2s } from '../packages/core/src/a2s.js';
 
 // Ein fehlgeschlagenes `connect` darf den Prozess nicht abstürzen lassen, sondern muss ablehnen
 it('lehnt bei sofortigem connect-Fehler ab (Broadcast ohne SO_BROADCAST: EACCES)', async () => {

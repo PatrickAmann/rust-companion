@@ -2,9 +2,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openDb } from '../src/db/index.js';
-import { createInfo } from '../src/info.js';
-import type { Card } from '../src/chat.js';
+import { openDb } from '../packages/core/src/db/index.js';
+import { createInfo } from '../packages/core/src/info.js';
+import type { Card } from '../packages/core/src/chat.js';
 
 describe('Info: Karte ohne Tausenderpunkt', () => {
   it('Kartengröße und Seed ohne Punkt, Spieler mit Punkt', async () => {

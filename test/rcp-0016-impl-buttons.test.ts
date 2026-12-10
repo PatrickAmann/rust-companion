@@ -3,11 +3,11 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openDb } from '../src/db/index.js';
-import { devices } from '../src/db/schema.js';
-import { createDevices } from '../src/devices.js';
-import type { Button, Interaction } from '../src/chat.js';
-import type { ServerLink } from '../src/servers.js';
+import { openDb } from '../packages/core/src/db/index.js';
+import { devices } from '../packages/core/src/db/schema.js';
+import { createDevices } from '../packages/core/src/devices.js';
+import type { Button, Interaction } from '../packages/core/src/chat.js';
+import type { ServerLink } from '../packages/core/src/servers.js';
 
 async function setup() {
   const db = openDb(path.join(mkdtempSync(path.join(tmpdir(), 'rc-dev-')), 'db.sqlite'));

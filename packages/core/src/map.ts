@@ -5,9 +5,35 @@ import type { Card, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
 import { rustState } from './db/schema.js';
 import type { Log } from './log.js';
-import { renderMap, type MapMarker } from './mapimage.js';
 import { neutral } from './rustplus/ports.js';
 import type { ServerLink } from './servers.js';
+
+export interface MapMarker {
+  kind: 'cargo' | 'heli' | 'chinook' | 'crate';
+  x: number;
+  y: number;
+}
+
+export interface MapTeamMember {
+  name: string;
+  x: number;
+  y: number;
+  online: boolean;
+  alive: boolean;
+}
+
+export interface MapInput {
+  jpg: Uint8Array;
+  width: number;
+  height: number;
+  oceanMargin: number;
+  mapSize: number;
+  team: MapTeamMember[];
+  markers: MapMarker[];
+}
+
+/** Zeichnet das Kartenbild (JPEG). Der Kern lädt keine Zeichenbibliothek; der Bot übergibt seinen Zeichner über `AppOptions.renderMap`. */
+export type MapRenderer = (input: MapInput) => Promise<Uint8Array>;
 
 const STATE_KEY = 'mapMessage';
 const RIG_RADIUS_M = 200;
@@ -61,12 +87,13 @@ export function createMap(opts: {
   db: Db;
   chat: ChatPort;
   servers: ServerLink;
+  renderMap: MapRenderer;
   channelFor: () => number | undefined;
   now: () => number;
   timeZone: string;
   log: Log;
 }): MapModule {
-  const { db, chat, servers, channelFor, now, timeZone, log } = opts;
+  const { db, chat, servers, renderMap, channelFor, now, timeZone, log } = opts;
   const clock = new Intl.DateTimeFormat('de-DE', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const hhmm = () => clock.format(now());
 

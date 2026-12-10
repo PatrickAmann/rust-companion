@@ -1,0 +1,34 @@
+{
+  "name": "@rust-companion/core",
+  "private": true,
+  "version": "0.6.0",
+  "description": "rust-companion core: Rust+, Battlemetrics, A2S, data and bot logic behind ports",
+  "author": "Patrick Amann <mail@paddi.org>",
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "dist",
+    "drizzle",
+    "proto"
+  ],
+  "exports": {
+    "./*.js": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@liamcottle/push-receiver": "0.0.4",
+    "better-sqlite3": "13.0.3",
+    "drizzle-orm": "0.45.4",
+    "protobufjs": "8.8.1",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "drizzle-kit": "0.31.11"
+  }
+}

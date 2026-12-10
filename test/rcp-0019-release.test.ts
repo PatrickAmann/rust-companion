@@ -38,7 +38,7 @@ describe.skipIf(!enabled)('RCP-0019-karte Release-Tarball', () => {
     expect(unexpected).toEqual([]);
 
     execFileSync('tar', ['-xzf', path.join(out, tarball), '-C', unpack]);
-    const pkg = path.join(unpack, tarball.replace(/-linux-x64\.tar\.gz$/, ''));
+    const pkg = path.join(unpack, tarball.replace(/-linux-x64\.tar\.gz$/, ''), 'apps', 'bot');
     const script = `
       const { createCanvas } = require('@napi-rs/canvas');
       const c = createCanvas(1, 1);

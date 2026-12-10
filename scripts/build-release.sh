@@ -18,39 +18,50 @@ if [[ -n $(git status --porcelain) ]]; then
 fi
 
 corepack pnpm install --frozen-lockfile
-rm -rf dist # no stale files from earlier builds in the tarball
+for v in packages/core apps/bot; do
+  if [[ $(node -p "require('./$v/package.json').version") != "$version" ]]; then
+    echo "build-release.sh: version in $v/package.json differs from $version" >&2
+    exit 1
+  fi
+done
+rm -rf packages/core/dist apps/bot/dist # no stale files from earlier builds in the tarball
 corepack pnpm build
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 pkg="$stage/$name"
-mkdir -p "$pkg/deploy"
-cp -r dist drizzle proto assets "$pkg/"
-cp package.json pnpm-lock.yaml LICENSE "$pkg/"
+# The tarball is the workspace without sources: packages/core (dist, drizzle, proto) and apps/bot (dist, assets).
+mkdir -p "$pkg/deploy" "$pkg/packages/core" "$pkg/apps/bot" "$pkg/dist"
+cp -r packages/core/dist packages/core/drizzle packages/core/proto packages/core/package.json "$pkg/packages/core/"
+cp -r apps/bot/dist apps/bot/assets apps/bot/package.json "$pkg/apps/bot/"
+cp package.json pnpm-workspace.yaml pnpm-lock.yaml LICENSE "$pkg/"
+# deploy/install.sh and the systemd unit start dist/main.js in the package root.
+echo "import '../apps/bot/dist/main.js';" >"$pkg/dist/main.js"
 cp deploy/rust-companion@.service deploy/install.sh deploy/README.md "$pkg/deploy/"
 echo "$version" >"$pkg/VERSION"
 echo "$node_major" >"$pkg/NODE_MAJOR"
 
 # Production dependencies (incl. native better-sqlite3 for this Node) fresh from the lockfile;
 # the @piscord/bot tarball is unpacked into node_modules, vendor/ does not belong into the package.
-mkdir "$pkg/vendor"
-cp vendor/*.tgz "$pkg/vendor/"
+mkdir "$pkg/apps/bot/vendor"
+cp apps/bot/vendor/*.tgz "$pkg/apps/bot/vendor/"
 (cd "$pkg" && corepack pnpm install --prod --frozen-lockfile)
-rm -rf "$pkg/vendor" "$pkg/pnpm-lock.yaml"
+rm -rf "$pkg/apps/bot/vendor" "$pkg/pnpm-lock.yaml"
 rm -f "$pkg/node_modules/.modules.yaml" # contains a timestamp
 
 # Keep only the prebuild for linux-x64 (glibc) and make sure it still loads.
-sqlite="$pkg/node_modules/better-sqlite3"
+core="$pkg/packages/core"
+sqlite=$(cd "$core/node_modules/better-sqlite3" && pwd -P)
 find "$sqlite/prebuilds" -type f ! -name linux-x64.node -delete
-(cd "$pkg" && node -e "new (require('better-sqlite3'))(':memory:').close()")
+(cd "$core" && node -e "new (require('better-sqlite3'))(':memory:').close()")
 
 # Keep only the @napi-rs/canvas binary for linux-x64 (glibc) and make sure it loads.
 for dir in "$pkg"/node_modules/.pnpm/@napi-rs+canvas-*; do
   [[ $dir == *@napi-rs+canvas-linux-x64-gnu@* ]] || rm -rf "$dir"
 done
 find "$pkg/node_modules/.pnpm" -path '*/node_modules/@napi-rs/canvas-*' -type l ! -name canvas-linux-x64-gnu -delete
-# Render once from dist/: loads the binary and the font from assets/.
-(cd "$pkg" && node --input-type=module -e "
+# Render once from apps/bot/dist/: loads the binary and the font from assets/.
+(cd "$pkg/apps/bot" && node --input-type=module -e "
 import { createCanvas } from '@napi-rs/canvas';
 import { renderMap } from './dist/mapimage.js';
 const jpg = await createCanvas(1, 1).encode('jpeg', 80);

@@ -1,9 +1,9 @@
 // RCP-0001: Einheitentests für createApp mit Fake-ChatPort (Befehl !rust status, Log der Status-Wechsel)
 import { describe, expect, it, vi } from 'vitest';
-import { createApp } from '../src/app.js';
-import type { ChatMessage, ChatPort } from '../src/chat.js';
-import { openDb } from '../src/db/index.js';
-import type { RustPlusAuth, RustPlusPush, RustPlusRelay } from '../src/rustplus/ports.js';
+import { createApp } from '../packages/core/src/app.js';
+import type { ChatMessage, ChatPort } from '../packages/core/src/chat.js';
+import { openDb } from '../packages/core/src/db/index.js';
+import type { RustPlusAuth, RustPlusPush, RustPlusRelay } from '../packages/core/src/rustplus/ports.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ISO = '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z';

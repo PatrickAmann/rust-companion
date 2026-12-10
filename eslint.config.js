@@ -10,7 +10,7 @@ export default tseslint.config(
       '.claude/**',
       'spikes/**',
       'tools/**',
-      'vendor/**',
+      '**/vendor/**',
       'release/**',
     ],
   },

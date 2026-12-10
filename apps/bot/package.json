@@ -1,0 +1,22 @@
+{
+  "name": "@rust-companion/bot",
+  "private": true,
+  "version": "0.6.0",
+  "description": "Rust+ companion bot for Piscord",
+  "author": "Patrick Amann <mail@paddi.org>",
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "dist",
+    "assets"
+  ],
+  "scripts": {
+    "start": "node dist/main.js",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
+    "@piscord/bot": "file:vendor/piscord-bot-0.31.0.tgz",
+    "@rust-companion/core": "workspace:*"
+  }
+}

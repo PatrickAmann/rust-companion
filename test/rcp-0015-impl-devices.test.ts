@@ -4,11 +4,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import type { Button, Card } from '../src/chat.js';
-import { openDb } from '../src/db/index.js';
-import { devices } from '../src/db/schema.js';
-import { createDevices } from '../src/devices.js';
-import type { ServerLink } from '../src/servers.js';
+import type { Button, Card } from '../packages/core/src/chat.js';
+import { openDb } from '../packages/core/src/db/index.js';
+import { devices } from '../packages/core/src/db/schema.js';
+import { createDevices } from '../packages/core/src/devices.js';
+import type { ServerLink } from '../packages/core/src/servers.js';
 
 const T0 = Date.parse('2026-12-07T10:00:00Z');
 
