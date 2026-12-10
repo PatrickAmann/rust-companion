@@ -165,7 +165,12 @@ Zielbild: `docs/mockups/04-desktop-app.html`. Die App **ergänzt** den Bot und e
 2. **Sidecar bauen:** Node als Einzel-Exe (Node SEA) kann native Module nicht einbetten. `better-sqlite3` müsste als `.node`-Datei daneben liegen, oder der Kern nutzt das eingebaute `node:sqlite`. `@napi-rs/canvas` braucht die App nicht (Karte zeichnet das Frontend).
 3. **Kopplung in der App:** gleicher Weg wie im Bot (Steam-Login im Tauri-Fenster, Rücksprung auf `app.playrust.com` abfangen), aber ohne Piscord. Zu prüfen im Spike, ob Tauri die Umleitung genauso abfangen kann.
 4. **Build-Werkzeuge:** Für Tauri braucht der Build die Rust-Toolchain (lokal unter Windows oder nur in CI).
-5. **Server ohne Piscord:** Was ersetzt Kanäle, Karten und Alarm-Pushes, wenn kein Piscord angebunden ist? Vorschlag: Der Server führt Ereignisse und Zustände selbst (API), Apps zeigen sie und benachrichtigen lokal; Handy-Push gibt es dann nur über Piscord.
+5. ~~Server ohne Piscord~~ entschieden 2026-12-10 (Patrick):
+   - **Der Server führt den Stand selbst:** Ereignisse (Alarme, Team, Timer, Tracker) und Zustände (Info, Team, Geräte, Karte) liegen in seiner Datenbank und sind über seine API abrufbar, live per WebSocket.
+   - **Die Apps zeigen und benachrichtigen:** Was in Piscord Karten in Kanälen sind, sind in der App die Ansichten. Alarme kommen als Windows-Benachrichtigung und Sprachausgabe.
+   - **Piscord ist ein Abnehmer unter mehreren:** Mit `RC_PISCORD_URL` gehen dieselben Ereignisse wie heute in die Kanäle. Ohne Piscord entfallen Kanäle und Befehle im Chat.
+   - **Handy-Push nur über Piscord.** Kein eigener Push-Dienst.
+   - **Befehle im Spiel bleiben** (`!time`, `!timer` im Teamchat): Sie laufen über Rust+ und brauchen kein Piscord.
 
 ## Vorgemerkt in Piscord (Patrick, 2026-12-06: später, erst rust-companion)
 
@@ -184,4 +189,4 @@ Folgepunkte aus PSC-0014 (Details in Piscords `docs/specs/PSC-0014-bot-paket.md`
 
 - ~~Lizenz~~ entschieden 2026-12-07: MIT (`LICENSE`); kein RustPlusPlus-Code (GPL-3.0) übernehmen, sonst müsste das Projekt GPL werden.
 - Mehrere Rust-Server/Accounts pro Piscord-Server von Anfang an?
-- ~~Desktop-App (Phase 4): Zeitpunkt, Architektur, Stack, Team-Marker, Repo, Server-Erkennung, Plattform, Weg App ↔ Server, Piscord optional~~ entschieden 2026-12-09, siehe Phase 4. Anmeldung am Server entschieden 2026-12-10 (Phase 4, Punkt 1). Neu offen: Betrieb ohne Piscord (Phase 4, Punkt 5).
+- ~~Desktop-App (Phase 4): Zeitpunkt, Architektur, Stack, Team-Marker, Repo, Server-Erkennung, Plattform, Weg App ↔ Server, Piscord optional~~ entschieden 2026-12-09, siehe Phase 4. Anmeldung am Server entschieden 2026-12-10 (Phase 4, Punkt 1). Betrieb ohne Piscord entschieden 2026-12-10 (Phase 4, Punkt 5). Offen bleiben Sidecar, Kopplung in der App und Build-Werkzeuge (Punkte 2 bis 4).
