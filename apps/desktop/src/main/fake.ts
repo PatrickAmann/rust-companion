@@ -10,7 +10,8 @@ import {
   type RustPlusPush,
   type RustPlusRelay,
 } from '@rust-companion/core/rustplus/ports.js';
-import { encodeRays, samplePositions, SKY_SAMPLE, type RaySample } from './camera-rays.js';
+import { packRay, samplePattern, SKY_RAY } from './camera-rays.js';
+import { encodeRays, sampleScene } from './camera-rays-encode.js';
 import { probeMapImage } from './probe-image.js';
 import type { ReleaseSource } from './update.js';
 
@@ -53,14 +54,22 @@ export const FAKE_DEVICES = [
 ] as const;
 
 /**
- * Probe-Kameras (Kennung → `controlFlags`): eine feste, eine schwenkbare und ein Geschütz (Fadenkreuz).
+ * Probe-Kameras (Kennung → `controlFlags`): eine feste, eine schwenkbare (Maus + Feuern, wie eine echte PTZ-Kamera
+ * laut RustPlusApi) und ein Geschütz (Maus, Feuern, Nachladen, Fadenkreuz).
  * Die Kennungen sind erfunden; jede andere beantwortet das Probe-Relay mit `not_found`.
  */
-export const FAKE_CAMERAS: Record<string, number> = { PROBE1: 0, PROBEPTZ: 2, PROBETURM: 2 | 8 | 16 | 32 };
+export const FAKE_CAMERAS: Record<string, number> = { PROBE1: 0, PROBEPTZ: 2 | 8, PROBETURM: 2 | 8 | 16 | 32 };
 export const FAKE_CAMERA_SIZE = { width: 160, height: 90 };
-/** Abstand der Probe-Broadcasts und Anteil des Bildes je Broadcast (ein ganzes Bild in rund 0,7 s) */
+/** Abstand der Probe-Broadcasts und Anteil des Abtastkreises je Broadcast (ein ganzes Bild in rund 0,7 s) */
 const FAKE_RAYS_MS = 120;
 const FAKE_RAYS_PARTS = 6;
+/** Kamera-Protokoll des Probe-Relays: darunter lehnt es wie ein echter Server mit `update_app` ab */
+export const FAKE_CAMERA_VERSION = 1;
+/** Baum-Zellen (Nummer, Stand), die das Probe-Relay nach einem Abo schickt, solange die App sie nicht als bekannt meldet */
+export const FAKE_TREE_CELLS = [
+  { index: 815, version: 3 },
+  { index: 816, version: 1 },
+] as const;
 
 /** Zählwerk der Probe-Kameras (für Tests: jedes Abo muss wieder abbestellt sein) */
 export interface FakeCameraState {
@@ -77,21 +86,27 @@ export interface FakeCameraState {
   fired: number;
   pan: { x: number; y: number };
   zoom: number;
+  /** `version` des letzten `cameraSubscribe` (`null`: noch keines) */
+  version: number | null;
+  /** Abos, die an der Version gescheitert sind (`update_app`) */
+  outdated: number;
+  /** Zahl der im letzten `cameraSubscribe` als bekannt gemeldeten Baum-Zellen */
+  knownTreeCells: number;
+  /** Gesendete Broadcasts `cameraTrees` */
+  trees: number;
 }
 
 /** Ein Strahl des Probe-Bildes: Himmel, gekachelter Boden und ein wandernder Pfeiler; Schwenk und Zoom verschieben es */
-function probeRay(x: number, y: number, t: number, pan: { x: number; y: number }, zoom: number): RaySample {
+function probeRay(x: number, y: number, t: number, pan: { x: number; y: number }, zoom: number): number {
   const { width, height } = FAKE_CAMERA_SIZE;
   const horizon = height * 0.45 + pan.y;
-  const pillar = (((t / 40 - pan.x) % width) + width) % width;
-  if (Math.abs(x - pillar) < 3 * zoom && y < horizon + 22 * zoom && y > horizon - 14) {
-    return { distance: 200, alignment: 60, material: 7 };
-  }
-  if (y >= horizon) return SKY_SAMPLE;
-  const depth = (horizon - y) / Math.max(1, horizon);
+  const pillar = (((t / 250 - pan.x) % width) + width) % width;
+  if (Math.abs(x - pillar) < 3 * zoom && y < horizon + 22 * zoom && y > horizon - 14) return packRay(200, 60, 7);
+  if (y >= horizon) return SKY_RAY;
+  const depth = Math.min(1, (horizon - y) / Math.max(1, horizon));
   const cell = 14 * zoom;
   const odd = (Math.floor((x + pan.x + 10_000) / cell) + Math.floor((y - pan.y + 10_000) / (cell / 2))) % 2 === 0;
-  return { distance: Math.round(900 - 800 * depth), alignment: Math.round(22 + 40 * depth), material: odd ? 5 : 3 };
+  return packRay(Math.round(900 - 800 * depth), Math.round(22 + 40 * depth), odd ? 5 : 3);
 }
 
 const LOGIN_PAGE = `<!doctype html><html lang="de"><meta charset="utf-8"><title>Probe-Anmeldung</title>
@@ -356,6 +371,10 @@ export async function createFakePorts(
     fired: 0,
     pan: { x: 0, y: 0 },
     zoom: 1,
+    version: null,
+    outdated: 0,
+    knownTreeCells: 0,
+    trees: 0,
   };
 
   const relay: RustPlusRelay = {
@@ -370,23 +389,22 @@ export async function createFakePorts(
         rays = undefined;
         cam.active = null;
       };
+      /** Wie der Server: Strahlen in der Reihenfolge des Abtastmusters, bereichskodiert (sonst „stored“) */
       const sendRays = () => {
-        const { width, height } = FAKE_CAMERA_SIZE;
-        const positions = samplePositions(width, height);
-        const count = Math.ceil((width * height) / FAKE_RAYS_PARTS);
-        const samples: RaySample[] = [];
+        const pattern = samplePattern(FAKE_CAMERA_SIZE.width, FAKE_CAMERA_SIZE.height);
+        const count = Math.ceil(pattern.cycleLength / FAKE_RAYS_PARTS);
         const t = now();
-        for (let k = 0; k < count; k++) {
-          const at = ((offset + k) % (width * height)) * 2;
-          samples.push(probeRay(positions[at]!, positions[at + 1]!, t, cam.pan, cam.zoom));
-        }
         const sampleOffset = offset;
-        offset = (offset + count) % (width * height);
+        const samples = sampleScene(pattern, sampleOffset, count, (x, y) => probeRay(x, y, t, cam.pan, cam.zoom));
+        offset = (offset + count) % pattern.cycleLength;
         self.broadcast({
           cameraRays: {
             verticalFov: 65,
             sampleOffset,
-            rayData: encodeRays(samples),
+            sampleCount: count,
+            sampleJitter: 0,
+            jitterSeed: 0,
+            rayData: encodeRays(samples, sampleOffset, pattern),
             distance: 250,
             // wie im Spiel können Spielernamen dabei sein; die App zeigt und speichert sie nicht
             entities: [
@@ -457,10 +475,33 @@ export async function createFakePorts(
             return { success: {} };
           }
           if ('cameraSubscribe' in body) {
-            const id = String((body.cameraSubscribe as { cameraId?: unknown }).cameraId ?? '');
+            const ask = body.cameraSubscribe as { cameraId?: unknown; version?: unknown; knownTreeCells?: unknown };
+            const id = String(ask.cameraId ?? '');
+            const version = Number(ask.version ?? 0);
+            cam.version = version;
+            // wie der Server: erst die Version, dann die Kennung
+            if (!(version >= FAKE_CAMERA_VERSION)) {
+              cam.outdated++;
+              throw new RustPlusError('UNAVAILABLE', 'Relay-Fehler: {"error":"update_app"}');
+            }
             const flags = Object.hasOwn(FAKE_CAMERAS, id) ? FAKE_CAMERAS[id] : undefined;
             if (flags === undefined) throw new RustPlusError('UNAVAILABLE', 'Relay-Fehler: {"error":"not_found"}');
             cam.subscribes++;
+            // Baum-Zellen, die die App nicht als bekannt meldet (`Nummer << 32 | Stand`), kommen als Broadcast
+            const known = new Set(
+              (Array.isArray(ask.knownTreeCells) ? (ask.knownTreeCells as unknown[]) : []).map((c) => String(c)),
+            );
+            cam.knownTreeCells = known.size;
+            const cells = FAKE_TREE_CELLS.filter(
+              (c) => !known.has(((BigInt(c.index) << 32n) | BigInt(c.version)).toString()),
+            );
+            if (cells.length > 0) {
+              setTimeout(() => {
+                if (closed || cam.active !== id) return;
+                cam.trees++;
+                self.broadcast({ cameraTrees: { cellSize: 100, gridSize: 40, radius: 500, cells } });
+              }, 5).unref();
+            }
             // ein erneutes Abo derselben Kamera ist das Erneuern; ein anderes verdrängt das bestehende
             if (cam.active !== null && cam.active !== id) cam.replaced++;
             if (cam.active !== id) {
@@ -474,7 +515,14 @@ export async function createFakePorts(
               setTimeout(() => void (rays && sendRays()), 10).unref();
             }
             return {
-              cameraSubscribeInfo: { ...FAKE_CAMERA_SIZE, nearPlane: 0.1, farPlane: 250, controlFlags: flags },
+              cameraSubscribeInfo: {
+                ...FAKE_CAMERA_SIZE,
+                nearPlane: 0.1,
+                farPlane: 250,
+                controlFlags: flags,
+                // der Server gewährt höchstens, was er kann (ohne Rust-Premium: 1)
+                version: Math.min(version, FAKE_CAMERA_VERSION),
+              },
             };
           }
           if ('cameraUnsubscribe' in body) {

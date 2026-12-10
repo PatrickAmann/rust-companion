@@ -9,3 +9,4 @@ docs
 release
 out
 .data
+test/fixtures

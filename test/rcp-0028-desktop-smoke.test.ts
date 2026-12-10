@@ -298,6 +298,10 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
           fired: number;
           pan: { x: number; y: number };
           zoom: number;
+          version: number | null;
+          outdated: number;
+          knownTreeCells: number;
+          trees: number;
         }>('window.rc.probe("state").then((s) => s.cameras)');
       const camIdle = async () => {
         const t0 = Date.now();
@@ -372,6 +376,9 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
         await cdp.eval('document.querySelectorAll("[data-testid=camera-live] [data-testid=skeleton]").length'),
       ).toBe(0);
       expect(await camState()).toMatchObject({ active: 'PROBE1', replaced: 0 });
+      // RCP-0040: die App verlangt Version 1 (das Probe-Relay lehnt wie ein echter Server alles darunter ab);
+      // die Baum-Zellen kamen einmal und zählen nicht ins Bild
+      expect(await camState()).toMatchObject({ version: 1, outdated: 0, knownTreeCells: 0, trees: 1 });
       // das Bild bewegt sich (der Pfeiler wandert)
       const snap = () =>
         cdp.eval<string>(
@@ -406,6 +413,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const steered = await camState();
       expect(steered.inputs).toBeLessThanOrEqual(4);
       expect(steered).toMatchObject({ primary: 0, fired: 0, zoom: 1 });
+      // dieselbe Verbindung: die App meldet dem Server die Baum-Zellen als bekannt, er schickt sie nicht noch einmal
+      expect(steered).toMatchObject({ version: 1, outdated: 0, knownTreeCells: 2, trees: 1 });
       await shot('kamera-ptz');
 
       // Geschütz: nur Ansicht, keine Steuerung

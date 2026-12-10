@@ -1,4 +1,4 @@
-// Aufzeichnung echter Kamera-Broadcasts zum Prüfen des Dekodierers (RCP-0036). Nur für die Entwicklung: der
+// Aufzeichnung echter Kamera-Broadcasts zum Prüfen des Dekodierers (RCP-0036, Felder nach RCP-0040). Nur für die Entwicklung: der
 // Hauptprozess schaltet sie nur ungepackt mit `RC_DESKTOP_CAMERA_RECORD=1` ein. Eine Datei je Abo im Datenordner
 // (`camera-recordings/`), eine JSON-Zeile je Eintrag. Kennung der Kamera, Servername, Namen und Positionen von
 // Spielern stehen nicht darin (nur die Zahl der gemeldeten Objekte je Art). Das Bild selbst zeigt, was die Kamera
@@ -6,7 +6,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Log } from '@rust-companion/core/log.js';
-import { applyRays, createRayImage, validSize, type RayImage } from './camera-rays.js';
+import { applyRays, createRayImage, RayDataError, validSize, type RayImage } from './camera-rays.js';
 import type { CameraRecord } from './cameras.js';
 
 /** Höchstens so viele Broadcasts und Bytes je Datei; danach endet die Aufzeichnung dieses Abos */
@@ -46,12 +46,17 @@ export function createCameraRecorder(dir: string, now: () => number, log: Log): 
 }
 
 /**
- * Spielt eine Aufzeichnung ab: liefert das Bild nach allen Broadcasts (oder nach den ersten `limit`).
- * `undefined`, wenn die Datei nicht mit brauchbaren Maßen beginnt. Zum Vergleichen mit dem Spiel und für Tests.
+ * Spielt eine Aufzeichnung ab: liefert das Bild nach allen Broadcasts (oder nach den ersten `limit`) und die Zahl der
+ * Broadcasts, die sich nicht lesen ließen (`bad`). `undefined`, wenn die Datei nicht mit brauchbaren Maßen beginnt.
+ * Zum Vergleichen mit dem Spiel und für Tests.
  */
-export function replayRecording(text: string, limit = Infinity): { image: RayImage; rays: number } | undefined {
+export function replayRecording(
+  text: string,
+  limit = Infinity,
+): { image: RayImage; rays: number; bad: number } | undefined {
   let image: RayImage | undefined;
   let rays = 0;
+  let bad = 0;
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let entry: Record<string, unknown>;
@@ -64,9 +69,19 @@ export function replayRecording(text: string, limit = Infinity): { image: RayIma
       if (image || !validSize(entry.width, entry.height)) continue;
       image = createRayImage(entry.width as number, entry.height as number);
     } else if (entry.t === 'rays' && image && rays < limit && typeof entry.rayData === 'string') {
-      applyRays(image, Number(entry.sampleOffset ?? 0), new Uint8Array(Buffer.from(entry.rayData, 'base64')));
       rays++;
+      try {
+        applyRays(
+          image,
+          Number(entry.sampleOffset ?? 0),
+          new Uint8Array(Buffer.from(entry.rayData, 'base64')),
+          typeof entry.sampleCount === 'number' ? entry.sampleCount : undefined,
+        );
+      } catch (e) {
+        if (!(e instanceof RayDataError)) throw e;
+        bad++;
+      }
     }
   }
-  return image && { image, rays };
+  return image && { image, rays, bad };
 }

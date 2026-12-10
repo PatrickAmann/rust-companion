@@ -1,19 +1,26 @@
 // RCP-0036: Kameras der Desktop-App (Liste, ein Abo zur Zeit, Bild, Steuerung) mit gestelltem Server und eigener Uhr.
+// RCP-0040: derselbe Ablauf im Kamera-Protokoll Version 1 (Version im Abo, neue Form der Strahlen, Baum-Zellen,
+// Fehlercodes); die Strahlen der Tests sind unverdichtet („stored“), der Dekodierer selbst steht in
+// `rcp-0040-kamera-strahlen.test.ts`.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { registerBridge } from '../apps/desktop/src/main/bridge.js';
 import { createCameraRecorder, replayRecording } from '../apps/desktop/src/main/camera-record.js';
-import { applyRays, createRayImage, encodeRays, type RaySample } from '../apps/desktop/src/main/camera-rays.js';
+import { encodeRays, encodeStored, sampleScene } from '../apps/desktop/src/main/camera-rays-encode.js';
+import { applyRays, createRayImage, isComplete, packRay, samplePattern } from '../apps/desktop/src/main/camera-rays.js';
 import {
+  BAD_RAYS_SHOWN,
   CAMERA_LIMIT,
+  CAMERA_VERSION,
   controlsOf,
   createCameras,
   explain,
   fileThumbCache,
   INPUT_MS,
   isCameraId,
+  PAN_FLAGS,
   RAYS_MAX_BYTES,
   RENEW_MS,
   RETRY_MS,
@@ -21,11 +28,12 @@ import {
   SUBSCRIBE_BURST,
   SWITCH_QUIET_MS,
   thumbKey,
+  TREE_CELLS_MAX,
   VIEW_TIMEOUT_MS,
   type CameraRecord,
   type ThumbCache,
 } from '../apps/desktop/src/main/cameras.js';
-import { createFakePorts, FAKE_CAMERA_SIZE } from '../apps/desktop/src/main/fake.js';
+import { createFakePorts, FAKE_CAMERA_SIZE, FAKE_TREE_CELLS } from '../apps/desktop/src/main/fake.js';
 import type { Store } from '../apps/desktop/src/main/settings.js';
 import { CHANNELS } from '../apps/desktop/src/shared/api.js';
 import { RustPlusError } from '../packages/core/src/rustplus/ports.js';
@@ -46,9 +54,12 @@ const tmp = () => {
   return d;
 };
 
-/** Ein ganzes Bild in einer Farbe (Material bei voller Helligkeit) */
+/**
+ * Ein ganzes Bild in einer Farbe (Material bei voller Helligkeit): ein ganzer Abtastkreis ab Stelle 0, unverdichtet
+ * („stored“: eine 1, dann 3 Bytes je Strahl). Die ersten `1 + 3 * n` Bytes sind ein gültiger Broadcast mit n Strahlen.
+ */
 const fullImage = (material: number, w = W, h = H): Uint8Array =>
-  encodeRays(Array.from({ length: w * h }, (): RaySample => ({ distance: 10, alignment: 63, material })));
+  encodeStored(new Array<number>(samplePattern(w, h).cycleLength).fill(packRay(10, 63, material)));
 
 /** Gestellter Spielserver: ein Abo je Verbindung, zählt mit */
 class Model {
@@ -61,6 +72,10 @@ class Model {
   buttons: unknown[] = [];
   /** Antwortet auf `cameraSubscribe` ohne `cameraSubscribeInfo` */
   noInfo = false;
+  /** Version, die der Server gewährt; `undefined`: er nennt keine (alter Server), `'asked'`: die verlangte */
+  grants: number | undefined | 'asked' = 'asked';
+  /** Jedes empfangene `cameraSubscribe` */
+  subs: { cameraId?: unknown; version?: unknown; knownTreeCells?: unknown; skipRays?: unknown }[] = [];
   log: string[] = [];
   active: string | null = null;
   /** Abos, die ein anderes verdrängt haben, ohne dass vorher abbestellt wurde */
@@ -78,16 +93,29 @@ class Model {
   }
   async request(body: Record<string, unknown>): Promise<Record<string, unknown>> {
     if ('cameraSubscribe' in body) {
-      const id = String((body.cameraSubscribe as { cameraId: string }).cameraId);
+      const ask = body.cameraSubscribe as Model['subs'][number];
+      this.subs.push(ask);
+      const id = String(ask.cameraId);
       this.log.push(`sub ${id}`);
       await this.gates.shift()?.wait;
       const error = this.fail?.('sub', id);
       if (error) throw error;
+      // wie ein echter Server ab Build 27096015: ohne Version 1 gibt es kein Bild
+      if (!(Number(ask.version ?? 0) >= 1)) throw relayError('update_app');
       if (!(id in this.flags)) throw relayError('not_found');
       if (this.active !== null && this.active !== id) this.replaced++;
       this.active = id;
       if (this.noInfo) return {};
-      return { cameraSubscribeInfo: { ...this.size, nearPlane: 0.1, farPlane: 250, controlFlags: this.flags[id] } };
+      const version = this.grants === 'asked' ? Math.min(Number(ask.version), 1) : this.grants;
+      return {
+        cameraSubscribeInfo: {
+          ...this.size,
+          nearPlane: 0.1,
+          farPlane: 250,
+          controlFlags: this.flags[id],
+          ...(version === undefined ? {} : { version }),
+        },
+      };
     }
     if ('cameraUnsubscribe' in body) {
       this.log.push('unsub');
@@ -172,8 +200,10 @@ function setup(opts: { thumbs?: ThumbCache; record?: (e: CameraRecord) => void; 
 
 // [AK kein Feuern] Über alle Abläufe dieser Datei (Schwenken, Umschalten, Fehler, Erneuern, Schließen): jedes
 // `cameraInput`, das den gestellten Server erreicht, trägt `buttons === 0`.
+// [RCP-0040] Ebenso: jedes `cameraSubscribe` verlangt genau Version 1 und nie `skipRays`.
 afterEach(() => {
   for (const model of Model.all.splice(0)) {
+    expect(model.subs.every((ask) => ask.version === CAMERA_VERSION && ask.skipRays === undefined)).toBe(true);
     expect(model.buttons.every((b) => b === 0)).toBe(true);
     expect(model.log.filter((l) => l.startsWith('input')).every((l) => l.startsWith('input 0 '))).toBe(true);
   }
@@ -370,7 +400,7 @@ describe('RCP-0036 Abo', () => {
     await cams.idle();
     expect(model.count('sub')).toBe(3);
 
-    expect(explain(relayError('access_denied'))).toBe('Kein Zugriff auf diese Kamera.');
+    expect(explain(relayError('permission_denied'))).toBe('Kein Zugriff auf diese Kamera.');
     expect(explain(relayError('rate_limit'))).toBe('Der Server lässt gerade kein weiteres Kamerabild zu.');
     expect(explain(relayError('too_many_subscribers'))).toBe('Der Server lässt gerade kein weiteres Kamerabild zu.');
     expect(explain(relayError('etwas <b>anderes</b>'))).toBe('Der Server lehnt die Kamera ab (etwas <b>anderes</b>).');
@@ -563,10 +593,22 @@ describe('RCP-0036 Bild und Speicher', () => {
     cams.broadcast({ cameraRays: { sampleOffset: 0, rayData: 'text' } });
     cams.broadcast({ cameraRays: { sampleOffset: 0, rayData: [1, 2, 3] } });
     cams.broadcast({ cameraRays: { sampleOffset: 0, rayData: new Uint8Array(RAYS_MAX_BYTES + 1) } });
-    cams.broadcast({ cameraRays: { sampleOffset: -5, rayData: fullImage(1) } });
+    // unbekannte Form, bereichskodiert ohne Zahl der Strahlen, unmögliche Zahl, krumme Länge, Rauschen
+    cams.broadcast({ cameraRays: { sampleOffset: 0, rayData: Uint8Array.from([2, 0, 0, 0]) } });
+    cams.broadcast({ cameraRays: { sampleOffset: 0, rayData: Uint8Array.from([0, 1, 2, 3, 4, 5, 6, 7]) } });
+    cams.broadcast({ cameraRays: { sampleOffset: 0, sampleCount: 100_000, rayData: fullImage(1) } });
+    cams.broadcast({ cameraRays: { sampleOffset: 0, sampleCount: 1.5, rayData: fullImage(1) } });
+    cams.broadcast({ cameraRays: { sampleOffset: 0, rayData: fullImage(1).subarray(0, 30) } });
+    cams.broadcast({ cameraRays: { sampleOffset: 0, sampleCount: 160, rayData: new Uint8Array(4000).fill(0x5a, 1) } });
     cams.broadcast({ cameraRays: null });
     cams.broadcast({ teamChanged: {} });
-    expect(cams.frame('main', 0)).toMatchObject({ state: 'connecting', image: null, seq: 0 });
+    // nichts davon ändert das Bild; nach mehreren unlesbaren Broadcasts in Folge sagt die Live-Ansicht es
+    expect(cams.frame('main', 0)).toMatchObject({
+      state: 'stalled',
+      text: 'Bilddaten nicht lesbar',
+      image: null,
+      seq: 0,
+    });
     // `sampleOffset` 0 lässt Protobuf weg
     cams.broadcast({ cameraRays: { rayData: Buffer.from(fullImage(7)) } });
     expect(cams.frame('main', 0).seq).toBe(1);
@@ -647,14 +689,25 @@ describe('RCP-0036 Bild und Speicher', () => {
     add('GEHEIM1');
     cams.open('main', RELAY, 'GEHEIM1');
     await cams.idle();
-    const data = fullImage(6);
-    for (const part of [data.subarray(0, 100), data.subarray(99)]) {
+    // zwei Broadcasts, wie sie ein Server schickt: bereichskodiert mit Zahl der Strahlen, der zweite ab Stelle 100
+    const pattern = samplePattern(W, H);
+    const scene = (x: number, y: number) => packRay(100 + x + 2 * y, 40 + (x % 3), 6);
+    const parts = [
+      { sampleOffset: 0, sampleCount: 100 },
+      { sampleOffset: 100, sampleCount: 60 },
+    ].map((part) => ({
+      ...part,
+      rayData: encodeRays(sampleScene(pattern, part.sampleOffset, part.sampleCount, scene), part.sampleOffset, pattern),
+    }));
+    expect(parts.map((part) => part.rayData[0])).toEqual([0, 0]);
+    for (const part of parts) {
       cams.broadcast({
         cameraRays: {
           verticalFov: 65,
-          sampleOffset: 0,
           distance: 250,
-          rayData: part,
+          sampleJitter: 0.5,
+          jitterSeed: 4711,
+          ...part,
           entities: [
             { entityId: 1, type: 'Player', name: 'Fremder Spieler', position: { x: 12.5, y: 3, z: 99.25 } },
             { entityId: 2, type: 'Tree', position: { x: 1, y: 2, z: 3 } },
@@ -670,8 +723,17 @@ describe('RCP-0036 Bild und Speicher', () => {
       .trim()
       .split('\n')
       .map((l) => JSON.parse(l) as Record<string, unknown>);
-    expect(lines[0]).toMatchObject({ t: 'info', width: W, height: H, controlFlags: 0, farPlane: 250 });
-    expect(lines[1]).toMatchObject({ t: 'rays', sampleOffset: 0, verticalFov: 65, entities: { Player: 1, Tree: 2 } });
+    expect(lines[0]).toMatchObject({ t: 'info', width: W, height: H, controlFlags: 0, farPlane: 250, version: 1 });
+    expect(lines[1]).toMatchObject({
+      t: 'rays',
+      sampleOffset: 0,
+      sampleCount: 100,
+      sampleJitter: 0.5,
+      jitterSeed: 4711,
+      verticalFov: 65,
+      entities: { Player: 1, Tree: 2 },
+    });
+    expect(lines[2]).toMatchObject({ t: 'rays', sampleOffset: 100, sampleCount: 60 });
     // die Live-Ansicht erfährt nur die Zahl der Spieler
     expect(cams.frame('main', 0)).toMatchObject({ players: 1 });
     expect(
@@ -684,26 +746,41 @@ describe('RCP-0036 Bild und Speicher', () => {
     expect(files[0]).not.toContain('GEHEIM1');
     // abspielen ergibt dasselbe Bild wie direktes Dekodieren
     const direct = createRayImage(W, H);
-    applyRays(direct, 0, data.subarray(0, 100));
-    applyRays(direct, 0, data.subarray(99));
+    for (const part of parts) applyRays(direct, part.sampleOffset, part.rayData, part.sampleCount);
+    expect(isComplete(direct)).toBe(true);
     const replayed = replayRecording(text)!;
-    expect(replayed.rays).toBe(2);
+    expect(replayed).toMatchObject({ rays: 2, bad: 0 });
     expect(Buffer.from(replayed.image.rgba).equals(Buffer.from(direct.rgba))).toBe(true);
+    // eine verfälschte Zeile zählt als unlesbar, statt das Abspielen abzubrechen
+    const broken = text.replace(/"sampleCount":100/, '"sampleCount":99999');
+    expect(replayRecording(broken)).toMatchObject({ rays: 2, bad: 1 });
     expect(replayRecording('kein json\n{"t":"rays"}')).toBeUndefined();
     expect(logs.join('\n')).toContain('Kamera-Aufzeichnung');
   });
 });
 
 describe('RCP-0036 Steuerung', () => {
-  it('[AK Steuerung] Positivliste: schwenkbar ist nur, was genau „Maus“ meldet; alles andere nur ansehen', () => {
+  it('[AK Steuerung] Positivliste: schwenkbar sind genau „Maus“ (2) und „Maus + Feuern“ (10, echte PTZ-Kamera); alles andere nur ansehen', () => {
+    // RCP-0040: 10 meldet laut RustPlusApi eine echte PTZ-Kamera (das Feuern-Bit ist ihr Zoom); die Liste nennt
+    // exakte Werte, keine Bits
+    expect(PAN_FLAGS).toEqual([2, 10]);
     expect(controlsOf(2)).toEqual({ pan: true, note: null });
+    expect(controlsOf(2 | 8)).toEqual({ pan: true, note: null });
     expect(controlsOf(0)).toEqual({ pan: false, note: null });
     const view = { pan: false, note: 'Nur Ansicht: Die App schwenkt nur reine Kameras.' };
-    // Maus mit Sprinten/Ducken, mit Feuern, mit einem unbekannten Bit, Feuern allein, Drohne, Bewegung allein
-    for (const other of [2 | 4, 2 | 8, 2 | 64, 8, 1 | 2 | 4, 1, 4, 64, 1 << 20, -1 & ~48, 2 | 1024]) {
+    // Maus mit Sprinten/Ducken, mit einem unbekannten Bit, Feuern allein, Drohne (alt 7, neu 15), Bewegung allein,
+    // Maus + Feuern mit jedem weiteren Bit
+    for (const other of [2 | 4, 2 | 64, 8, 1 | 2 | 4, 1 | 2 | 4 | 8, 1, 4, 64, 1 << 20, -1 & ~48, 2 | 1024]) {
       expect(controlsOf(other), String(other)).toEqual(view);
     }
-    for (const turret of [32, 2 | 32, 2 | 8 | 16 | 32, 2 | 16, 16, 63, -1]) {
+    for (const more of [1 | 2 | 8, 2 | 4 | 8, 2 | 8 | 64, 2 | 8 | 1024, 2 | 8 | (1 << 20)]) {
+      expect(controlsOf(more), String(more)).toEqual(view);
+    }
+    // über alle kleinen Werte: schwenkbar sind genau die zwei der Liste
+    const pannable = [];
+    for (let flags = -8; flags < 4096; flags++) if (controlsOf(flags).pan) pannable.push(flags);
+    expect(pannable).toEqual([2, 10]);
+    for (const turret of [32, 2 | 32, 2 | 8 | 16 | 32, 2 | 16, 2 | 8 | 16, 2 | 8 | 32, 16, 63, -1]) {
       expect(controlsOf(turret), String(turret)).toEqual({
         pan: false,
         note: 'Nur Ansicht: Geschütze steuert die App nicht.',
@@ -814,9 +891,37 @@ describe('RCP-0036 Steuerung', () => {
     expect(model.log.filter((l) => l === 'unsub')).toEqual([]);
   });
 
+  it('[AK kein Feuern] echte PTZ-Kamera (Maus + Feuern): schwenkbar, aber nie mit einer Taste', async () => {
+    const { cams, model, add, run, rays } = setup();
+    model.flags.PTZ10 = 2 | 8;
+    add('PTZ10');
+    cams.open('main', RELAY, 'PTZ10');
+    await cams.idle();
+    rays();
+    expect(cams.frame('main', 0)).toMatchObject({ state: 'live', control: { pan: true }, note: null });
+    for (let i = 0; i < 12; i++) {
+      expect(cams.input('main', 2, -1).ok).toBe(true);
+      await run(100, 'main');
+    }
+    await run(INPUT_MS * 2, 'main');
+    expect(model.count('input')).toBeGreaterThan(2);
+    // das Feuern-Bit der Kamera ändert nichts: jede Meldung trägt nur die Blickrichtung
+    expect(model.buttons.length).toBe(model.count('input'));
+    expect(model.buttons.every((b) => b === 0)).toBe(true);
+    // wird die Kennung beim Erneuern zur Drohne mit Feuern-Bit (15), ist es vorbei
+    model.flags.PTZ10 = 1 | 2 | 4 | 8;
+    const sent = model.count('input');
+    await run(RENEW_MS + 1500, 'main');
+    expect(cams.frame('main', 0).control).toEqual({ pan: false });
+    expect(cams.input('main', 3, 3).ok).toBe(false);
+    await run(1000, 'main');
+    expect(model.count('input')).toBe(sent);
+  });
+
   it('[AK kein Feuern] Geschütz, Drohne und Kameras mit weiteren Bits: gar keine Eingabe', async () => {
     const { cams, model, add, run, rays } = setup();
-    model.flags.FEUER = 2 | 8;
+    // Drohne laut Quelle auf neuem Stand des Servers (Bewegung, Maus, Sprinten/Ducken, Feuern)
+    model.flags.FEUER = 1 | 2 | 4 | 8;
     model.flags.FREMD = 2 | 64;
     add('TURM', 'DROHNE', 'FEUER', 'FREMD');
     cams.open('main', RELAY, 'TURM');
@@ -859,13 +964,26 @@ describe('RCP-0036 Steuerung', () => {
       .join('\n');
     expect(code.match(/\bbuttons\b/g)).toHaveLength(1);
     // jede Anfrage an den Server im Kamera-Modul ist eine der drei bekannten
-    const requests = [...code.matchAll(/servers\.request\(([^)]*)\)/g)].map((m) => m[1]!.replace(/\s+/g, ' '));
+    const requests: string[] = [];
+    for (const m of code.matchAll(/servers\.request\(/g)) {
+      // bis zur schließenden Klammer des Aufrufs
+      const from = m.index + m[0].length;
+      let at = from;
+      for (let depth = 1; depth > 0; at++) depth += code[at] === '(' ? 1 : code[at] === ')' ? -1 : 0;
+      requests.push(code.slice(from, at - 1).replace(/\s+/g, ' '));
+    }
+    expect(requests).toHaveLength(5);
     expect([...new Set(requests)].sort()).toEqual([
       'body',
-      '{ cameraSubscribe: { cameraId: s.id } }',
-      '{ cameraSubscribe: { cameraId: t.id } }',
+      'subscribeBody(s.id, s.conn)',
+      'subscribeBody(t.id, conn)',
       '{ cameraUnsubscribe: {} }',
     ]);
+    // RCP-0040: genau eine Stelle baut ein `cameraSubscribe`, immer mit der festen Version, nie mit `skipRays`
+    expect(code.match(/cameraSubscribe:\s*\{/g)).toHaveLength(1);
+    expect(code).toMatch(/cameraSubscribe:\s*\{\s*cameraId: id,\s*version: CAMERA_VERSION,/);
+    expect(code).toContain('export const CAMERA_VERSION = 1;');
+    expect(code).not.toMatch(/skipRays/);
     expect(code).toMatch(/const body = inputBody\(s\.pend\.dx, s\.pend\.dy\);/);
     expect(code.match(/inputBody\(/g)).toHaveLength(1);
     // Oberfläche, Brücke, Preload und Typen kennen weder Tasten noch Zoom der Kamera
@@ -1192,8 +1310,197 @@ describe('RCP-0036 Brücke', () => {
   });
 });
 
+describe('RCP-0040 Kamera-Protokoll Version 1', () => {
+  it('[AK Version] jedes Abo und jedes Erneuern verlangt Version 1; die gewährte Version wird geprüft', async () => {
+    const { cams, model, add, run, rays, logs } = setup();
+    add('A');
+    cams.open('main', RELAY, 'A');
+    await cams.idle();
+    rays();
+    await run(RENEW_MS + 500, 'main');
+    expect(model.subs).toEqual([
+      { cameraId: 'A', version: 1 },
+      { cameraId: 'A', version: 1 },
+    ]);
+    rays();
+    expect(cams.frame('main', 0).state).toBe('live');
+    // der Server gewährt beim Erneuern plötzlich eine andere Version: Abo neu aufbauen, dann klarer Fehler statt Rauschen
+    model.grants = 2;
+    await run(RENEW_MS, 'main');
+    expect(model.log.slice(2)).toEqual(['sub A', 'unsub', 'sub A', 'unsub']);
+    expect(cams.frame('main', 0)).toMatchObject({
+      state: 'error',
+      text: 'Die App kennt dieses Kamera-Protokoll noch nicht (Version 2).',
+      image: null,
+    });
+    // Strahlen ohne Abo zählen nicht
+    rays();
+    expect(cams.frame('main', 0).image).toBeNull();
+    // frühestens nach 10 s erneut, derselbe Fehler steht einmal im Log
+    await run(RETRY_MS * 2 + 1000, 'main');
+    expect(logs.filter((l) => l.includes('Protokoll-Version 2 nicht unterstützt'))).toHaveLength(1);
+    // jeder Versuch endet mit dem Abbestellen: kein Abo bleibt hängen
+    expect(model.log.slice(-2)).toEqual(['sub A', 'unsub']);
+    expect(model.active).toBeNull();
+  });
+
+  it('[AK Version] unerwartete oder fehlende Version: abbestellt und verständlich gemeldet', async () => {
+    for (const [grants, text] of [
+      [undefined, 'Der Server spricht ein älteres Kamera-Protokoll, das die App nicht mehr kennt.'],
+      [0, 'Die App kennt dieses Kamera-Protokoll noch nicht (Version 0).'],
+      [2, 'Die App kennt dieses Kamera-Protokoll noch nicht (Version 2).'],
+      [3, 'Die App kennt dieses Kamera-Protokoll noch nicht (Version 3).'],
+      [1.5, 'Die App kennt dieses Kamera-Protokoll noch nicht (Version 1.5).'],
+    ] as const) {
+      const { cams, model, add } = setup();
+      model.grants = grants;
+      add('A');
+      cams.open('main', RELAY, 'A');
+      await cams.idle();
+      expect(model.log, String(grants)).toEqual(['sub A', 'unsub']);
+      expect(cams.frame('main', 0)).toMatchObject({ state: 'error', text, image: null });
+      expect(cams.input('main', 1, 1).ok).toBe(false);
+    }
+  });
+
+  it('[AK Fehlercodes] die Codes des Servers für ein Kamera-Abo in Worten', async () => {
+    const texts: Record<string, string> = {
+      update_app: 'Der Server verlangt ein neueres Kamera-Protokoll, als die App kennt.',
+      player_online: 'Kameras zeigt Rust+ nur, solange du nicht selbst auf dem Server im Spiel bist.',
+      no_player: 'Der Server findet deine Spielfigur nicht (weder wach noch schlafend).',
+      not_enabled: 'Kameras sind auf diesem Server abgeschaltet.',
+      server_error: 'Der Server kann gerade keine Kamerabilder liefern.',
+      invalid_id: 'Der Server nimmt diese Kennung nicht an.',
+      access_denied: 'Kein Zugriff: Die festen Kameras der Monumente gibt Rust+ nicht frei.',
+      not_found: 'Kamera nicht gefunden. Stimmt die Kennung?',
+    };
+    for (const [code, text] of Object.entries(texts)) expect(explain(relayError(code)), code).toBe(text);
+    // im Ablauf: abgelehnt heißt kein Abo, nichts abzubestellen, erneuter Versuch nach 10 s
+    const { cams, model, add, run } = setup();
+    add('A');
+    model.fail = (kind) => (kind === 'sub' ? relayError('player_online') : undefined);
+    cams.open('main', RELAY, 'A');
+    await cams.idle();
+    expect(cams.frame('main', 0)).toMatchObject({ state: 'error', text: texts.player_online });
+    expect(model.log).toEqual(['sub A']);
+    model.fail = undefined;
+    await run(RETRY_MS + 500, 'main');
+    expect(model.active).toBe('A');
+  });
+
+  it('[AK Strahlen] bereichskodierte Broadcasts mit `sampleCount` ergeben das Bild; unlesbare ändern es nicht', async () => {
+    const { cams, add, logs } = setup();
+    add('A');
+    cams.open('main', RELAY, 'A');
+    await cams.idle();
+    const pattern = samplePattern(W, H);
+    const scene = (x: number, y: number) => packRay(50 + 3 * x + y, 63, y < 4 ? 5 : 2);
+    const send = (sampleOffset: number, sampleCount: number, tamper?: (data: Uint8Array) => Uint8Array) => {
+      const data = encodeRays(sampleScene(pattern, sampleOffset, sampleCount, scene), sampleOffset, pattern);
+      expect(data[0]).toBe(0);
+      cams.broadcast({ cameraRays: { sampleOffset, sampleCount, rayData: tamper ? tamper(data) : data } });
+    };
+    send(0, 70);
+    expect(cams.frame('main', 0)).toMatchObject({ state: 'connecting', text: 'Bild wird aufgebaut', image: null });
+    // abgeschnitten: verworfen, einmal im Log
+    send(70, 90, (data) => data.subarray(0, data.length - 6));
+    send(70, 90, (data) => data.subarray(0, 3));
+    expect(cams.frame('main', 0)).toMatchObject({ state: 'connecting', seq: 1 });
+    expect(logs.filter((l) => l.startsWith('Kamerabild nicht lesbar'))).toHaveLength(1);
+    send(70, 90);
+    const f = cams.frame('main', 0);
+    expect(f).toMatchObject({ state: 'live', seq: 2 });
+    // Zeile 0 der Strahlen ist unten: oben Material 2, unten Material 5
+    expect([...f.image!.data.slice(0, 4)]).toEqual([76, 178, 255, 255]);
+    expect([...f.image!.data.slice((H - 1) * W * 4, (H - 1) * W * 4 + 4)]).toEqual([204, 153, 102, 255]);
+    // kommt nur noch Unlesbares, sagt die Live-Ansicht es; das letzte Bild bleibt, ein lesbarer Broadcast heilt
+    for (let i = 0; i < BAD_RAYS_SHOWN; i++) cams.broadcast({ cameraRays: { rayData: Uint8Array.from([9, 9]) } });
+    expect(cams.frame('main', 0)).toMatchObject({ state: 'stalled', text: 'Bilddaten nicht lesbar', seq: 2 });
+    expect(Buffer.from(cams.frame('main', 0).image!.data).equals(Buffer.from(f.image!.data))).toBe(true);
+    send(0, 10);
+    expect(cams.frame('main', 0)).toMatchObject({ state: 'live', seq: 3 });
+    expect(logs.filter((l) => l.startsWith('Kamerabild nicht lesbar'))).toHaveLength(1);
+  });
+
+  it('[AK Bäume] Baum-Zellen werden nur gemerkt und beim Erneuern als bekannt gemeldet; `cameraView` zählt nicht', async () => {
+    const { cams, model, add, run, rays, state } = setup();
+    add('A', 'B');
+    cams.open('main', RELAY, 'A');
+    await cams.idle();
+    rays();
+    const before = cams.frame('main', 0);
+    cams.broadcast({
+      cameraTrees: {
+        cellSize: 100,
+        gridSize: 40,
+        radius: 500,
+        cells: [
+          { index: 815, version: 3, trees: new Uint8Array(50), netIds: ['1', '2'] },
+          { index: 816, version: 1 },
+          // dieselbe Zelle neu: der neuere Stand gilt
+          { index: 815, version: 4 },
+          // `index` 0 und `version` 0 lässt Protobuf weg
+          {},
+          // unbrauchbar
+          { index: -1, version: 1 },
+          { index: 1.5, version: 1 },
+          { index: 7, version: 'x' },
+          { index: 2 ** 32, version: 1 },
+          null,
+          'zelle',
+        ],
+      },
+    });
+    cams.broadcast({ cameraTrees: { cells: 'keine Liste' } });
+    cams.broadcast({ cameraTrees: null });
+    cams.broadcast({ cameraView: { hour: 12.5, visibleEntities: [{ entityId: '5', name: 'Fremder Spieler' }] } });
+    // weder Bild noch Zähler noch Zustand ändern sich
+    expect(cams.frame('main', 0)).toMatchObject({ state: 'live', seq: before.seq, players: before.players });
+    await run(RENEW_MS + 500, 'main');
+    const cell = (index: number, version: number) => ((BigInt(index) << 32n) | BigInt(version)).toString();
+    expect(model.subs[1]).toEqual({ cameraId: 'A', version: 1, knownTreeCells: [cell(815, 4), cell(816, 1), '0'] });
+    // auch ein Wechsel der Kamera meldet sie (dieselbe Verbindung)
+    cams.open('main', RELAY, 'B');
+    await cams.idle();
+    expect((model.subs[2]!.knownTreeCells as string[]).length).toBe(3);
+    // neue Verbindung: der Server weiß nichts mehr, die App meldet nichts
+    state.conn = 2;
+    cams.connected();
+    await cams.idle();
+    expect(model.subs.at(-1)).toEqual({ cameraId: 'B', version: 1 });
+    // Zellen ohne Abo oder von einer anderen Verbindung zählen nicht
+    cams.close('main');
+    await cams.idle();
+    cams.broadcast({ cameraTrees: { cells: [{ index: 1, version: 1 }] } });
+    cams.open('main', RELAY, 'A');
+    // der Vorrat für Abos ist nach vier Abos kurz leer
+    await run(1500, 'main');
+    expect(model.subs.at(-1)).toEqual({ cameraId: 'A', version: 1 });
+  });
+
+  it('[AK Bäume] die Liste bekannter Zellen bleibt begrenzt, auch wenn der Server ohne Ende Zellen schickt', async () => {
+    const { cams, model, add, run } = setup();
+    add('A');
+    cams.open('main', RELAY, 'A');
+    await cams.idle();
+    const flood = (from: number, count: number) =>
+      cams.broadcast({
+        cameraTrees: { cells: Array.from({ length: count }, (_, i) => ({ index: from + i, version: 1 })) },
+      });
+    flood(0, TREE_CELLS_MAX);
+    // ein Broadcast mit mehr Zellen, als die App je merkt: der Überhang wird nicht gelesen
+    flood(100_000, TREE_CELLS_MAX * 3);
+    for (let i = 0; i < 50; i++) flood(200_000 + i * 1000, 1000);
+    await run(RENEW_MS + 500, 'main');
+    const known = model.subs.at(-1)!.knownTreeCells as string[];
+    expect(known.length).toBeGreaterThan(0);
+    expect(known.length).toBeLessThanOrEqual(TREE_CELLS_MAX);
+    expect(new Set(known).size).toBe(known.length);
+  });
+});
+
 describe('RCP-0036 Probe-Kamera', () => {
-  it('[AK Probe] das Probe-Relay schickt Strahlen, die ein Bild ergeben; Schwenken ändert es; unbekannte Kennung scheitert', async () => {
+  it('[AK Probe] das Probe-Relay spricht Version 1: Strahlen ergeben ein Bild; Schwenken ändert es; unbekannte Kennung scheitert', async () => {
     const ports = await createFakePorts({ pushDelayMs: 1 });
     try {
       const got: Record<string, unknown>[] = [];
@@ -1201,28 +1508,55 @@ describe('RCP-0036 Probe-Kamera', () => {
         { serverId: 'probe-relay-1', token: 't', playerId: '1', playerToken: '2' },
         { status: () => {}, broadcast: (b) => void got.push(b) },
       );
-      await expect(conn.request({ cameraSubscribe: { cameraId: 'UNBEKANNT' } })).rejects.toThrow('not_found');
+      // wie ein echter Server: ohne Version 1 `update_app`, und zwar noch vor der Prüfung der Kennung
+      await expect(conn.request({ cameraSubscribe: { cameraId: 'PROBEPTZ' } })).rejects.toThrow('update_app');
+      await expect(conn.request({ cameraSubscribe: { cameraId: 'UNBEKANNT', version: 0 } })).rejects.toThrow(
+        'update_app',
+      );
+      expect(ports.probe.cameras()).toMatchObject({ subscribes: 0, active: null, outdated: 2 });
+      await expect(conn.request({ cameraSubscribe: { cameraId: 'UNBEKANNT', version: 1 } })).rejects.toThrow(
+        'not_found',
+      );
       expect(ports.probe.cameras()).toMatchObject({ subscribes: 0, active: null });
-      const info = await conn.request({ cameraSubscribe: { cameraId: 'PROBEPTZ' } });
-      expect(info.cameraSubscribeInfo).toMatchObject({ ...FAKE_CAMERA_SIZE, controlFlags: 2 });
+      const info = await conn.request({ cameraSubscribe: { cameraId: 'PROBEPTZ', version: 1 } });
+      // schwenkbar wie eine echte PTZ-Kamera: Maus + Feuern
+      expect(info.cameraSubscribeInfo).toMatchObject({ ...FAKE_CAMERA_SIZE, controlFlags: 10, version: 1 });
       const image = createRayImage(FAKE_CAMERA_SIZE.width, FAKE_CAMERA_SIZE.height);
+      const trees: unknown[] = [];
+      let ranged = 0;
       const paint = () => {
         for (const b of got.splice(0)) {
-          const r = b.cameraRays as { sampleOffset: number; rayData: Uint8Array };
-          applyRays(image, r.sampleOffset, r.rayData);
+          if (b.cameraTrees) {
+            trees.push(b.cameraTrees);
+            continue;
+          }
+          const r = b.cameraRays as { sampleOffset: number; sampleCount: number; rayData: Uint8Array };
+          if (r.rayData[0] === 0) ranged++;
+          applyRays(image, r.sampleOffset, r.rayData, r.sampleCount);
         }
       };
       const t0 = Date.now();
-      while (image.rgba.filter((_, i) => i % 4 === 3).some((a) => a === 0)) {
+      while (!isComplete(image)) {
         if (Date.now() - t0 > 5000) throw new Error('kein ganzes Bild');
         await sleep(50);
         paint();
       }
+      // bereichskodiert, wie vom Server
+      expect(ranged).toBeGreaterThan(0);
+      // die Baum-Zellen kamen einmal; als bekannt gemeldet, kommen sie beim Erneuern nicht wieder
+      expect(trees).toEqual([{ cellSize: 100, gridSize: 40, radius: 500, cells: [...FAKE_TREE_CELLS] }]);
+      const known = FAKE_TREE_CELLS.map((c) => ((BigInt(c.index) << 32n) | BigInt(c.version)).toString());
+      await conn.request({ cameraSubscribe: { cameraId: 'PROBEPTZ', version: 1, knownTreeCells: known } });
+      await sleep(100);
+      paint();
+      expect(trees).toHaveLength(1);
+      expect(ports.probe.cameras()).toMatchObject({ version: 1, knownTreeCells: 2, trees: 1, subscribes: 2 });
       // Himmel oben, Boden unten: mehrere Farben
       const colours = new Set<string>();
       for (let i = 0; i < image.rgba.length; i += 4) colours.add(image.rgba.slice(i, i + 3).join());
       expect(colours.size).toBeGreaterThan(4);
       expect(colours.has('208,230,252')).toBe(true);
+      expect([...image.rgba.slice(0, 3)]).toEqual([208, 230, 252]);
       const before = Buffer.from(image.rgba);
       await conn.request({ cameraInput: { buttons: 0, mouseDelta: { x: 3, y: 5 } } });
       await sleep(900);
@@ -1230,7 +1564,7 @@ describe('RCP-0036 Probe-Kamera', () => {
       const changed = image.rgba.reduce((n, v, i) => n + (v !== before[i] ? 1 : 0), 0);
       // deutlich mehr als der wandernde Pfeiler allein
       expect(changed).toBeGreaterThan(2000);
-      expect(ports.probe.cameras()).toMatchObject({ subscribes: 1, unsubscribes: 0, active: 'PROBEPTZ', inputs: 1 });
+      expect(ports.probe.cameras()).toMatchObject({ subscribes: 2, unsubscribes: 0, active: 'PROBEPTZ', inputs: 1 });
       await conn.request({ cameraUnsubscribe: {} });
       const rest = got.length;
       await sleep(300);

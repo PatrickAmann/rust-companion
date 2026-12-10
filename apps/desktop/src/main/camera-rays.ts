@@ -1,19 +1,25 @@
-// Bild einer Rust+-Kamera aus den Strahlen der Broadcasts `cameraRays` (`AppCameraRays.rayData`).
+// Bild einer Rust+-Kamera aus den Strahlen der Broadcasts `cameraRays` (`AppCameraRays.rayData`), Kamera-Protokoll
+// Version 1 (Rust-Server ab Build 27096015, Dezember 2026; RCP-0040).
 //
-// Das Verfahren (Reihenfolge der Bildpunkte, Entpacken der Strahlen, Farben) ist nach TypeScript übertragen aus
-// `camera.js` von rustplus.js 2.5.0 (https://github.com/liamcottle/rustplus.js), Copyright (c) Liam Cottle,
-// MIT-Lizenz: Lizenztext in `camera-rays.LICENSE` neben dieser Datei (derselbe Text liegt der App als
-// `proto/LICENSE-rustplus` bei). Statt `jimp` entsteht ein RGBA-Feld; ein Bild bleibt über die Broadcasts hinweg
-// bestehen, statt je Bild die letzten zehn Broadcasts neu zu rechnen.
+// Abtastmuster (`samplePattern`), Dekodierer (`decodeRays`: Bereichskodierer mit Nachbar-Vorhersage und die
+// unverdichtete Form „stored“) und Einfärbung sind nach TypeScript übertragen aus `SamplePattern.cs`,
+// `RayDataDecoder.cs` und `CameraRenderer.cs` von RustPlusApi (https://github.com/HandyS11/RustPlusApi, Ordner
+// `src/RustPlusApi.Camera`, Commit 0501b2a169d8e688b30c8fda545b0bbbee7d7e5d), Copyright (c) 2024 Clergue Valentin,
+// MIT-Lizenz: Lizenztext in `camera-rays.LICENSE-rustplusapi` neben dieser Datei. Die Farbtabelle stammt dort wie
+// hier aus `camera.js` von rustplus.js (Copyright (c) Liam Cottle, MIT, `camera-rays.LICENSE`).
 //
-// Nicht übernommen: `entities` (Spieler, Bäume) zeichnet auch das Original nicht ein.
+// Statt eines PNG entsteht ein RGBA-Feld, das über die Broadcasts hinweg bestehen bleibt. Die Daten kommen vom Server
+// und sind fremde Eingaben: was ein richtiger Kodierer nicht erzeugt, wirft `RayDataError`; jede Schleife ist durch
+// die Zahl der Strahlen begrenzt, und ein Broadcast wird erst ganz dekodiert, bevor er das Bild ändert.
+//
+// Nicht übernommen: Spieler (`entities`), Bäume (`cameraTrees`) und die Objekte der Version 2 (`cameraView`).
 
 /**
- * Größtes Bild, das die App rechnet (Bildpunkte); Rust+ meldet die Maße in `AppCameraInfo`. Bewusst knapp, bis die
- * Maße echter Kameras bekannt sind: ein Bild geht mit 4 Bytes je Bildpunkt über die Brücke (höchstens 410 kB).
+ * Größtes Bild, das die App rechnet (Bildpunkte); Rust+ meldet die Maße in `AppCameraInfo` (echte Kameras laut den
+ * Aufzeichnungen der Quelle: 320 × 180). Ein Bild geht mit 4 Bytes je Bildpunkt über die Brücke (höchstens 410 kB).
  */
 export const CAMERA_MAX_PIXELS = 320 * 320;
-/** Größte Kantenlänge (die Positionen stehen in einem `Int16Array`) */
+/** Größte Kantenlänge */
 export const CAMERA_MAX_SIDE = 1024;
 
 export interface RayImage {
@@ -22,6 +28,9 @@ export interface RayImage {
   /** RGBA, Zeile 0 oben; noch nicht empfangene Bildpunkte sind durchsichtig (0) */
   rgba: Uint8Array;
 }
+
+/** `rayData` ist nichts, was der Kodierer des Servers erzeugt (abgeschnitten, unbekannte Form, Werte außer Bereich) */
+export class RayDataError extends Error {}
 
 export function validSize(width: unknown, height: unknown): boolean {
   return (
@@ -37,66 +46,351 @@ export function validSize(width: unknown, height: unknown): boolean {
   );
 }
 
-/** Zufallsfolge des Originals (`IndexGenerator`), mit der Rust die Reihenfolge der Bildpunkte mischt */
-class IndexGenerator {
-  private state: number;
-  constructor(seed: number) {
-    this.state = seed | 0;
-    this.nextState();
-  }
-  nextInt(max: number): number {
-    let t = ((this.nextState() * (max | 0)) / 4294967295) | 0;
-    if (t < 0) t = max + t - 1;
-    return t | 0;
-  }
-  private nextState(): number {
-    let e = this.state;
-    const t = e;
-    e = (e ^ ((e << 13) | 0)) | 0;
-    e = (e ^ ((e >>> 17) | 0)) | 0;
-    e = (e ^ ((e << 5) | 0)) | 0;
-    this.state = e;
-    return t >= 0 ? t : 4294967295 + t - 1;
-  }
-}
+// ---- Abtastmuster (`SamplePattern.cs`, dort nach `RaycastSamplePositionsJob` des Servers) ----
 
-let cached: { width: number; height: number; positions: Int16Array } | undefined;
+const TILE_WIDTH = 4;
+const TILE_HEIGHT = 5;
+const PHASES = 20;
+const PHASE_X = [0, 2, 2, 0, 1, 3, 1, 3, 1, 3, 0, 2, 1, 3, 0, 2, 0, 1, 2, 3];
+const PHASE_Y = [0, 2, 0, 2, 1, 1, 3, 3, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 4];
 
 /**
- * Reihenfolge, in der der Server die Bildpunkte schickt: Paare (x, y), Zeile 0 unten. Gemischt mit festem
- * Startwert 1337 wie im Original; je Bildgröße einmal gerechnet (die letzte Größe bleibt gemerkt).
+ * Reihenfolge, in der der Server seine Strahlen wirft: Das Bild ist in Kacheln von 4 × 5 Bildpunkten geteilt, und
+ * jede von 20 Phasen besucht in jeder Kachel eine feste Stelle, Kachel für Kachel, zeilenweise. Die Broadcasts
+ * laufen diesen Kreis fortlaufend ab.
  */
-export function samplePositions(width: number, height: number): Int16Array {
-  if (cached && cached.width === width && cached.height === height) return cached.positions;
+export interface SamplePattern {
+  width: number;
+  height: number;
+  /** Kacheln je Zeile */
+  tilesX: number;
+  /** Kacheln im Bild, also Strahlen je Phase */
+  tilesPerPhase: number;
+  /** Länge des ganzen Kreises (`tilesPerPhase` × 20, samt Füllstellen) */
+  cycleLength: number;
+  /** Bildpunkt (`y * width + x`, Zeile 0 unten) je Stelle des Kreises; -1, wo eine Kachel über das Bild hinausragt */
+  pixels: Int32Array;
+}
+
+let cached: SamplePattern | undefined;
+
+/** Abtastmuster einer Bildgröße; je Größe einmal gerechnet (die letzte bleibt gemerkt) */
+export function samplePattern(width: number, height: number): SamplePattern {
+  if (cached && cached.width === width && cached.height === height) return cached;
   if (!validSize(width, height)) throw new RangeError('Bildgröße nicht unterstützt');
-  const positions = new Int16Array(width * height * 2);
-  for (let w = 0, y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      positions[w++] = x;
-      positions[w++] = y;
+  const tilesX = Math.floor((width + TILE_WIDTH - 1) / TILE_WIDTH);
+  const tilesPerPhase = tilesX * Math.floor((height + TILE_HEIGHT - 1) / TILE_HEIGHT);
+  const pixels = new Int32Array(tilesPerPhase * PHASES);
+  let index = 0;
+  for (let phase = 0; phase < PHASES; phase++) {
+    for (let tile = 0; tile < tilesPerPhase; tile++) {
+      const x = (tile % tilesX) * TILE_WIDTH + PHASE_X[phase]!;
+      const y = Math.floor(tile / tilesX) * TILE_HEIGHT + PHASE_Y[phase]!;
+      pixels[index++] = x < width && y < height ? y * width + x : -1;
     }
   }
-  const generator = new IndexGenerator(1337);
-  for (let r = width * height - 1; r >= 1; r--) {
-    const c = 2 * r;
-    const i = 2 * generator.nextInt(r + 1);
-    const px = positions[c]!;
-    const py = positions[c + 1]!;
-    positions[c] = positions[i]!;
-    positions[c + 1] = positions[i + 1]!;
-    positions[i] = px;
-    positions[i + 1] = py;
-  }
-  cached = { width, height, positions };
-  return positions;
+  cached = { width, height, tilesX, tilesPerPhase, cycleLength: pixels.length, pixels };
+  return cached;
 }
+
+// ---- Dekodierer (`RayDataDecoder.cs`, dort das Gegenstück zu `RaycastOutputRangeCodeJob` des Servers) ----
+
+/** Ein Strahl, der nichts trifft: Entfernung 1023, Ausrichtung 0, Material 0 (gepackt wie alle Strahlen) */
+export const SKY_RAY = 1023 << 16;
+
+const RANGE_CODED_MODE = 0;
+const STORED_MODE = 1;
+const MAX_DISTANCE = 1023;
+const MAX_ALIGNMENT = 63;
+/** Längster Gamma-Vorspann eines gültigen Stroms: Entfernungen (höchstens 1023) brauchen höchstens 10 Bits */
+const MAX_GAMMA_BITS = 10;
+
+const CLASS_SKY = 8;
+const CLASS_ESCAPE = 9;
+const CLASS_NONE = 10;
+
+// Nummern der Kontexte wie beim Server
+const COPY_UP_CONTEXTS = 242;
+const CLASS_CONTEXTS = 363;
+const DISTANCE_ZERO_CONTEXTS = 2299;
+const DISTANCE_SIGN_CONTEXTS = 2619;
+const DISTANCE_GAMMAS = 2699;
+const DISTANCE_DIRECT_GAMMAS = 5259;
+const ALIGNMENT_ZERO_CONTEXTS = 6059;
+const ALIGNMENT_SIGN_CONTEXTS = 6079;
+const ALIGNMENT_GAMMAS = 6089;
+const ALIGNMENT_TREES = 6889;
+const PROBABILITY_COUNT = 7593;
+const GAMMA_SIZE = 80;
+
+const PROBABILITY_BITS = 12;
+const PROBABILITY_ONE = 1 << PROBABILITY_BITS;
+const ADAPT_SHIFT = 4;
+const TOP = 1 << 24;
+
+/** Gepackter Strahl: `Entfernung << 16 | Ausrichtung << 8 | Material` */
+export const packRay = (distance: number, alignment: number, material: number): number =>
+  (distance << 16) | (alignment << 8) | material;
+const distanceOf = (ray: number): number => ray >> 16;
+const alignmentOf = (ray: number): number => (ray >> 8) & MAX_ALIGNMENT;
+const classOf = (ray: number): number => {
+  if (ray === SKY_RAY) return CLASS_SKY;
+  const material = ray & 0xff;
+  return material >= 8 ? CLASS_ESCAPE : material;
+};
+
+/**
+ * Die lesende Hälfte des adaptiven binären Bereichskodierers des Servers (Art LZMA). `code` und `range` sind im
+ * Original `uint`: hier Zahlen von 0 bis 2^32 - 1, nach jedem Schieben mit `>>> 0` zurück in diesen Bereich.
+ */
+class RangeDecoder {
+  private readonly probabilities = new Uint16Array(PROBABILITY_COUNT).fill(PROBABILITY_ONE / 2);
+  private code = 0;
+  /** Nächstes Byte; Byte 0 ist die Kennung der Form und zugleich das erste Byte des Kodierers */
+  private position = 1;
+  private range = 0xffffffff;
+
+  constructor(private readonly data: Uint8Array) {
+    for (let i = 0; i < 4; i++) this.code = ((this.code << 8) | this.nextByte()) >>> 0;
+  }
+
+  bit(context: number): boolean {
+    const probability = this.probabilities[context]!;
+    // (range >>> 12) < 2^20 und probability < 2^12: das Produkt bleibt unter 2^32
+    const bound = (this.range >>> PROBABILITY_BITS) * probability;
+    let one: boolean;
+    if (this.code < bound) {
+      this.range = bound;
+      this.probabilities[context] = probability + ((PROBABILITY_ONE - probability) >> ADAPT_SHIFT);
+      one = false;
+    } else {
+      this.code -= bound;
+      this.range -= bound;
+      this.probabilities[context] = probability - (probability >> ADAPT_SHIFT);
+      one = true;
+    }
+    this.normalize();
+    return one;
+  }
+
+  direct(bits: number): number {
+    let value = 0;
+    for (let i = 0; i < bits; i++) {
+      this.range >>>= 1;
+      let bit = 0;
+      if (this.code >= this.range) {
+        this.code -= this.range;
+        bit = 1;
+      }
+      value = (value << 1) | bit;
+      this.normalize();
+    }
+    return value;
+  }
+
+  tree(contexts: number, bits: number): number {
+    let node = 1;
+    for (let i = 0; i < bits; i++) node = (node << 1) | (this.bit(contexts + node) ? 1 : 0);
+    return node - (1 << bits);
+  }
+
+  /**
+   * Elias-Gamma-Code von `Wert + 1`: die Bitlänge unär, dann die Bits unter der führenden Eins (die ersten beiden
+   * über Kontexte, der Rest direkt).
+   */
+  gamma(contexts: number): number {
+    let bits = 0;
+    while (this.bit(contexts + bits)) {
+      if (++bits > MAX_GAMMA_BITS) throw new RayDataError(`Gamma-Code länger als ${MAX_GAMMA_BITS} Bits`);
+    }
+    const group = contexts + 16 + bits * 4;
+    let value = 1;
+    for (let k = 0; k < bits; k++) {
+      const bit = k === 0 ? this.bit(group) : k === 1 ? this.bit(group + 1 + (value & 1)) : this.direct(1) === 1;
+      value = (value << 1) | (bit ? 1 : 0);
+    }
+    return value - 1;
+  }
+
+  private normalize(): void {
+    while (this.range < TOP) {
+      this.range = (this.range << 8) >>> 0;
+      this.code = ((this.code << 8) | this.nextByte()) >>> 0;
+    }
+  }
+
+  /** Ein richtiger Strom wird nie über sein Ende hinaus gelesen: fehlt ein Byte, sind die Daten abgeschnitten */
+  private nextByte(): number {
+    if (this.position >= this.data.length) throw new RayDataError('Strahlendaten enden vor dem letzten Strahl');
+    return this.data[this.position++]!;
+  }
+}
+
+const activityOf = (difference: number): number =>
+  difference <= 2
+    ? difference
+    : difference <= 4
+      ? 3
+      : difference <= 8
+        ? 4
+        : difference <= 16
+          ? 5
+          : difference <= 64
+            ? 6
+            : 7;
+
+/** Kantenerkennung über den Median: liegt der Nachbar links oben außerhalb von links/oben, gilt der fernere Nachbar */
+function median(left: number, up: number, upLeft: number): number {
+  if (upLeft >= Math.max(left, up)) return Math.min(left, up);
+  return upLeft <= Math.min(left, up) ? Math.max(left, up) : left + up - upLeft;
+}
+
+function checkRange(value: number, max: number, name: string): void {
+  if (value < 0 || value > max) throw new RayDataError(`${name} ${value} außerhalb des Bereichs`);
+}
+
+/** Ein Strahl, dessen Material 8 oder größer ist: Entfernung, Ausrichtung und Material stehen unverändert da */
+function decodeEscaped(decoder: RangeDecoder): number {
+  const distance = decoder.direct(10);
+  const alignment = decoder.direct(6);
+  return packRay(distance, alignment, decoder.direct(8));
+}
+
+/** Dekodiert einen Strahl; `left` und `up` sind die Stellen seiner Nachbarn links und oben in `rays` oder -1 */
+function decodeRay(decoder: RangeDecoder, rays: Int32Array, left: number, up: number): number {
+  const leftClass = left >= 0 ? classOf(rays[left]!) : CLASS_NONE;
+  const upClass = up >= 0 ? classOf(rays[up]!) : CLASS_NONE;
+  const neighbours = leftClass * 11 + upClass;
+
+  if (left >= 0) {
+    const leftIsUp = up >= 0 && rays[left] === rays[up];
+    if (decoder.bit(neighbours * 2 + (leftIsUp ? 1 : 0))) return rays[left]!;
+    if (up >= 0 && !leftIsUp && decoder.bit(COPY_UP_CONTEXTS + neighbours)) return rays[up]!;
+  }
+
+  const rayClass = decoder.tree(CLASS_CONTEXTS + neighbours * 16, 4);
+  if (rayClass === CLASS_ESCAPE) return decodeEscaped(decoder);
+  if (rayClass === CLASS_SKY) return SKY_RAY;
+  if (rayClass > CLASS_ESCAPE) throw new RayDataError(`Ungültige Klasse ${rayClass}`);
+
+  // ab hier ist die Klasse das Material (0 bis 7)
+  const fromLeft = left >= 0 && leftClass === rayClass;
+  const fromUp = up >= 0 && upClass === rayClass;
+  const leftBucket = left >= 0 ? 2 : 3;
+
+  // Vorhersage der Entfernung aus den Nachbarn gleicher Klasse; `activity` wählt den Kontext der Abweichung
+  let predicted = -1;
+  let activity = 0;
+  if (fromLeft && fromUp) {
+    const leftDistance = distanceOf(rays[left]!);
+    const upDistance = distanceOf(rays[up]!);
+    // es gibt einen linken Nachbarn, also hat auch der obere einen
+    const upLeft = up - 1;
+    predicted =
+      upLeft >= 0 && classOf(rays[upLeft]!) === rayClass
+        ? median(leftDistance, upDistance, distanceOf(rays[upLeft]!))
+        : (leftDistance + upDistance) >> 1;
+    activity = activityOf(Math.abs(leftDistance - upDistance));
+  } else if (fromLeft) {
+    predicted = distanceOf(rays[left]!);
+    activity = 3;
+  } else if (fromUp) {
+    predicted = distanceOf(rays[up]!);
+    activity = 1 + leftBucket;
+  }
+
+  let distance: number;
+  if (predicted < 0) {
+    distance = decoder.gamma(DISTANCE_DIRECT_GAMMAS + rayClass * GAMMA_SIZE);
+  } else if (decoder.bit(DISTANCE_ZERO_CONTEXTS + (rayClass * 8 + activity) * 4 + leftBucket)) {
+    const negative = decoder.bit(DISTANCE_SIGN_CONTEXTS + rayClass * 8 + activity);
+    const magnitude = decoder.gamma(DISTANCE_GAMMAS + (activity * 4 + leftBucket) * GAMMA_SIZE) + 1;
+    distance = predicted + (negative ? -magnitude : magnitude);
+  } else {
+    distance = predicted;
+  }
+  checkRange(distance, MAX_DISTANCE, 'Entfernung');
+
+  let alignment: number;
+  if (!fromLeft && !fromUp) {
+    alignment = decoder.tree(ALIGNMENT_TREES + rayClass * 64, 6);
+  } else {
+    alignment =
+      fromLeft && fromUp
+        ? (alignmentOf(rays[left]!) + alignmentOf(rays[up]!) + 1) >> 1
+        : alignmentOf(rays[fromLeft ? left : up]!);
+    if (decoder.bit(ALIGNMENT_ZERO_CONTEXTS + rayClass * 2 + (distance === predicted ? 1 : 0))) {
+      const negative = decoder.bit(ALIGNMENT_SIGN_CONTEXTS + rayClass);
+      const magnitude = decoder.gamma(ALIGNMENT_GAMMAS + rayClass * GAMMA_SIZE) + 1;
+      alignment += negative ? -magnitude : magnitude;
+      checkRange(alignment, MAX_ALIGNMENT, 'Ausrichtung');
+    }
+  }
+  return packRay(distance, alignment, rayClass);
+}
+
+function checkCount(count: number, pattern: SamplePattern): number {
+  if (!Number.isInteger(count) || count < 0 || count > pattern.cycleLength) {
+    throw new RayDataError(`Zahl der Strahlen ${count} außerhalb von 0 bis ${pattern.cycleLength}`);
+  }
+  return count;
+}
+
+/**
+ * Dekodiert die Strahlen eines Broadcasts zu gepackten Strahlen (`packRay`). Das erste Byte nennt die Form:
+ * 1 = „stored“ (3 Bytes je Strahl), 0 = Bereichskodierer, der jeden Strahl aus seinen Nachbarn links und oben im
+ * Kachelraster vorhersagt.
+ * @param sampleCount `AppCameraRays.sampleCount`; nötig für den Bereichskodierer (er nennt seine Länge nicht),
+ *   „stored“ nimmt ohne Angabe seine Länge
+ * @param start erste Stelle des Broadcasts im Kreis, schon auf `[0, cycleLength)` gebracht
+ */
+export function decodeRays(
+  rayData: Uint8Array,
+  sampleCount: number | undefined,
+  start: number,
+  pattern: SamplePattern,
+): Int32Array {
+  if (rayData.length === 0) throw new RayDataError('Strahlendaten ohne Kennung der Form');
+  if (!Number.isInteger(start) || start < 0 || start >= pattern.cycleLength) {
+    throw new RayDataError('Beginn außerhalb des Abtastkreises');
+  }
+  if (rayData[0] === STORED_MODE) {
+    const count = checkCount(sampleCount ?? (rayData.length - 1) / 3, pattern);
+    // der Server schreibt genau die Kennung und 3 Bytes je Strahl
+    if (rayData.length !== 1 + 3 * count) {
+      throw new RayDataError(`${rayData.length} Bytes passen nicht zu ${count} Strahlen`);
+    }
+    const rays = new Int32Array(count);
+    for (let k = 0; k < count; k++) {
+      const high = rayData[1 + 3 * k]!;
+      const middle = rayData[2 + 3 * k]!;
+      rays[k] = packRay((high << 2) | (middle >> 6), middle & MAX_ALIGNMENT, rayData[3 + 3 * k]!);
+    }
+    return rays;
+  }
+  if (rayData[0] !== RANGE_CODED_MODE) throw new RayDataError(`Unbekannte Form ${rayData[0]}`);
+  if (sampleCount === undefined) throw new RayDataError('Bereichskodierte Strahlen brauchen die Zahl der Strahlen');
+  const count = checkCount(sampleCount, pattern);
+  const decoder = new RangeDecoder(rayData);
+  const rays = new Int32Array(count);
+  for (let j = 0; j < count; j++) {
+    const inPhase = ((start + j) % pattern.cycleLength) % pattern.tilesPerPhase;
+    const column = inPhase % pattern.tilesX;
+    const left = column > 0 && j >= 1 ? j - 1 : -1;
+    const up = inPhase >= pattern.tilesX && j >= pattern.tilesX ? j - pattern.tilesX : -1;
+    rays[j] = decodeRay(decoder, rays, left, up);
+  }
+  return rays;
+}
+
+// ---- Bild (`CameraRenderer.cs`) ----
 
 export function createRayImage(width: number, height: number): RayImage {
   if (!validSize(width, height)) throw new RangeError('Bildgröße nicht unterstützt');
   return { width, height, rgba: new Uint8Array(width * height * 4) };
 }
 
-/** Farbe je Material (Anteile von Rot, Grün, Blau), wie im Original */
+/** Farbe je Material (Anteile von Rot, Grün, Blau) */
 const COLOURS: readonly (readonly [number, number, number])[] = [
   [0.5, 0.5, 0.5],
   [0.8, 0.7, 0.7],
@@ -108,87 +402,56 @@ const COLOURS: readonly (readonly [number, number, number])[] = [
   [1, 0.1, 0.1],
 ];
 const SKY = [208, 230, 252] as const;
-const lookback = new Int32Array(64 * 3);
 
 /**
- * Trägt die Strahlen eines Broadcasts in das Bild ein und liefert die Zahl der gesetzten Bildpunkte.
- * `sampleOffset` ist die Stelle in der gemischten Reihenfolge, an der der Broadcast beginnt.
- * Je Strahl stehen Entfernung (10 Bit), Ausrichtung zur Kamera (6 Bit, bestimmt die Helligkeit) und Material in
- * 1 bis 4 Bytes; kurze Formen verweisen auf einen der 64 zuletzt gemerkten Strahlen.
+ * Farbe je Ausrichtung (0 bis 63) und Material (0 bis 7): die Farbe des Materials, abgedunkelt danach, wie weit die
+ * Fläche von der Kamera weg zeigt. Das Original rechnet in `float` und schneidet beim Umwandeln ab; `Math.fround`
+ * bildet jeden Zwischenschritt nach.
  */
-export function applyRays(image: RayImage, sampleOffset: number, rayData: Uint8Array): number {
-  const { width, height, rgba } = image;
-  if (!Number.isInteger(sampleOffset) || sampleOffset < 0) return 0;
-  const positions = samplePositions(width, height);
-  const total = 2 * width * height;
-  let offset = 2 * sampleOffset;
-  let pointer = 0;
-  let written = 0;
-  lookback.fill(0);
-  const end = rayData.length - 1;
-  // ein Broadcast trägt höchstens ein ganzes Bild: was darüber hinausgeht, wird nicht mehr gelesen
-  const limit = width * height;
-  while (pointer < end && written < limit) {
-    let t: number;
-    let r: number;
-    let i: number;
-    const n = rayData[pointer++]!;
-    if (n === 255) {
-      const l = rayData[pointer++] ?? 0;
-      const o = rayData[pointer++] ?? 0;
-      const s = rayData[pointer++] ?? 0;
-      t = (l << 2) | (o >> 6);
-      r = 63 & o;
-      i = s;
-      const u = ((3 * ((t / 128) | 0) + 5 * ((r / 16) | 0) + 7 * i) & 63) * 3;
-      lookback[u] = t;
-      lookback[u + 1] = r;
-      lookback[u + 2] = i;
-    } else {
-      const c = 192 & n;
-      const u = (63 & n) * 3;
-      if (c === 0) {
-        t = lookback[u]!;
-        r = lookback[u + 1]!;
-        i = lookback[u + 2]!;
-      } else if (c === 64) {
-        const g = rayData[pointer++] ?? 0;
-        t = lookback[u]! + ((g >> 3) - 15);
-        r = lookback[u + 1]! + ((7 & g) - 3);
-        i = lookback[u + 2]!;
-      } else if (c === 128) {
-        t = lookback[u]! + ((rayData[pointer++] ?? 0) - 127);
-        r = lookback[u + 1]!;
-        i = lookback[u + 2]!;
-      } else {
-        const a = rayData[pointer++] ?? 0;
-        const f = rayData[pointer++] ?? 0;
-        t = (a << 2) | (f >> 6);
-        r = 63 & f;
-        i = 63 & n;
-        const d = ((3 * ((t / 128) | 0) + 5 * ((r / 16) | 0) + 7 * i) & 63) * 3;
-        lookback[d] = t;
-        lookback[d + 1] = r;
-        lookback[d + 2] = i;
+const SHADES = (() => {
+  const table = new Uint8Array(64 * 8 * 3);
+  for (let a = 0; a < 64; a++) {
+    const alignment = Math.fround(a / Math.fround(63));
+    for (let m = 0; m < 8; m++) {
+      for (let c = 0; c < 3; c++) {
+        const part = Math.fround(alignment * Math.fround(COLOURS[m]![c]!));
+        table[(a * 8 + m) * 3 + c] = Math.trunc(Math.fround(part * Math.fround(255)));
       }
     }
-    offset %= total;
-    const x = positions[offset++]!;
-    const y = positions[offset++]!;
+  }
+  return table;
+})();
+
+/**
+ * Dekodiert einen Broadcast und trägt seine Strahlen in das Bild ein; liefert die Zahl der gesetzten Bildpunkte.
+ * `sampleOffset` ist die Stelle im Abtastkreis, an der der Broadcast beginnt. Wirft `RayDataError`, wenn die Daten
+ * nicht lesbar sind; das Bild bleibt dann, wie es war. Leere `rayData` ändern nichts.
+ */
+export function applyRays(image: RayImage, sampleOffset: number, rayData: Uint8Array, sampleCount?: number): number {
+  if (rayData.length === 0) return 0;
+  const { width, height, rgba } = image;
+  const pattern = samplePattern(width, height);
+  const cycle = pattern.cycleLength;
+  if (!Number.isInteger(sampleOffset)) throw new RayDataError('Beginn ist keine ganze Zahl');
+  const start = ((sampleOffset % cycle) + cycle) % cycle;
+  const rays = decodeRays(rayData, sampleCount, start, pattern);
+  let written = 0;
+  for (let j = 0; j < rays.length; j++) {
+    const pixel = pattern.pixels[(start + j) % cycle]!;
+    if (pixel < 0) continue;
+    const ray = rays[j]!;
     // Zeile 0 der Strahlen ist unten
-    const at = ((height - 1 - y) * width + x) * 4;
-    if (t === 1023 && r === 0 && i === 0) {
+    const at = ((height - 1 - Math.floor(pixel / width)) * width + (pixel % width)) * 4;
+    if (ray === SKY_RAY) {
       rgba[at] = SKY[0];
       rgba[at + 1] = SKY[1];
       rgba[at + 2] = SKY[2];
     } else {
-      // unbekanntes Material (das Original kennt acht): wie Material 0
-      const colour = COLOURS[i] ?? COLOURS[0]!;
-      const alignment = r / 63;
-      // Nachkommastellen fallen weg (wie beim Zusammensetzen der Farbe im Original)
-      rgba[at] = alignment * colour[0] * 255;
-      rgba[at + 1] = alignment * colour[1] * 255;
-      rgba[at + 2] = alignment * colour[2] * 255;
+      // Material ab 8 läuft wie im Original im Kreis durch die acht Farben
+      const shade = (((ray >> 8) & MAX_ALIGNMENT) * 8 + ((ray & 0xff) % 8)) * 3;
+      rgba[at] = SHADES[shade]!;
+      rgba[at + 1] = SHADES[shade + 1]!;
+      rgba[at + 2] = SHADES[shade + 2]!;
     }
     rgba[at + 3] = 255;
     written++;
@@ -196,31 +459,11 @@ export function applyRays(image: RayImage, sampleOffset: number, rayData: Uint8A
   return written;
 }
 
-/** Ein Strahl für `encodeRays`: Entfernung 0…1023, Ausrichtung 0…63, Material 0…7 */
-export interface RaySample {
-  distance: number;
-  alignment: number;
-  material: number;
-}
-
-/** Himmel: größte Entfernung ohne Ausrichtung und Material */
-export const SKY_SAMPLE: RaySample = { distance: 1023, alignment: 0, material: 0 };
-
-/**
- * Packt Strahlen in der ausführlichen Drei-Byte-Form (Gegenstück zu `applyRays`; für Probe-Daten und Tests).
- * Ein Füllbyte am Ende gleicht aus, dass der Dekodierer das letzte Byte nie als Anfang eines Strahls liest.
- */
-export function encodeRays(samples: readonly RaySample[]): Uint8Array {
-  const out = new Uint8Array(samples.length * 3 + 1);
-  let w = 0;
-  for (const s of samples) {
-    const t = Math.min(1023, Math.max(0, Math.trunc(s.distance)));
-    const r = Math.min(63, Math.max(0, Math.trunc(s.alignment)));
-    out[w++] = 192 | Math.min(7, Math.max(0, Math.trunc(s.material)));
-    out[w++] = t >> 2;
-    out[w++] = ((t & 3) << 6) | r;
-  }
-  return out;
+/** Jeder Bildpunkt wurde schon einmal gesetzt (das Bild hat keine Löcher mehr) */
+export function isComplete(image: RayImage): boolean {
+  const { rgba } = image;
+  for (let at = 3; at < rgba.length; at += 4) if (rgba[at] === 0) return false;
+  return true;
 }
 
 /** Verkleinert ein Bild durch Auslassen auf höchstens `maxPixels` Bildpunkte (Vorschaubild) */

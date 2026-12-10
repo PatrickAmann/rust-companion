@@ -1,6 +1,11 @@
 // Rust+ companion protocol.
 // Source: https://github.com/liamcottle/rustplus.js (rustplus.proto, MIT License, Copyright (c) Liam Cottle).
 // Lizenztext: LICENSE-rustplus
+//
+// Ergänzt um das Kamera-Protokoll der Rust-Server ab Build 27096015 (Dezember 2026; RCP-0040): die mit „RCP-0040“
+// markierten Felder und Nachrichten. Feldnummern und Typen aus RustPlusContracts.proto von RustPlusApi
+// (https://github.com/HandyS11/RustPlusApi, Commit 0501b2a169d8e688b30c8fda545b0bbbee7d7e5d, MIT License,
+// Copyright (c) 2024 Clergue Valentin), Namen im Schema dieser Datei. Lizenztext: LICENSE-rustplusapi
 
 syntax = "proto2";
 package rustplus;
@@ -192,6 +197,9 @@ message AppBroadcast {
 	optional AppClanChanged clanChanged = 7;
 	optional AppNewClanMessage clanMessage = 8;
 	optional AppCameraRays cameraRays = 10;
+	// RCP-0040
+	optional AppTreeCells cameraTrees = 11;
+	optional AppCameraView cameraView = 12;
 }
 
 message AppEmpty {
@@ -397,6 +405,10 @@ message AppNewClanMessage {
 
 message AppCameraSubscribe {
 	required string cameraId = 1;
+	// RCP-0040
+	optional uint32 version = 2;
+	repeated uint64 knownTreeCells = 3;
+	optional bool skipRays = 4;
 }
 
 message AppCameraInput {
@@ -410,6 +422,8 @@ message AppCameraInfo {
 	required float nearPlane = 3;
 	required float farPlane = 4;
 	required int32 controlFlags = 5;
+	// RCP-0040
+	optional uint32 version = 6;
 }
 
 message AppCameraRays {
@@ -418,6 +432,14 @@ message AppCameraRays {
 	required bytes rayData = 3;
 	required float distance = 4;
 	repeated AppCameraRays.Entity entities = 5;
+	// RCP-0040
+	optional float timeOfDay = 6;
+	optional Vector3 cameraPosition = 7;
+	optional Vector3 cameraRotation = 8;
+	optional Vector3 sampleRotation = 9;
+	optional int32 sampleCount = 10;
+	optional float sampleJitter = 11;
+	optional uint32 jitterSeed = 12;
 
 	enum EntityType {
 		Tree = 1;
@@ -432,4 +454,24 @@ message AppCameraRays {
 		required Vector3 size = 5;
 		optional string name = 6;
 	}
+}
+
+// RCP-0040: Bäume um die Kamera, Zelle für Zelle. Übernommen ist nur, was zum Zurückmelden bekannter Zellen
+// (AppCameraSubscribe.knownTreeCells) nötig ist; die Bäume selbst (Cell: prefabIds = 3, netIds = 4, trees = 5,
+// sizes = 6) fehlen hier und werden beim Lesen übersprungen.
+message AppTreeCells {
+	optional float cellSize = 1;
+	optional int32 gridSize = 2;
+	optional float radius = 3;
+	repeated AppTreeCells.Cell cells = 4;
+
+	message Cell {
+		optional uint32 index = 1;
+		optional uint32 version = 2;
+	}
+}
+
+// RCP-0040: Objekte im Bild (Kamera-Protokoll Version 2, nur mit Rust-Premium). Die Felder sind nicht übernommen:
+// niemand hier bestellt Version 2, ein solcher Broadcast wird nur als solcher erkannt.
+message AppCameraView {
 }

@@ -126,8 +126,8 @@ export function createDesktopCore(opts: {
       onChange();
     },
     onBroadcast: (b) => {
-      // Kamerabilder kommen mehrmals je Sekunde und gehen nur an die Kameras
-      if ('cameraRays' in b) return cameras.broadcast(b);
+      // Kamerabilder (samt Bäumen und Objekten im Bild) kommen mehrmals je Sekunde und gehen nur an die Kameras
+      if ('cameraRays' in b || 'cameraTrees' in b || 'cameraView' in b) return cameras.broadcast(b);
       devices.broadcast(b);
       overview.broadcast(b);
       activity.broadcast(b);

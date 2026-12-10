@@ -1,10 +1,12 @@
-// Kameras des aktiven Servers (RCP-0036): Liste des Nutzers, höchstens ein Abo zur Zeit (`cameraSubscribe`,
-// Broadcast `cameraRays`, `cameraUnsubscribe`), Bild aus den Strahlen (`camera-rays.ts`), Schwenken.
-// Ohne Electron testbar; die Fenster heißen hier nur `viewer` (eine Kennung je Fenster).
+// Kameras des aktiven Servers (RCP-0036, Protokoll RCP-0040): Liste des Nutzers, höchstens ein Abo zur Zeit
+// (`cameraSubscribe`, Broadcast `cameraRays`, `cameraUnsubscribe`), Bild aus den Strahlen (`camera-rays.ts`),
+// Schwenken. Ohne Electron testbar; die Fenster heißen hier nur `viewer` (eine Kennung je Fenster).
 //
 // Ablauf des Abos nach `camera.js` von rustplus.js (MIT, siehe `camera-rays.ts`): abonnieren, alle 10 s erneuern,
-// abbestellen. Die App meldet nie eine gedrückte Taste (`buttons` ist immer 0): der Zoom einer Kamera läuft bei
-// Rust+ über dieselbe Taste wie der Schuss eines Geschützes und entfällt deshalb ganz.
+// abbestellen. Kamera-Protokoll Version 1 (Rust-Server ab Build 27096015) nach RustPlusApi (MIT, siehe
+// `camera-rays.ts`): `version: 1` im Abo, gewährte Version in der Antwort, bekannte Baum-Zellen zurückmelden.
+// Die App meldet nie eine gedrückte Taste (`buttons` ist immer 0): der Zoom einer Kamera läuft bei Rust+ über
+// dieselbe Taste wie der Schuss eines Geschützes und entfällt deshalb ganz.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -12,7 +14,7 @@ import type { Log } from '@rust-companion/core/log.js';
 import { printable } from '@rust-companion/core/rustplus/ports.js';
 import type { ServerLink } from '@rust-companion/core/servers.js';
 import type { ActionResult, CameraImage, CameraLive, CamerasState } from '../shared/api.js';
-import { applyRays, CAMERA_MAX_PIXELS, createRayImage, shrink, validSize, type RayImage } from './camera-rays.js';
+import { applyRays, createRayImage, isComplete, shrink, validSize, type RayImage } from './camera-rays.js';
 import type { LinkState } from './link.js';
 import type { Store } from './settings.js';
 
@@ -32,8 +34,18 @@ export const STALL_MS = 5_000;
 export const INPUT_MS = 200;
 /** Größte Mausbewegung je `cameraInput` */
 export const DELTA_MAX = 30;
-/** Größerer `rayData` wird verworfen (das größte Bild braucht höchstens 4 Bytes je Bildpunkt, rund 410 kB) */
+/** Größerer `rayData` wird verworfen (ein ganzer Abtastkreis des größten Bildes braucht unverdichtet rund 330 kB) */
 export const RAYS_MAX_BYTES = 524_288;
+/** Kamera-Protokoll, das die App spricht (`AppCameraSubscribe.version`): Strahlen und Bäume, ohne Objekte im Bild */
+export const CAMERA_VERSION = 1;
+/** Nach so vielen unlesbaren Broadcasts in Folge sagt die Live-Ansicht es */
+export const BAD_RAYS_SHOWN = 5;
+/**
+ * Höchstens so viele Baum-Zellen je Verbindung merkt sich die App. Eine Kamera sieht laut Quelle höchstens 11 × 11
+ * Zellen (100 m Kante, 500 m weit); die Zellen kommen vom Server, die Grenze hält die Liste und damit jedes Abo
+ * klein (höchstens rund 10 kB; die Quelle merkt sich 4096).
+ */
+export const TREE_CELLS_MAX = 1000;
 /** `cameraSubscribe` (Abo und Erneuern): höchstens so viele kurz nacheinander, danach eines je Sekunde */
 export const SUBSCRIBE_BURST = 3;
 export const SUBSCRIBE_REFILL_MS = 1_000;
@@ -56,11 +68,18 @@ export const isCameraId = (v: unknown): v is string =>
   typeof v === 'string' && v.length <= CAMERA_ID_MAX && /^[A-Za-z0-9_.-]+$/.test(v);
 
 /**
- * Was die App an einer Kamera steuert: nur die Blickrichtung, und nur, wenn `controlFlags` genau „Maus“ meldet
- * (Positivliste). Jedes weitere oder unbekannte Bit (Bewegung, Feuern, Nachladen, Fadenkreuz, …) heißt: nur ansehen.
+ * Positivliste fürs Schwenken, exakte Werte von `controlFlags`: „Maus“ allein (2) und „Maus + Feuern“ (10). 10 meldet
+ * laut RustPlusApi eine echte PTZ-Kamera (dort am Server beobachtet; das Feuern-Bit ist ihr Zoom, den die App nicht
+ * anbietet). Dort ebenso beobachtet und deshalb nicht in der Liste: Geschütz 58, Drohne 7 bzw. 15, feste Kamera 0.
+ */
+export const PAN_FLAGS: readonly number[] = [CONTROL.mouse, CONTROL.mouse | CONTROL.fire];
+
+/**
+ * Was die App an einer Kamera steuert: nur die Blickrichtung, und nur bei einem Wert aus `PAN_FLAGS`. Jedes weitere
+ * oder unbekannte Bit (Bewegung, Sprinten/Ducken, Nachladen, Fadenkreuz, …) heißt: nur ansehen.
  */
 export function controlsOf(flags: number): { pan: boolean; note: string | null } {
-  if (flags === CONTROL.mouse) return { pan: true, note: null };
+  if (PAN_FLAGS.includes(flags)) return { pan: true, note: null };
   if (flags === 0) return { pan: false, note: null };
   if ((flags & (CONTROL.crosshair | CONTROL.reload)) !== 0) {
     return { pan: false, note: 'Nur Ansicht: Geschütze steuert die App nicht.' };
@@ -77,6 +96,16 @@ export function explain(e: unknown): string {
   const text = message(e);
   if (!isRelayError(e)) return 'Der Server antwortet nicht.';
   const code = /"error":"([^"]{1,60})"/.exec(text)?.[1] ?? '';
+  // Codes des Servers für `cameraSubscribe` laut RustPlusApi (`docs/articles/cameras.md`)
+  if (code === 'update_app') return 'Der Server verlangt ein neueres Kamera-Protokoll, als die App kennt.';
+  if (code === 'player_online') {
+    return 'Kameras zeigt Rust+ nur, solange du nicht selbst auf dem Server im Spiel bist.';
+  }
+  if (code === 'no_player') return 'Der Server findet deine Spielfigur nicht (weder wach noch schlafend).';
+  if (code === 'not_enabled') return 'Kameras sind auf diesem Server abgeschaltet.';
+  if (code === 'server_error') return 'Der Server kann gerade keine Kamerabilder liefern.';
+  if (code === 'invalid_id') return 'Der Server nimmt diese Kennung nicht an.';
+  if (code === 'access_denied') return 'Kein Zugriff: Die festen Kameras der Monumente gibt Rust+ nicht frei.';
   if (code.includes('not_found')) return 'Kamera nicht gefunden. Stimmt die Kennung?';
   if (/access|denied|permission|not_allowed|forbidden/.test(code)) return 'Kein Zugriff auf diese Kamera.';
   if (/rate|limit|too_many|busy|full/.test(code)) return 'Der Server lässt gerade kein weiteres Kamerabild zu.';
@@ -146,11 +175,24 @@ export function fileThumbCache(dir: string, log: Log): ThumbCache {
 
 /** Was die Aufzeichnung (nur Entwicklung) erfährt: Maße des Abos und jeder Broadcast, ohne Namen und Positionen */
 export type CameraRecord =
-  | { t: 'info'; width: number; height: number; nearPlane: number; farPlane: number; controlFlags: number }
+  | {
+      t: 'info';
+      width: number;
+      height: number;
+      nearPlane: number;
+      farPlane: number;
+      controlFlags: number;
+      /** Vom Server gewährte Version des Kamera-Protokolls */
+      version: number;
+    }
   | {
       t: 'rays';
       verticalFov: number;
       sampleOffset: number;
+      /** Zahl der Strahlen (`sampleCount`) und Angaben zum Versatz der Strahlen; `null`: nicht gemeldet */
+      sampleCount: number | null;
+      sampleJitter: number | null;
+      jitterSeed: number | null;
       distance: number;
       rayData: Uint8Array;
       /** Zahl der gemeldeten Objekte je Art (`Tree`, `Player`); Namen und Positionen werden nicht übernommen */
@@ -183,7 +225,7 @@ export interface DesktopCameras {
    * bleibt sie gewünscht und läuft nach der Neuverbindung weiter.
    */
   leaving(forget: boolean): void;
-  /** Broadcast der Verbindung zum aktiven Server (nur `cameraRays`) */
+  /** Broadcast der Verbindung zum aktiven Server (`cameraRays`, `cameraTrees`, `cameraView`; anderes zählt nicht) */
   broadcast(b: Record<string, unknown>): void;
   /** Einmal je Sekunde: Erneuern, Ruhen, Wiederaufnehmen */
   tick(): void;
@@ -217,14 +259,17 @@ interface Sub {
   image: RayImage;
   /** `controlFlags` und daraus die erlaubte Steuerung; jedes Erneuern prüft sie neu */
   flags: number;
+  /** Jeder Bildpunkt war einmal da: ab dann wird das Bild gezeigt und taugt als Vorschau */
+  ready: boolean;
+  /** Unlesbare Broadcasts in Folge; im Log steht das je Abo einmal */
+  bad: number;
+  badLogged: boolean;
   controls: { pan: boolean; note: string | null };
   /** Bis dahin zählen Broadcasts nicht (Reste der vorigen Kamera) */
   quietUntil: number;
   subscribedAt: number;
   renewedAt: number;
   lastAt: number | null;
-  /** Empfangene Bildpunkte; ab einem ganzen Bild taugt es als Vorschau */
-  samples: number;
   /** Spieler im Bild laut letztem Broadcast (nur die Zahl) */
   players: number;
   thumbAt: number;
@@ -320,7 +365,7 @@ export function createCameras(opts: {
   };
   const keepThumb = (s: Sub) => {
     // erst ein ganzes Bild taugt als Vorschau
-    if (s.lastAt === null || s.samples < s.image.width * s.image.height || s.thumbAt === s.lastAt) return;
+    if (s.lastAt === null || !s.ready || s.thumbAt === s.lastAt) return;
     if (!list(s.relayId).some((c) => c.id === s.id)) return;
     const thumb = { image: shrink(s.image, THUMB_PIXELS), at: s.lastAt };
     s.thumbAt = s.lastAt;
@@ -344,6 +389,38 @@ export function createCameras(opts: {
   /** Die einzige Stelle, die ein `cameraInput` baut: nur Blickrichtung, nie eine Taste */
   const inputBody = (dx: number, dy: number) => ({ cameraInput: { buttons: 0, mouseDelta: { x: dx, y: dy } } });
 
+  /**
+   * Baum-Zellen (Nummer → Stand), die der Server über die Verbindung `treeConn` geschickt hat. Die App zeichnet keine
+   * Bäume; sie meldet die Zellen nur mit jedem Abo zurück, damit der Server sie nicht alle 10 s neu schickt (er setzt
+   * seine Buchführung laut Quelle bei jedem Abo auf genau diese Liste).
+   */
+  const treeCells = new Map<number, number>();
+  let treeConn: number | undefined;
+  const treesOf = (conn: number): Map<number, number> => {
+    if (treeConn !== conn) {
+      treeCells.clear();
+      treeConn = conn;
+    }
+    return treeCells;
+  };
+  const uint32 = (v: unknown): number | undefined => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{1,10}$/.test(v) ? Number(v) : NaN;
+    return Number.isInteger(n) && n >= 0 && n <= 0xffffffff ? n : undefined;
+  };
+
+  /** Die einzige Stelle, die ein `cameraSubscribe` baut (Abo und Erneuern): immer Version 1, nie `skipRays` */
+  const subscribeBody = (id: string, conn: number) => {
+    // Form der Leitung: `Nummer << 32 | Stand` (64 Bit, deshalb als Dezimaltext)
+    const cells = [...treesOf(conn)].map(([index, version]) => ((BigInt(index) << 32n) | BigInt(version)).toString());
+    return {
+      cameraSubscribe: {
+        cameraId: id,
+        version: CAMERA_VERSION,
+        ...(cells.length > 0 ? { knownTreeCells: cells } : {}),
+      },
+    };
+  };
+
   /** Antwort auf `cameraSubscribe`; `undefined`, wenn die Angaben fehlen */
   const readInfo = (response: Record<string, unknown>) => {
     const raw = response.cameraSubscribeInfo;
@@ -355,7 +432,16 @@ export function createCameras(opts: {
       flags: Math.trunc(num(info.controlFlags)),
       nearPlane: num(info.nearPlane),
       farPlane: num(info.farPlane),
+      /** Gewährte Version; `undefined`: der Server nennt keine (Stand vor Build 27096015) */
+      version: info.version === undefined || info.version === null ? undefined : num(info.version),
     };
+  };
+  /** Warum die App die gewährte Version nicht zeigen kann; `undefined`: sie passt */
+  const versionProblem = (version: number | undefined): string | undefined => {
+    if (version === CAMERA_VERSION) return undefined;
+    return version === undefined
+      ? 'Der Server spricht ein älteres Kamera-Protokoll, das die App nicht mehr kennt.'
+      : `Die App kennt dieses Kamera-Protokoll noch nicht (Version ${printable(String(version), 12)}).`;
   };
 
   /** Vorrat für `cameraSubscribe`: schützt den Server vor einer Flut (z. B. wiederholtes Öffnen im Fehlerzustand) */
@@ -440,7 +526,7 @@ export function createCameras(opts: {
     const mine = epoch;
     asking = conn;
     try {
-      response = await servers.request({ cameraSubscribe: { cameraId: t.id } });
+      response = await servers.request(subscribeBody(t.id, conn));
     } catch (e) {
       asking = undefined;
       // Blieb nur die Antwort aus, kann das Abo trotzdem bestehen: im Zweifel abbestellen.
@@ -463,6 +549,17 @@ export function createCameras(opts: {
       log('app', `Kamera: Bildgröße ${Math.trunc(width)} × ${Math.trunc(height)} nicht unterstützt`);
       return;
     }
+    // Die Strahlen einer anderen Version sähen aus wie Rauschen: lieber ein klarer Fehler
+    const problem = versionProblem(info.version);
+    if (problem) {
+      await cancel(conn);
+      if (want === t) t.error = { text: problem, at: now(), conn };
+      if (t.logged !== problem) {
+        log('app', `Kamera: Protokoll-Version ${printable(String(info.version ?? 'fehlt'), 12)} nicht unterstützt`);
+      }
+      t.logged = problem;
+      return;
+    }
     const flags = info.flags;
     const at = now();
     // direkt nach einem anderen Abo derselben Verbindung können noch dessen Broadcasts eintreffen
@@ -474,12 +571,14 @@ export function createCameras(opts: {
       conn,
       image: createRayImage(width, height),
       flags,
+      ready: false,
+      bad: 0,
+      badLogged: false,
       controls: controlsOf(flags),
       quietUntil: switched ? at + SWITCH_QUIET_MS : 0,
       subscribedAt: at,
       renewedAt: at,
       lastAt: null,
-      samples: 0,
       players: 0,
       thumbAt: 0,
       pend: { dx: 0, dy: 0 },
@@ -495,6 +594,7 @@ export function createCameras(opts: {
       nearPlane: info.nearPlane,
       farPlane: info.farPlane,
       controlFlags: flags,
+      version: CAMERA_VERSION,
     });
   };
 
@@ -503,7 +603,7 @@ export function createCameras(opts: {
     const mine = epoch;
     asking = s.conn;
     try {
-      response = await servers.request({ cameraSubscribe: { cameraId: s.id } });
+      response = await servers.request(subscribeBody(s.id, s.conn));
     } catch (e) {
       asking = undefined;
       if (mine !== epoch) return;
@@ -525,7 +625,12 @@ export function createCameras(opts: {
       s.timer = undefined;
       return;
     }
-    if (info.width !== s.image.width || info.height !== s.image.height || info.flags !== s.flags) {
+    if (
+      info.width !== s.image.width ||
+      info.height !== s.image.height ||
+      info.flags !== s.flags ||
+      info.version !== CAMERA_VERSION
+    ) {
       log('app', 'Kamera hat sich geändert: Abo wird neu aufgebaut');
       // neues Bild, neue Steuerung: abbestellen, der Abgleich abonniert gleich neu
       await unsubscribe();
@@ -743,11 +848,14 @@ export function createCameras(opts: {
           : { ...base, state: 'connecting', text: 'verbindet', image: null };
       }
       // Der Server schickt das Bild in Teilen: gezeigt wird es erst, wenn einmal alle Bildpunkte da waren
-      const ready = s.lastAt !== null && s.samples >= s.image.width * s.image.height;
+      const ready = s.lastAt !== null && s.ready;
       const image =
         ready && s.lastAt !== null && seq > since
           ? { width: s.image.width, height: s.image.height, data: s.image.rgba.slice(), at: s.lastAt }
           : null;
+      if (s.bad >= BAD_RAYS_SHOWN) {
+        return { ...base, state: 'stalled', text: 'Bilddaten nicht lesbar', image };
+      }
       if (now() - (s.lastAt ?? s.subscribedAt) >= STALL_MS) {
         return { ...base, state: 'stalled', text: 'kein Signal', image };
       }
@@ -787,13 +895,35 @@ export function createCameras(opts: {
       void abandon();
     },
     broadcast(b) {
-      const rays = b.cameraRays;
       const s = sub;
-      if (!s || !rays || typeof rays !== 'object' || s.conn !== servers.connectionId()) return;
+      if (!s || s.conn !== servers.connectionId()) return;
+      // Baum-Zellen: nur Nummer und Stand merken (für `knownTreeCells`), der Inhalt wird nicht gelesen
+      const trees = b.cameraTrees;
+      if (trees && typeof trees === 'object') {
+        const cells = (trees as { cells?: unknown }).cells;
+        const known = treesOf(s.conn);
+        for (const c of Array.isArray(cells) ? (cells as unknown[]).slice(0, TREE_CELLS_MAX) : []) {
+          if (!c || typeof c !== 'object') continue;
+          const cell = c as { index?: unknown; version?: unknown };
+          const index = uint32(cell.index ?? 0);
+          const version = uint32(cell.version ?? 0);
+          if (index === undefined || version === undefined) continue;
+          // Vergessen schadet nie: der Server schickt, was ihm nicht als bekannt gemeldet wird
+          if (known.size >= TREE_CELLS_MAX && !known.has(index)) known.clear();
+          known.set(index, version);
+        }
+        return;
+      }
+      // `cameraView` (Objekte im Bild, Version 2) bestellt die App nicht; käme es doch, zählt es nicht
+      const rays = b.cameraRays;
+      if (!rays || typeof rays !== 'object') return;
       const r = rays as Record<string, unknown>;
       const data = r.rayData;
       if (!(data instanceof Uint8Array) || data.length > RAYS_MAX_BYTES) return;
       const sampleOffset = Math.trunc(num(r.sampleOffset));
+      const optional = (v: unknown): number | undefined =>
+        v === undefined || v === null || !Number.isFinite(Number(v)) ? undefined : Number(v);
+      const sampleCount = optional(r.sampleCount);
       // gleich nach einem Wechsel können noch Broadcasts der vorigen Kamera eintreffen: sie zählen nicht
       if (now() < s.quietUntil) return;
       if (opts.record) {
@@ -806,20 +936,33 @@ export function createCameras(opts: {
           t: 'rays',
           verticalFov: num(r.verticalFov),
           sampleOffset,
+          sampleCount: sampleCount ?? null,
+          sampleJitter: optional(r.sampleJitter) ?? null,
+          jitterSeed: optional(r.jitterSeed) ?? null,
           distance: num(r.distance),
           rayData: data,
           entities,
         });
       }
+      let written: number;
+      try {
+        written = applyRays(s.image, sampleOffset, data, sampleCount);
+      } catch (e) {
+        // unlesbare Daten ändern das Bild nicht; je Abo steht es einmal im Log
+        if (!s.badLogged) log('app', `Kamerabild nicht lesbar: ${printable(message(e), 120)}`);
+        s.badLogged = true;
+        s.bad++;
+        return;
+      }
+      s.bad = 0;
       // nur die Zahl der Spieler; Namen und Positionen aus `entities` verlassen diese Stelle nicht
       s.players = (Array.isArray(r.entities) ? (r.entities as unknown[]) : []).filter((e) => {
         const type = (e as { type?: unknown } | null)?.type;
         return type === 'Player' || type === 2;
       }).length;
-      const written = applyRays(s.image, sampleOffset, data);
       if (written === 0) return;
       seq++;
-      s.samples = Math.min(s.samples + written, CAMERA_MAX_PIXELS);
+      if (!s.ready) s.ready = isComplete(s.image);
       s.lastAt = now();
       if (s.lastAt - s.thumbAt >= THUMB_MS) keepThumb(s);
     },
