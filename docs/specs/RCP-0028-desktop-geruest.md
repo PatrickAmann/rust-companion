@@ -72,7 +72,9 @@ Weiter mit der Desktop-App. Stack: Electron (Entscheidung vom 2026-12-10, `docs/
   - Gepackte App unter Linux (`dist:linux`, `RC_TEST_DESKTOP_APP=…/linux-unpacked/rust-companion`): alle 4 Rauchtests grün, also auch Datenbank und Migrationen aus dem asar und die Daten neben der Exe.
   - Windows-ZIP unter Linux gebaut (`electron-builder --win zip -c.win.signAndEditExecutable=false`): enthält `rust-companion.exe` und `prebuilds/win32-x64.node`.
   - Fenster im Xvfb als Bildschirmfoto angesehen (hell): Rahmen, Navigation, Serverkacheln, „Server koppeln“.
+- **Unter Windows geprüft (2026-12-10, Patricks Rechner, Windows 11, mit Patricks Zustimmung):** ZIP in einen temporären Ordner entpackt und `rust-companion.exe` mit einem Skript über das DevTools-Protokoll geprüft (Node 24 von Windows, ohne Abhängigkeiten): Fenster mit Ansicht „Server“ und leerem Zustand, 9 Bereiche, Platzhalter, Version, Datenordner `data` neben der Exe mit Datenbank und Electron-Profil, Sandbox ohne Node, `titleBarOverlay` sichtbar, dunkles Design (Bildschirmfoto angesehen), zweite Instanz beendet sich nach rund 100 ms. Alle Prüfungen bestanden; der Ordner ist wieder gelöscht.
 - **Offen / nicht geprüft:**
-  - **Unter Windows ist die App noch nie gestartet.** Weder das ZIP noch der Workflow `.github/workflows/desktop.yml` (inklusive Rauchtest auf dem Windows-Runner) sind gelaufen. `titleBarOverlay`, Schrift und das Verhalten bei schreibgeschütztem Ordner sind dort ungeprüft.
-  - Dunkles Design und der Wechsel hell/dunkel im laufenden Fenster sind nur über die CSS-Regeln abgedeckt, nicht angesehen.
+  - Der Workflow `.github/workflows/desktop.yml` (Bau und Rauchtest auf dem Windows-Runner) ist noch nicht gelaufen.
+  - Das Windows-ZIP von Patricks Rechner stammt aus dem Bau unter Linux ohne `signAndEditExecutable` (Exe ohne eigene Versionsangaben). Das Verhalten bei schreibgeschütztem Ordner ist ungeprüft.
+  - Der Wechsel hell/dunkel im laufenden Fenster ist nicht geprüft (hell unter Linux, dunkel unter Windows je einmal angesehen).
   - Der Lauf mit `RC_TEST_PISCORD_REPO` meldet einen bis zwei unbehandelte Fehler aus `test/rcp-0016-piscord.test.ts` und endet mit Fehlercode, obwohl alle Tests bestehen. Das ist nicht neu (am Stand `v0.6.0` genauso), siehe Nachtrag in RCP-0027.
