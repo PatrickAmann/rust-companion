@@ -1842,3 +1842,156 @@ h2.withbtn {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Kameras (RCP-0036) */
+.camgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.cam .devacts {
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.cam {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.camthumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--surface-3);
+  cursor: pointer;
+}
+.camthumb:hover {
+  border-color: var(--border-strong);
+}
+.camthumb:focus-visible {
+  outline: 2px solid var(--fill-accent);
+  outline-offset: 1px;
+}
+/* der Rahmen der Live-Ansicht nimmt nur die Tasten entgegen; die Knöpfe darin zeigen ihren Fokus selbst */
+.camstage:focus {
+  outline: none;
+}
+.camthumb canvas,
+.camview canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.camthumb canvas.empty,
+.camview canvas.empty {
+  visibility: hidden;
+}
+.camwait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  text-align: center;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+.camwait svg {
+  color: var(--text-muted);
+}
+.camempty {
+  min-height: 130px;
+}
+.camadd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.camadd .input {
+  flex: 0 1 240px;
+  padding: 5px 8px;
+}
+.cammove {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.link:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.link:disabled:hover {
+  color: var(--text-secondary);
+}
+.camstage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.camhead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.camhead .grow {
+  flex: 1;
+  min-width: 0;
+}
+.camview {
+  position: relative;
+  /* so breit wie möglich, aber nie höher als gut die halbe Fensterhöhe */
+  width: min(100%, calc(60vh * 16 / 9));
+  aspect-ratio: 16 / 9;
+  margin: 0 auto;
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--surface-3);
+}
+.camview.pan canvas {
+  cursor: grab;
+  touch-action: none;
+}
+.camview.dragging canvas {
+  cursor: grabbing;
+}
+.camview.stale canvas {
+  opacity: 0.5;
+  filter: grayscale(1);
+}
+.camfoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-height: 28px;
+}
+.campad {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.campad .m {
+  margin-left: 6px;
+}
+.camhint {
+  flex: 1;
+  text-align: right;
+}
+/* Meldung zum Hinzufügen steht beim Formular, nicht oben in der Ansicht */
+.camgrid + .alertbar,
+.camempty + .alertbar {
+  margin: 12px 0 0;
+}

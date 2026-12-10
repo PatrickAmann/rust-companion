@@ -10,6 +10,7 @@ import {
   type RustPlusPush,
   type RustPlusRelay,
 } from '@rust-companion/core/rustplus/ports.js';
+import { encodeRays, samplePositions, SKY_SAMPLE, type RaySample } from './camera-rays.js';
 import { probeMapImage } from './probe-image.js';
 
 export const FAKE_CODE = 'probe-code-0123456789-abcdef';
@@ -50,6 +51,48 @@ export const FAKE_DEVICES = [
   { entityId: '4714', entityType: 1, entityName: 'Tor alt' },
 ] as const;
 
+/**
+ * Probe-Kameras (Kennung → `controlFlags`): eine feste, eine schwenkbare und ein Geschütz (Fadenkreuz).
+ * Die Kennungen sind erfunden; jede andere beantwortet das Probe-Relay mit `not_found`.
+ */
+export const FAKE_CAMERAS: Record<string, number> = { PROBE1: 0, PROBEPTZ: 2, PROBETURM: 2 | 8 | 16 | 32 };
+export const FAKE_CAMERA_SIZE = { width: 160, height: 90 };
+/** Abstand der Probe-Broadcasts und Anteil des Bildes je Broadcast (ein ganzes Bild in rund 0,7 s) */
+const FAKE_RAYS_MS = 120;
+const FAKE_RAYS_PARTS = 6;
+
+/** Zählwerk der Probe-Kameras (für Tests: jedes Abo muss wieder abbestellt sein) */
+export interface FakeCameraState {
+  subscribes: number;
+  unsubscribes: number;
+  /** Abos, die ein neues Abo verdrängt hat, ohne dass vorher abbestellt wurde */
+  replaced: number;
+  /** Gerade abonnierte Kamera */
+  active: string | null;
+  inputs: number;
+  /** Gemeldete Drücke der linken Maustaste */
+  primary: number;
+  /** Davon an einem Geschütz (wäre ein Schuss) */
+  fired: number;
+  pan: { x: number; y: number };
+  zoom: number;
+}
+
+/** Ein Strahl des Probe-Bildes: Himmel, gekachelter Boden und ein wandernder Pfeiler; Schwenk und Zoom verschieben es */
+function probeRay(x: number, y: number, t: number, pan: { x: number; y: number }, zoom: number): RaySample {
+  const { width, height } = FAKE_CAMERA_SIZE;
+  const horizon = height * 0.45 + pan.y;
+  const pillar = (((t / 40 - pan.x) % width) + width) % width;
+  if (Math.abs(x - pillar) < 3 * zoom && y < horizon + 22 * zoom && y > horizon - 14) {
+    return { distance: 200, alignment: 60, material: 7 };
+  }
+  if (y >= horizon) return SKY_SAMPLE;
+  const depth = (horizon - y) / Math.max(1, horizon);
+  const cell = 14 * zoom;
+  const odd = (Math.floor((x + pan.x + 10_000) / cell) + Math.floor((y - pan.y + 10_000) / (cell / 2))) % 2 === 0;
+  return { distance: Math.round(900 - 800 * depth), alignment: Math.round(22 + 40 * depth), material: odd ? 5 : 3 };
+}
+
 const LOGIN_PAGE = `<!doctype html><html lang="de"><meta charset="utf-8"><title>Probe-Anmeldung</title>
 <body style="font:14px system-ui;padding:32px;background:#16181c;color:#eceef1">
 <h1 style="font-size:18px">Probe-Anmeldung</h1>
@@ -80,6 +123,8 @@ export interface FakePorts {
     chat(text: string): boolean;
     /** Von der App in den Teamchat gesendete Texte */
     sent(): string[];
+    /** Zählwerk der Probe-Kameras */
+    cameras(): FakeCameraState;
   };
   stop(): void;
 }
@@ -296,10 +341,62 @@ export async function createFakePorts(
     throw new RustPlusError('UNAVAILABLE', 'Relay-Fehler: {"error":"not_found"}');
   };
 
+  const cam: FakeCameraState = {
+    subscribes: 0,
+    unsubscribes: 0,
+    replaced: 0,
+    active: null,
+    inputs: 0,
+    primary: 0,
+    fired: 0,
+    pan: { x: 0, y: 0 },
+    zoom: 1,
+  };
+
   const relay: RustPlusRelay = {
     connect(_opts, events) {
       let closed = false;
       const self = { broadcast: (b: Record<string, unknown>) => void (closed || events.broadcast(b)) };
+      /** Abo dieser Verbindung: der Server schickt Strahlen, bis abbestellt wird oder die Verbindung endet */
+      let rays: NodeJS.Timeout | undefined;
+      let offset = 0;
+      const stopRays = () => {
+        clearInterval(rays);
+        rays = undefined;
+        cam.active = null;
+      };
+      const sendRays = () => {
+        const { width, height } = FAKE_CAMERA_SIZE;
+        const positions = samplePositions(width, height);
+        const count = Math.ceil((width * height) / FAKE_RAYS_PARTS);
+        const samples: RaySample[] = [];
+        const t = now();
+        for (let k = 0; k < count; k++) {
+          const at = ((offset + k) % (width * height)) * 2;
+          samples.push(probeRay(positions[at]!, positions[at + 1]!, t, cam.pan, cam.zoom));
+        }
+        const sampleOffset = offset;
+        offset = (offset + count) % (width * height);
+        self.broadcast({
+          cameraRays: {
+            verticalFov: 65,
+            sampleOffset,
+            rayData: encodeRays(samples),
+            distance: 250,
+            // wie im Spiel können Spielernamen dabei sein; die App zeigt und speichert sie nicht
+            entities: [
+              {
+                entityId: 77,
+                type: 'Player',
+                position: { x: 1, y: 0, z: 4 },
+                rotation: { x: 0, y: 0, z: 0 },
+                size: { x: 1, y: 2, z: 1 },
+                name: 'Fremder <b>Spieler</b>',
+              },
+            ],
+          },
+        });
+      };
       const timer = setTimeout(() => {
         live = self;
         events.status('connected');
@@ -354,6 +451,45 @@ export async function createFakePorts(
             sent.push(String((body.sendTeamMessage as { message?: unknown }).message ?? ''));
             return { success: {} };
           }
+          if ('cameraSubscribe' in body) {
+            const id = String((body.cameraSubscribe as { cameraId?: unknown }).cameraId ?? '');
+            const flags = Object.hasOwn(FAKE_CAMERAS, id) ? FAKE_CAMERAS[id] : undefined;
+            if (flags === undefined) throw new RustPlusError('UNAVAILABLE', 'Relay-Fehler: {"error":"not_found"}');
+            cam.subscribes++;
+            // ein erneutes Abo derselben Kamera ist das Erneuern; ein anderes verdrängt das bestehende
+            if (cam.active !== null && cam.active !== id) cam.replaced++;
+            if (cam.active !== id) {
+              clearInterval(rays);
+              cam.active = id;
+              cam.pan = { x: 0, y: 0 };
+              cam.zoom = 1;
+              offset = 0;
+              rays = setInterval(sendRays, FAKE_RAYS_MS);
+              rays.unref();
+              setTimeout(() => void (rays && sendRays()), 10).unref();
+            }
+            return {
+              cameraSubscribeInfo: { ...FAKE_CAMERA_SIZE, nearPlane: 0.1, farPlane: 250, controlFlags: flags },
+            };
+          }
+          if ('cameraUnsubscribe' in body) {
+            cam.unsubscribes++;
+            stopRays();
+            return { success: {} };
+          }
+          if ('cameraInput' in body) {
+            const input = body.cameraInput as { buttons?: unknown; mouseDelta?: { x?: unknown; y?: unknown } };
+            if (cam.active === null) throw new RustPlusError('UNAVAILABLE', 'Relay-Fehler: {"error":"no_camera"}');
+            cam.inputs++;
+            if ((Number(input.buttons) & 1024) !== 0) {
+              cam.primary++;
+              if ((FAKE_CAMERAS[cam.active]! & 32) !== 0) cam.fired++;
+              else cam.zoom = (cam.zoom % 4) + 1;
+            }
+            cam.pan.x += (Number(input.mouseDelta?.x) || 0) * 4;
+            cam.pan.y = Math.max(-25, Math.min(25, cam.pan.y - (Number(input.mouseDelta?.y) || 0) * 2));
+            return { success: {} };
+          }
           if ('getEntityInfo' in body) return { entityInfo: entity(Number(body.entityId)) };
           if ('setEntityValue' in body) {
             const id = Number(body.entityId);
@@ -370,6 +506,7 @@ export async function createFakePorts(
         close() {
           closed = true;
           clearTimeout(timer);
+          if (rays) stopRays();
           if (live === self) live = undefined;
         },
       };
@@ -413,6 +550,7 @@ export async function createFakePorts(
       return true;
     },
     sent: () => [...sent],
+    cameras: () => ({ ...cam, pan: { ...cam.pan } }),
   };
   return { auth, push, relay, returnUrl: `${base}/return`, probe, stop: () => server.close() };
 }

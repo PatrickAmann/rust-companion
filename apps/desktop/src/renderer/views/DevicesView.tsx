@@ -6,13 +6,14 @@ import {
   IconPlugConnected,
   IconServer2,
   IconTrash,
-  IconVideo,
   type Icon,
 } from '@tabler/icons-react';
-import { useState, type FormEvent } from 'react';
+import { useCallback, useState, type FormEvent } from 'react';
 import type { DeviceKind, DeviceSummary } from '../../shared/api.js';
+import { useCameras } from '../cameras.js';
 import { deviceState, Toggle, upkeep, useDevices, type DevicesHandle } from '../devices.js';
 import { CLOCK, Notice, NUMBER, Skel, STAMP } from '../ui.js';
+import { CameraList, CameraStage } from './CamerasSection.js';
 
 const NAME_MAX = 50;
 const GROUPS: { kind: DeviceKind; title: string; icon: Icon }[] = [
@@ -146,6 +147,10 @@ function DeviceCard(props: { device: DeviceSummary; icon: Icon; connected: boole
 export function DevicesView(props: { relayId: string | undefined; name: string | undefined; goServers: () => void }) {
   const handle = useDevices(props.relayId);
   const { data, error } = handle;
+  const cameras = useCameras(props.relayId);
+  /** Kamera der Live-Ansicht; `undefined`: keine offen */
+  const [liveId, setLiveId] = useState<string>();
+  const select = useCallback((id: string | undefined) => setLiveId(id), []);
 
   if (data && data.server === null) {
     return (
@@ -191,6 +196,14 @@ export function DevicesView(props: { relayId: string | undefined; name: string |
         </div>
       )}
       <Notice notice={handle.notice} />
+      {cameras.error && (
+        <div className="alertbar" role="alert">
+          Die Kameras konnten nicht gelesen werden: {cameras.error}
+        </div>
+      )}
+      {liveId !== undefined && props.relayId !== undefined && cameras.data ? (
+        <CameraStage relayId={props.relayId} cameras={cameras.data.cameras} id={liveId} onSelect={select} />
+      ) : null}
       {!data ? (
         <div className="devgrid" aria-busy="true">
           {[0, 1, 2].map((i) => (
@@ -228,14 +241,9 @@ export function DevicesView(props: { relayId: string | undefined; name: string |
           );
         })
       )}
-      <div className="devgroup">
-        <div className="ttl">Kameras</div>
-        <div className="panel soon" data-testid="cameras-soon">
-          <IconVideo size={28} stroke={1.5} aria-hidden="true" />
-          <div className="newsrv-title">Kameras kommen noch</div>
-          <div className="k">CCTV und PTZ über Rust+ folgen in einem späteren Schritt.</div>
-        </div>
-      </div>
+      {props.relayId !== undefined ? (
+        <CameraList relayId={props.relayId} data={cameras.data} handle={cameras} onOpen={select} />
+      ) : null}
     </section>
   );
 }

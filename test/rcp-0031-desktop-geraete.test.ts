@@ -612,6 +612,9 @@ describe('RCP-0031 Brücke', () => {
         minimap: {} as never,
         // RCP-0035: die Aufrufe selbst prüft rcp-0035
         stats: {} as never,
+        // RCP-0036: die Aufrufe selbst prüft rcp-0036
+        cameras: {} as never,
+        viewer: () => 'main',
         trusted: () => true,
       },
     );

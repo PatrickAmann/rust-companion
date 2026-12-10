@@ -41,6 +41,9 @@ describe('RCP-0028 Datenordner', () => {
       profile: path.join('/d', 'electron'),
       // RCP-0033: Kartenbilder
       maps: path.join('/d', 'maps'),
+      // RCP-0036: Vorschaubilder der Kameras; Aufzeichnungen nur in der Entwicklung
+      cameras: path.join('/d', 'cameras'),
+      cameraRecordings: path.join('/d', 'camera-recordings'),
     });
   });
 
@@ -140,6 +143,9 @@ describe('RCP-0028 Brücke', () => {
         minimap: {} as never,
         // RCP-0035: die Aufrufe selbst prüft rcp-0035
         stats: {} as never,
+        // RCP-0036: die Aufrufe selbst prüft rcp-0036
+        cameras: {} as never,
+        viewer: () => 'main',
         trusted: () => trusted,
       },
     );
@@ -186,6 +192,17 @@ describe('RCP-0028 Brücke', () => {
         CHANNELS.resetStats,
         CHANNELS.mapTracks,
         CHANNELS.setMapPaths,
+        // RCP-0036
+        CHANNELS.cameras,
+        CHANNELS.addCamera,
+        CHANNELS.renameCamera,
+        CHANNELS.removeCamera,
+        CHANNELS.moveCamera,
+        CHANNELS.cameraThumb,
+        CHANNELS.openCamera,
+        CHANNELS.closeCamera,
+        CHANNELS.cameraFrame,
+        CHANNELS.cameraInput,
       ].sort(),
     );
   });

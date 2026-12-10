@@ -113,6 +113,27 @@ export interface DesktopApi {
   mapTracks(ctx: MapContext, want: { paths: boolean; heat: boolean }): Promise<MapTracks>;
   /** Zeitraum und ausgeblendete Mitglieder der Ebene „Wege“ (gilt für Karte und Minimap) */
   setMapPaths(patch: Partial<MapPathOptions>): Promise<MapPathOptions>;
+  /** Kameras des aktiven Servers (Liste des Nutzers, ohne Bilder) */
+  cameras(): Promise<CamerasState>;
+  /** Trägt eine Kamera ein; `name` leer: die Kennung ist der Name */
+  addCamera(relayId: string, id: string, name: string): Promise<ActionResult>;
+  renameCamera(relayId: string, id: string, name: string): Promise<ActionResult>;
+  removeCamera(relayId: string, id: string): Promise<ActionResult>;
+  /** Verschiebt eine Kamera in der Liste um einen Platz (`-1` nach vorn, `1` nach hinten) */
+  moveCamera(relayId: string, id: string, by: -1 | 1): Promise<ActionResult>;
+  /** Letztes Vorschaubild einer Kamera; `null`: keines */
+  cameraThumb(relayId: string, id: string): Promise<CameraImage | null>;
+  /** Zeigt die Kamera in diesem Fenster live (höchstens eine zur Zeit, über alle Fenster) */
+  openCamera(relayId: string, id: string): Promise<ActionResult>;
+  /** Beendet die Live-Ansicht dieses Fensters */
+  closeCamera(): Promise<void>;
+  /**
+   * Stand der Live-Ansicht und, wenn neuer als `since`, das Bild. Die Oberfläche fragt in kurzem Takt, solange die
+   * Ansicht sichtbar ist; bleibt die Frage einige Sekunden aus, bestellt der Hauptprozess das Abo ab.
+   */
+  cameraFrame(since: number): Promise<CameraLive>;
+  /** Schwenkt die gezeigte Kamera (Mausbewegung in Einheiten von Rust+; rechts und oben positiv) */
+  cameraInput(dx: number, dy: number): Promise<ActionResult>;
   /** Nur im Probe-Modus (`AppInfo.fake`): löst Probe-Ereignisse aus bzw. liest gezählte Benachrichtigungen */
   probe(name: string, arg?: unknown): Promise<unknown>;
   /** Die App soll eine Ansicht öffnen (Klick auf eine Benachrichtigung) */
@@ -158,6 +179,16 @@ export const CHANNELS = {
   resetStats: 'rc:stats-reset',
   mapTracks: 'rc:map-tracks',
   setMapPaths: 'rc:map-paths',
+  cameras: 'rc:cameras',
+  addCamera: 'rc:camera-add',
+  renameCamera: 'rc:camera-rename',
+  removeCamera: 'rc:camera-remove',
+  moveCamera: 'rc:camera-move',
+  cameraThumb: 'rc:camera-thumb',
+  openCamera: 'rc:camera-open',
+  closeCamera: 'rc:camera-close',
+  cameraFrame: 'rc:camera-frame',
+  cameraInput: 'rc:camera-input',
   probe: 'rc:probe',
   navigate: 'rc:navigate',
   speak: 'rc:speak',
@@ -625,4 +656,60 @@ export interface MinimapPatch {
   follow?: boolean;
   layers?: Partial<MapLayers>;
   view?: MapViewport;
+}
+
+/** Eine vom Nutzer eingetragene Kamera des aktiven Servers (RCP-0036) */
+export interface CameraSummary {
+  /** Kennung, wie sie im Spiel an der Kamera vergeben ist */
+  id: string;
+  /** Eigener Name, sonst die Kennung */
+  name: string;
+  /** Zeitpunkt des letzten Vorschaubilds (ms seit Epoche); `null`: noch keines */
+  thumbAt: number | null;
+  /** Diese Kamera wird gerade gezeigt */
+  open: boolean;
+}
+
+export interface CamerasState {
+  /** Name des aktiven Servers; `null` ohne aktiven Server */
+  server: string | null;
+  relayId: string | null;
+  connection: { connected: boolean; text: string };
+  cameras: CameraSummary[];
+  /** Höchstzahl an Kameras je Server */
+  max: number;
+}
+
+/** Ein Kamerabild als RGBA-Bytes (Zeile 0 oben); kommt als Bytes über die Brücke, nicht als Text */
+export interface CameraImage {
+  width: number;
+  height: number;
+  data: Uint8Array;
+  /** Zeitpunkt des Bildes (ms seit Epoche) */
+  at: number;
+}
+
+/**
+ * Stand der Live-Ansicht für das fragende Fenster.
+ * `idle`: dieses Fenster zeigt keine Kamera; `connecting`: Abo wird bestellt; `live`: Bilder kommen;
+ * `stalled`: abonniert, aber seit einigen Sekunden kein Bild; `error`: der Server hat das Abo abgelehnt (wird alle
+ * 10 s erneut versucht); `offline`: keine Verbindung zum Server.
+ */
+export interface CameraLive {
+  id: string | null;
+  state: 'idle' | 'connecting' | 'live' | 'stalled' | 'error' | 'offline';
+  /** Zustand in Worten, z. B. `live`, `verbindet`, `Kamera nicht gefunden` */
+  text: string;
+  /** Zeitpunkt des letzten empfangenen Bildteils (ms seit Epoche); `null`: noch keiner */
+  lastAt: number | null;
+  /** Was sich steuern lässt (aus `controlFlags`): nur die Blickrichtung; Tasten (Zoom, Feuern) meldet die App nie */
+  control: { pan: boolean };
+  /** Hinweis, warum die Kamera nur gezeigt wird (z. B. Geschütz); sonst `null` */
+  note: string | null;
+  /** Zahl der Spieler, die der letzte Broadcast im Bild meldet (ohne Namen); `null` ohne Bild */
+  players: number | null;
+  /** Laufende Nummer des Bildstands */
+  seq: number;
+  /** Das Bild, wenn es neuer ist als der Stand `since` der Anfrage; sonst `null` */
+  image: CameraImage | null;
 }

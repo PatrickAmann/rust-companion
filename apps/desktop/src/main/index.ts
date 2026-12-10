@@ -9,6 +9,8 @@ import { FacepunchRelay, useProtoFile } from '@rust-companion/core/rustplus/rela
 import { CHANNELS } from '../shared/api.js';
 import { fileLog } from './applog.js';
 import { registerBridge } from './bridge.js';
+import { createCameraRecorder } from './camera-record.js';
+import { fileThumbCache } from './cameras.js';
 import { createDesktopCore, type DesktopCore } from './core.js';
 import { createFakePorts } from './fake.js';
 import { captureLogin } from './login.js';
@@ -26,6 +28,10 @@ const WATCH_MS = 5_000;
 const OPEN_NOTES_MAX = 20;
 // Probe-Daten statt Facepunch: nur in der ungepackten App (Rauchtest, Entwicklung ohne Steam)
 const fake = !app.isPackaged && process.env.RC_DESKTOP_FAKE === '1';
+// Kamera-Broadcasts mitschreiben, um den Dekodierer an echten Daten zu prüfen: nur in der ungepackten App
+const recordCameras = !app.isPackaged && process.env.RC_DESKTOP_CAMERA_RECORD === '1';
+/** Takt der Kameras (Abo erneuern, ruhen lassen); ohne offene Kamera ohne Wirkung */
+const CAMERA_TICK_MS = 1_000;
 const dir = dataDir({
   packaged: app.isPackaged,
   exePath: app.getPath('exe'),
@@ -91,6 +97,19 @@ function loadApp(win: BrowserWindow, view?: string): void {
   else void win.loadFile(path.join(import.meta.dirname, '../renderer/index.html'), view ? { query: { view } } : {});
 }
 
+/**
+ * Live-Bilder der Kameras laufen nur für ein sichtbares Fenster: versteckt oder minimiert ruht das Abo,
+ * mit dem Schließen endet es.
+ */
+function watchVisibility(win: BrowserWindow, viewer: string): void {
+  const set = (on: boolean) => () => core?.cameras.visible(viewer, on);
+  win.on('hide', set(false));
+  win.on('minimize', set(false));
+  win.on('show', set(true));
+  win.on('restore', set(true));
+  win.on('closed', () => core?.cameras.gone(viewer));
+}
+
 function createWindow(): void {
   const win = new BrowserWindow({
     width: 1280,
@@ -105,6 +124,7 @@ function createWindow(): void {
     webPreferences: webPreferences(),
   });
   mainWindow = win;
+  watchVisibility(win, 'main');
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = undefined;
     // Schließen des Hauptfensters beendet die App samt Minimap
@@ -129,6 +149,7 @@ function createMinimapWindow(bounds: Bounds, opacity: number): void {
     webPreferences: webPreferences(),
   });
   minimapWindow = win;
+  watchVisibility(win, 'minimap');
   win.setOpacity(opacity);
   let timer: NodeJS.Timeout | undefined;
   const remember = () => {
@@ -269,6 +290,8 @@ if (!app.requestSingleInstanceLock()) {
       onChange: changed,
       notifier: { show: notify },
       mapCache: fileMapCache(paths.maps, log),
+      cameraThumbs: fileThumbCache(paths.cameras, log),
+      cameraRecord: recordCameras ? createCameraRecorder(paths.cameraRecordings, Date.now, log) : undefined,
       speak: (text) => {
         if (fake) spoken.push(text);
         mainWindow?.webContents.send(CHANNELS.speak, text);
@@ -312,6 +335,12 @@ if (!app.requestSingleInstanceLock()) {
       activity: desktop.activity,
       map: desktop.map,
       stats: desktop.stats,
+      cameras: desktop.cameras,
+      viewer: (event) => {
+        const sender = (event as { sender?: unknown }).sender;
+        if (isOwnSender(sender, [mainWindow])) return 'main';
+        return isOwnSender(sender, [minimapWindow]) ? 'minimap' : undefined;
+      },
       minimap: {
         state: () => mini.state(),
         set: (patch) => {
@@ -333,7 +362,9 @@ if (!app.requestSingleInstanceLock()) {
                 return typeof arg === 'number' && desktop.startTimer('Probe-Timer', Math.max(100, arg)).ok;
               }
               if (name === 'click') return void openAlarms();
-              if (name === 'state') return { shown, spoken, sent: ports.probe.sent(), minimapSets };
+              if (name === 'state') {
+                return { shown, spoken, sent: ports.probe.sent(), minimapSets, cameras: ports.probe.cameras() };
+              }
               return null;
             }
           : undefined,
@@ -343,6 +374,7 @@ if (!app.requestSingleInstanceLock()) {
     desktop.start();
     setInterval(() => desktop.tick(), TICK_MS).unref();
     setInterval(() => desktop.watch(), WATCH_MS).unref();
+    setInterval(() => desktop.cameras.tick(), CAMERA_TICK_MS).unref();
     createWindow();
     mini.start();
   });

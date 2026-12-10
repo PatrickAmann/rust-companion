@@ -15,6 +15,7 @@ import {
 import { createServerLink } from '@rust-companion/core/servers.js';
 import type { AccountSummary, AppState, DeviceResult, DevicesState, LinkResult, Overview } from '../shared/api.js';
 import { createActivity, type Activity, type ActivityApi } from './activity.js';
+import { createCameras, type CameraRecord, type DesktopCameras, type ThumbCache } from './cameras.js';
 import { createDevices, type DesktopDevices } from './devices.js';
 import { linkState } from './link.js';
 import { createMap, wipeKey, type DesktopMap, type MapCache } from './map.js';
@@ -53,6 +54,8 @@ export interface DesktopCore {
   map: DesktopMap;
   /** Session-Statistik, Wege und Todesorte (siehe `stats.ts`) */
   stats: DesktopStats;
+  /** Kameras des aktiven Servers: Liste, Live-Bild, Schwenken (siehe `cameras.ts`) */
+  cameras: DesktopCameras;
   /** Speist gestellte Team-Stände in die Statistik des aktiven Servers ein (Probe-Modus); `false` ohne bekannten Wipe */
   feedStats(samples: { at: number; team: unknown }[]): boolean;
   /** Legt einen Timer beliebiger Dauer für den aktiven Server an (Probe-Modus) */
@@ -82,6 +85,10 @@ export function createDesktopCore(opts: {
   speak?: (text: string) => void;
   /** Zwischenspeicher der Kartenbilder im Datenordner; ohne Angabe nur im Speicher */
   mapCache?: MapCache;
+  /** Vorschaubilder der Kameras im Datenordner; ohne Angabe nur im Speicher */
+  cameraThumbs?: ThumbCache;
+  /** Aufzeichnung echter Kamera-Broadcasts (nur Entwicklung) */
+  cameraRecord?: (entry: CameraRecord) => void;
 }): DesktopCore {
   const { db, auth, push, relay, log, onChange } = opts;
   const now = opts.now ?? Date.now;
@@ -104,9 +111,12 @@ export function createDesktopCore(opts: {
       confirmed = servers.connectionId();
       devices.connected();
       activity.connected();
+      cameras.connected();
       onChange();
     },
     onBroadcast: (b) => {
+      // Kamerabilder kommen mehrmals je Sekunde und gehen nur an die Kameras
+      if ('cameraRays' in b) return cameras.broadcast(b);
       devices.broadcast(b);
       overview.broadcast(b);
       activity.broadcast(b);
@@ -167,6 +177,17 @@ export function createDesktopCore(opts: {
     speak: opts.speak ?? (() => {}),
     time: () => overview.time(),
     lastTeam: (relayId, maxAge) => overview.team(relayId, maxAge),
+  });
+
+  const cameras: DesktopCameras = createCameras({
+    store: createStore(db),
+    servers,
+    link,
+    now,
+    log,
+    onChange,
+    thumbs: opts.cameraThumbs,
+    record: opts.cameraRecord,
   });
 
   const map = createMap({
@@ -312,6 +333,8 @@ export function createDesktopCore(opts: {
       if (!renewal) tx.delete(serverPlayers).where(eq(serverPlayers.fingerprint, LOCAL_OWNER)).run();
     });
     void stopListen();
+    // die Verbindung wird mit dem neuen Token neu aufgebaut: vorher abbestellen
+    cameras.leaving(false);
     servers.reselect();
     startListen(row);
     if (previous) await unregister(previous);
@@ -331,6 +354,8 @@ export function createDesktopCore(opts: {
       stopped = true;
       stats.stop();
       activity.stop();
+      // erst abbestellen (höchstens 1,5 s), dann die Verbindung schließen
+      await Promise.race([cameras.stop(), new Promise((r) => setTimeout(r, 1_500))]);
       servers.stop();
       await stopListen();
     },
@@ -363,6 +388,7 @@ export function createDesktopCore(opts: {
       const row = account();
       if (!row) return false;
       db.delete(accounts).where(eq(accounts.fingerprint, LOCAL_OWNER)).run();
+      cameras.leaving(true);
       servers.forget(LOCAL_OWNER);
       await stopListen();
       await unregister(row);
@@ -378,6 +404,7 @@ export function createDesktopCore(opts: {
     useServer(id) {
       const index = listServers(db).findIndex((s) => s.id === id);
       if (index < 0) return false;
+      if (!listServers(db)[index]!.active) cameras.leaving(true);
       const name = servers.use(index + 1);
       if (name) log('app', `Server ${name} aktiv`);
       onChange();
@@ -386,6 +413,7 @@ export function createDesktopCore(opts: {
     activity: activity.api,
     map,
     stats,
+    cameras,
     feedStats(samples) {
       const active = servers.active();
       const wipe = active && wipeOf(active.relayId);
@@ -417,6 +445,7 @@ export function createDesktopCore(opts: {
       );
       db.update(accounts).set({ status: 'expired' }).where(same).run();
       void stopListen();
+      cameras.leaving(true);
       servers.reselect();
       log('rustplus', `Kopplung ${row.steamId} abgelaufen`);
       onChange();

@@ -1,4 +1,5 @@
 import type { ActivityApi } from './activity.js';
+import { CAMERA_NAME_MAX, isCameraId, type DesktopCameras } from './cameras.js';
 import type { DesktopMap } from './map.js';
 import type { Minimap } from './minimap.js';
 import type { DesktopStats } from './stats.js';
@@ -47,6 +48,12 @@ export interface BridgeDeps {
   map: DesktopMap;
   minimap: Pick<Minimap, 'state' | 'set' | 'reset'>;
   stats: Pick<DesktopStats, 'read' | 'reset' | 'tracks' | 'setPathOptions'>;
+  cameras: Pick<
+    DesktopCameras,
+    'read' | 'add' | 'rename' | 'remove' | 'move' | 'thumb' | 'open' | 'close' | 'frame' | 'input'
+  >;
+  /** Kennung des eigenen Fensters, aus dem der Aufruf kommt (`main`, `minimap`); sonst `undefined` */
+  viewer: (event: unknown) => string | undefined;
   /** Nur im Probe-Modus vorhanden: Auslöser für den Rauchtest */
   probe?: (name: string, arg: unknown) => unknown;
   /** Nur Aufrufe aus den eigenen Fenstern (Hauptfenster, Minimap) werden beantwortet */
@@ -208,6 +215,71 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
   ipc.handle(
     CHANNELS.setMapPaths,
     guard((patch) => stats.setPathOptions(patch)),
+  );
+  const cams = deps.cameras;
+  /** Wie `guard`, reicht aber die Kennung des fragenden Fensters mit: Live-Bilder gehen nur an dieses */
+  const viewing =
+    <T>(fn: (viewer: string, ...args: unknown[]) => T) =>
+    (event: unknown, ...args: unknown[]): T => {
+      const viewer = deps.trusted(event) ? deps.viewer(event) : undefined;
+      if (viewer === undefined) throw new Error('Aufruf nicht erlaubt');
+      return fn(viewer, ...args);
+    };
+  const isName = (v: unknown): v is string => typeof v === 'string' && v.length <= NAME_INPUT_MAX;
+  /** Mausbewegung je Aufruf; der Kern der App begrenzt und drosselt zusätzlich */
+  const isDelta = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 100;
+  ipc.handle(
+    CHANNELS.cameras,
+    guard(() => cams.read()),
+  );
+  ipc.handle(
+    CHANNELS.addCamera,
+    guard((relayId, id, name) =>
+      // die Kennung prüft `add` selbst (mit verständlicher Meldung); hier nur Typ und Länge
+      isRelayId(relayId) && typeof id === 'string' && id.length <= NAME_INPUT_MAX && isName(name)
+        ? cams.add(relayId, id, name.slice(0, CAMERA_NAME_MAX * 2))
+        : BAD_INPUT,
+    ),
+  );
+  ipc.handle(
+    CHANNELS.renameCamera,
+    guard((relayId, id, name) =>
+      isRelayId(relayId) && isCameraId(id) && isName(name) ? cams.rename(relayId, id, name) : BAD_INPUT,
+    ),
+  );
+  ipc.handle(
+    CHANNELS.removeCamera,
+    guard((relayId, id) => (isRelayId(relayId) && isCameraId(id) ? cams.remove(relayId, id) : BAD_INPUT)),
+  );
+  ipc.handle(
+    CHANNELS.moveCamera,
+    guard((relayId, id, by) =>
+      isRelayId(relayId) && isCameraId(id) && (by === -1 || by === 1) ? cams.move(relayId, id, by) : BAD_INPUT,
+    ),
+  );
+  ipc.handle(
+    CHANNELS.cameraThumb,
+    guard((relayId, id) => (isRelayId(relayId) && isCameraId(id) ? cams.thumb(relayId, id) : null)),
+  );
+  ipc.handle(
+    CHANNELS.openCamera,
+    viewing((viewer, relayId, id) =>
+      isRelayId(relayId) && isCameraId(id) ? cams.open(viewer, relayId, id) : BAD_INPUT,
+    ),
+  );
+  ipc.handle(
+    CHANNELS.closeCamera,
+    viewing((viewer) => cams.close(viewer)),
+  );
+  ipc.handle(
+    CHANNELS.cameraFrame,
+    viewing((viewer, since) =>
+      cams.frame(viewer, typeof since === 'number' && Number.isFinite(since) && since >= 0 ? since : 0),
+    ),
+  );
+  ipc.handle(
+    CHANNELS.cameraInput,
+    viewing((viewer, dx, dy) => (isDelta(dx) && isDelta(dy) ? cams.input(viewer, dx, dy) : BAD_INPUT)),
   );
   const probe = deps.probe;
   if (probe) {

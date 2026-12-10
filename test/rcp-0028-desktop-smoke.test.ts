@@ -1,6 +1,6 @@
 // RCP-0028: Rauchtest der gebauten Desktop-App (apps/desktop/out) in einem versteckten Display.
 // Läuft nur unter Linux mit installiertem Electron und einem Xvfb; sonst übersprungen (kein Fenster auf dem Bildschirm).
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,alarms|cancelTimer|createTimer|deleteMapItem|devices|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|onChanged|onNavigate|onSpeak|onTheme|overview|probe|reloadMap|removeDevice|renameDevice|resetMinimap|resetStats|saveMapItem|setMapLayers|setMapPaths|setMinimap|setSettings|setWipe|settings|state|stats|switchDevice|testNotification|unlink|useServer',
+      'undefined,undefined,addCamera|alarms|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|createTimer|deleteMapItem|devices|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|onChanged|onNavigate|onSpeak|onTheme|openCamera|overview|probe|reloadMap|removeCamera|removeDevice|renameCamera|renameDevice|resetMinimap|resetStats|saveMapItem|setMapLayers|setMapPaths|setMinimap|setSettings|setWipe|settings|state|stats|switchDevice|testNotification|unlink|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -255,8 +255,250 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(storage).toMatch(/ID 317398316\s*38/);
       expect(storage).toContain('5 von 24 Plätzen belegt');
       expect(await cdp.eval('document.querySelector("[data-testid=devices-storage] .warn") !== null')).toBe(true);
-      expect(await text('[data-testid=cameras-soon]')).toContain('Kameras kommen noch');
+      // RCP-0036: Kameras (Liste, Live-Bild, Umschalten, Steuerung, Abo-Ende)
+      expect(await text('[data-testid=cameras-empty]')).toContain('Noch keine Kamera eingetragen');
       await shot('geraete');
+      const setInput = (testid: string, value: string) =>
+        cdp.eval(`(() => {
+          const input = document.querySelector("[data-testid=${testid}]");
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        })()`);
+      const camCard = '[data-testid=camera-card]';
+      const addCamera = async (id: string, name: string, count: number) => {
+        await setInput('camera-id-input', id);
+        await setInput('camera-newname-input', name);
+        await cdp.waitFor('document.querySelector("[data-testid=camera-add-save]")?.disabled === false', 'Hinzufügen');
+        await cdp.eval('document.querySelector("[data-testid=camera-add-save]").click()');
+        await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(camCard)}).length === ${count}`, `Kamera ${id}`);
+      };
+      const camState = () =>
+        cdp.eval<{
+          subscribes: number;
+          unsubscribes: number;
+          replaced: number;
+          active: string | null;
+          inputs: number;
+          primary: number;
+          fired: number;
+          pan: { x: number; y: number };
+          zoom: number;
+        }>('window.rc.probe("state").then((s) => s.cameras)');
+      const camIdle = async () => {
+        const t0 = Date.now();
+        while ((await camState()).active !== null) {
+          if (Date.now() - t0 > 5_000) throw new Error('Zeitüberschreitung: Kamera-Abo beendet');
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      };
+      // Farben in einer Zeichenfläche: Zahl der gesetzten Bildpunkte und der verschiedenen Farben
+      const pixels = (selector: string) =>
+        cdp.eval<{ set: number; colours: number; width: number; height: number }>(`(() => {
+          const c = document.querySelector(${JSON.stringify(selector)});
+          const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+          const colours = new Set();
+          let set = 0;
+          for (let i = 0; i < d.length; i += 4) {
+            if (d[i + 3] === 255) set++;
+            colours.add(d[i] + "," + d[i + 1] + "," + d[i + 2]);
+          }
+          return { set, colours: colours.size, width: c.width, height: c.height };
+        })()`);
+      await addCamera('PROBE1', 'Tor <b>Nord</b>', 1);
+      await addCamera('PROBEPTZ', '', 2);
+      await addCamera('GIBTSNICHT', 'Alt', 3);
+      await addCamera('PROBETURM', 'Geschütz', 4);
+      // Namen sind Text, kein HTML; ohne Namen gilt die Kennung
+      expect(
+        await cdp.eval(`[...document.querySelectorAll("[data-testid=camera-name]")].map((e) => e.innerText)`),
+      ).toEqual(['Tor <b>Nord</b>', 'PROBEPTZ', 'Alt', 'Geschütz']);
+      expect(await cdp.eval('document.querySelectorAll("[data-testid=cameras] b").length')).toBe(0);
+      expect(await text(camCard)).toMatch(/Kennung PROBE1 · noch nicht angesehen/);
+      // unbrauchbare und doppelte Kennung: Meldung, keine neue Karte
+      await setInput('camera-id-input', 'a b');
+      await cdp.eval('document.querySelector("[data-testid=camera-add-save]").click()');
+      await cdp.waitFor(
+        '[...document.querySelectorAll("[data-testid=notice]")].some((e) => e.innerText.includes("Die Kennung darf nur"))',
+        'Meldung zur Kennung',
+      );
+      await setInput('camera-id-input', 'PROBE1');
+      await cdp.eval('document.querySelector("[data-testid=camera-add-save]").click()');
+      await cdp.waitFor(
+        '[...document.querySelectorAll("[data-testid=notice]")].some((e) => e.innerText.includes("schon eingetragen"))',
+        'Meldung doppelte Kennung',
+      );
+      expect(await cdp.eval(`document.querySelectorAll(${JSON.stringify(camCard)}).length`)).toBe(4);
+      await setInput('camera-id-input', '');
+      expect(await camState()).toMatchObject({ subscribes: 0, active: null });
+
+      // Live-Ansicht: Bild in der Zeichenfläche, Zustand „live“
+      const liveIs = (id: string, state: string) =>
+        `document.querySelector("[data-testid=camera-live]")?.dataset.camera === "${id}" && document.querySelector("[data-testid=camera-live]").dataset.state === "${state}"`;
+      await cdp.eval(`document.querySelector(${JSON.stringify(camCard)} + " [data-testid=camera-open]").click()`);
+      await cdp.waitFor('!!document.querySelector("[data-testid=camera-live]")', 'Live-Ansicht');
+      await cdp.waitFor(liveIs('PROBE1', 'live'), 'Kamera live');
+      const full = 160 * 90;
+      await cdp.waitFor(
+        `(() => { const c = document.querySelector("[data-testid=camera-canvas]"); const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] === 255) n++; return n === ${full}; })()`,
+        'ganzes Kamerabild',
+      );
+      const picture = await pixels('[data-testid=camera-canvas]');
+      expect(picture).toMatchObject({ width: 160, height: 90, set: full });
+      // Himmel, Bodenkacheln in mehreren Helligkeiten, Pfeiler
+      expect(picture.colours).toBeGreaterThan(10);
+      expect(await text('[data-testid=camera-live-name]')).toBe('Tor <b>Nord</b>');
+      expect(await text('[data-testid=camera-live-state]')).toMatch(/Kennung PROBE1 · ● live/);
+      expect(await text('[data-testid=camera-note]')).toContain('Feste Kamera');
+      // Spieler im Bild: nur die Zahl, kein Name
+      expect(await text('[data-testid=camera-hint]')).toContain('1 Spieler im Blickfeld');
+      expect(await text('[data-testid=view-devices]')).not.toContain('Fremder');
+      expect(await cdp.eval('!!document.querySelector("[data-testid=camera-controls]")')).toBe(false);
+      expect(
+        await cdp.eval('document.querySelectorAll("[data-testid=camera-live] [data-testid=skeleton]").length'),
+      ).toBe(0);
+      expect(await camState()).toMatchObject({ active: 'PROBE1', replaced: 0 });
+      // das Bild bewegt sich (der Pfeiler wandert)
+      const snap = () =>
+        cdp.eval<string>(
+          '(() => { const c = document.querySelector("[data-testid=camera-canvas]"); return Array.from(c.getContext("2d").getImageData(0, 0, c.width, c.height).data).join(); })()',
+        );
+      const first = await snap();
+      await cdp.waitFor(
+        `(() => { const c = document.querySelector("[data-testid=camera-canvas]"); return Array.from(c.getContext("2d").getImageData(0, 0, c.width, c.height).data).join() !== ${JSON.stringify(first)}; })()`,
+        'Bild ändert sich',
+      );
+      await shot('kamera-live');
+
+      // umschalten auf die schwenkbare Kamera: erst abbestellt, dann abonniert
+      await cdp.eval('document.querySelector("[data-testid=camera-switch] [data-camera=PROBEPTZ]").click()');
+      await cdp.waitFor(liveIs('PROBEPTZ', 'live'), 'PTZ live');
+      expect(await camState()).toMatchObject({ active: 'PROBEPTZ', replaced: 0 });
+      await cdp.waitFor('!!document.querySelector("[data-testid=camera-controls]")', 'Steuerung');
+      // Zoom gibt es nicht (dieselbe Taste wie ein Schuss): weder Knopf noch Aufruf
+      expect(await text('[data-testid=camera-live]')).not.toMatch(/zoom/i);
+      expect(await cdp.eval('typeof window.rc.cameraZoom')).toBe('undefined');
+      for (let i = 0; i < 12; i++) await cdp.eval('document.querySelector("[data-testid=camera-right]").click()');
+      {
+        const t0 = Date.now();
+        for (;;) {
+          const c = await camState();
+          if (c.pan.x === 96 && c.inputs >= 1) break;
+          if (Date.now() - t0 > 5_000) throw new Error(`Zeitüberschreitung: Schwenk ${JSON.stringify(c)}`);
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      }
+      // zwölf Klicks, aber gedrosselt: wenige Meldungen; nie eine gedrückte Taste
+      const steered = await camState();
+      expect(steered.inputs).toBeLessThanOrEqual(4);
+      expect(steered).toMatchObject({ primary: 0, fired: 0, zoom: 1 });
+      await shot('kamera-ptz');
+
+      // Geschütz: nur Ansicht, keine Steuerung
+      await cdp.eval('document.querySelector("[data-testid=camera-switch] [data-camera=PROBETURM]").click()');
+      await cdp.waitFor(liveIs('PROBETURM', 'live'), 'Geschütz live');
+      expect(await text('[data-testid=camera-note]')).toBe('Nur Ansicht: Geschütze steuert die App nicht.');
+      expect(await cdp.eval('!!document.querySelector("[data-testid=camera-controls]")')).toBe(false);
+      expect(await cdp.eval('window.rc.cameraInput(5, 5).then((r) => r.text)')).toBe(
+        'Diese Kamera lässt sich nicht schwenken.',
+      );
+      expect(await camState()).toMatchObject({ active: 'PROBETURM', replaced: 0, fired: 0, primary: 0 });
+
+      // unbekannte Kennung: verständlicher Fehler, kein Abo
+      await cdp.eval('document.querySelector("[data-testid=camera-switch] [data-camera=GIBTSNICHT]").click()');
+      await cdp.waitFor(liveIs('GIBTSNICHT', 'error'), 'Fehler der Kamera');
+      expect(await text('[data-testid=camera-error]')).toContain('Kamera nicht gefunden. Stimmt die Kennung?');
+      expect(await camState()).toMatchObject({ active: null, replaced: 0 });
+      await shot('kamera-fehler');
+
+      // schließen beendet das Abo; die Liste zeigt das letzte Bild
+      await cdp.eval('document.querySelector("[data-testid=camera-switch] [data-camera=PROBE1]").click()');
+      await cdp.waitFor(liveIs('PROBE1', 'live'), 'wieder live');
+      await cdp.eval('document.querySelector("[data-testid=camera-live-close]").click()');
+      await cdp.waitFor('!document.querySelector("[data-testid=camera-live]")', 'Live-Ansicht zu');
+      await camIdle();
+      await cdp.waitFor(
+        `document.querySelector(${JSON.stringify(camCard)} + " [data-testid=camera-state]")?.innerText.includes("Bild von")`,
+        'Vorschaubild gemerkt',
+      );
+      await cdp.waitFor(
+        `!document.querySelector(${JSON.stringify(camCard)} + " [data-testid=camera-thumb]").classList.contains("empty")`,
+        'Vorschaubild gezeichnet',
+      );
+      expect(await pixels(`${camCard} [data-testid=camera-thumb]`)).toMatchObject({
+        width: 160,
+        height: 90,
+        set: full,
+      });
+      expect(await cdp.eval('document.querySelectorAll("[data-testid=cameras] [data-testid=skeleton]").length')).toBe(
+        0,
+      );
+      // Vorschaubilder liegen im Datenordner, unter einem Hash statt der Kennung
+      const thumbFiles = readdirSync(path.join(dataDir, 'cameras'));
+      expect(thumbFiles.length).toBeGreaterThanOrEqual(1);
+      expect(thumbFiles.every((f) => /^[0-9a-f]{32}\.bin$/.test(f))).toBe(true);
+      await cdp.eval('document.querySelector("[data-testid=cameras]").scrollIntoView()');
+      await shot('kameras');
+      // nach dem Schließen läuft nichts weiter: kein Erneuern, keine Bilder
+      const quiet = await camState();
+      await new Promise((r) => setTimeout(r, 1_500));
+      expect(await camState()).toEqual(quiet);
+      // jedes Abo hat sein Ende gefunden (Erneuerungen zählen als Abo, daher mindestens so viele Abos wie Enden)
+      expect(quiet.unsubscribes).toBe(4);
+      expect(quiet.subscribes).toBeGreaterThanOrEqual(4);
+
+      // Verlassen der Ansicht während der Live-Ansicht beendet das Abo ebenfalls
+      await cdp.eval(
+        `document.querySelectorAll(${JSON.stringify(camCard)})[1].querySelector("[data-testid=camera-open]").click()`,
+      );
+      await cdp.waitFor(liveIs('PROBEPTZ', 'live'), 'PTZ noch einmal');
+      await cdp.eval('document.querySelector("nav button[data-view=overview]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-overview]")', 'Übersicht');
+      await camIdle();
+      expect((await camState()).replaced).toBe(0);
+      await cdp.eval('document.querySelector("nav button[data-view=devices]").click()');
+      await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(camCard)}).length === 4`, 'Kameras wieder da');
+      expect(await cdp.eval('!!document.querySelector("[data-testid=camera-live]")')).toBe(false);
+
+      // umbenennen, verschieben, entfernen mit Rückfrage
+      const camOf = (id: string) => `document.querySelector('[data-testid=camera-card][data-camera=${id}]')`;
+      await cdp.eval(`${camOf('PROBEPTZ')}.querySelector("[data-testid=camera-rename]").click()`);
+      await cdp.waitFor('!!document.querySelector("[data-testid=camera-name-input]")', 'Eingabefeld Kamera');
+      await setInput('camera-name-input', 'Hof <i>PTZ</i>');
+      await cdp.eval('document.querySelector("[data-testid=camera-rename-save]").click()');
+      await cdp.waitFor(
+        `${camOf('PROBEPTZ')}?.querySelector("[data-testid=camera-name]").innerText === "Hof <i>PTZ</i>"`,
+        'Kamera umbenannt',
+      );
+      await cdp.eval(`${camOf('PROBEPTZ')}.querySelector("[data-testid=camera-move-up]").click()`);
+      await cdp.waitFor(
+        `document.querySelector(${JSON.stringify(camCard)}).dataset.camera === "PROBEPTZ"`,
+        'Kamera nach vorn',
+      );
+      await cdp.eval(`${camOf('GIBTSNICHT')}.querySelector("[data-testid=camera-remove]").click()`);
+      await cdp.waitFor(
+        `!!${camOf('GIBTSNICHT')}?.querySelector("[data-testid=camera-remove-confirm]")`,
+        'Rückfrage Kamera',
+      );
+      await cdp.eval('document.querySelector("[data-testid=cameras]").scrollIntoView()');
+      await shot('kamera-entfernen');
+      await cdp.eval(`${camOf('GIBTSNICHT')}.querySelector("[data-testid=camera-remove-confirm]").click()`);
+      await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(camCard)}).length === 3`, 'Kamera entfernt');
+      expect(
+        await cdp.eval(`[...document.querySelectorAll(${JSON.stringify(camCard)})].map((e) => e.dataset.camera)`),
+      ).toEqual(['PROBEPTZ', 'PROBE1', 'PROBETURM']);
+      // die Brücke prüft Eingaben selbst
+      expect(
+        await cdp.eval('window.rc.cameras().then((c) => window.rc.addCamera(c.relayId, "x y", "")).then((r) => r.ok)'),
+      ).toBe(false);
+      expect(
+        await cdp.eval('window.rc.cameras().then((c) => window.rc.openCamera(c.relayId, "../x")).then((r) => r.text)'),
+      ).toBe('Ungültige Eingabe.');
+      // über den ganzen Ablauf hat die App keine Taste gemeldet
+      expect(await camState()).toMatchObject({ primary: 0, fired: 0 });
+      // Kennungen und Namen stehen nicht im Log
+      const camLog = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(camLog).toContain('Kamera abonniert (160 × 90');
+      expect(camLog).not.toMatch(/PROBE1|PROBEPTZ|Tor <b>|Fremder/);
 
       // ausschalten in der Ansicht „Geräte“
       await cdp.eval(`${toggleOf(card, 'Licht Base')}.click()`);
@@ -304,12 +546,6 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
         cdp.eval<{ shown: { title: string; body: string }[]; spoken: string[]; sent: string[] }>(
           'window.rc.probe("state")',
         );
-      const setInput = (testid: string, value: string) =>
-        cdp.eval(`(() => {
-          const input = document.querySelector("[data-testid=${testid}]");
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        })()`);
       await cdp.eval('document.querySelector("nav button[data-view=overview]").click()');
       await cdp.waitFor('!!document.querySelector("[data-testid=overview-event]")', 'Ereignisse in der Übersicht');
       // das Schalten von vorhin steht im Protokoll
