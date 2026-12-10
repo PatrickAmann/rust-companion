@@ -8,6 +8,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 const repo = process.env.RC_TEST_PISCORD_REPO;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// nur Kern und Bot: der Build der Desktop-App würde `apps/desktop/out` leeren, während der Rauchtest daraus startet
+const BOT_BUILD = ['--filter', '@rust-companion/core', '--filter', '@rust-companion/bot', 'build'];
 const main = path.join(root, 'apps', 'bot', 'dist', 'main.js');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -26,7 +28,7 @@ describe.skipIf(!repo)('RCP-0004 Integration Kanalzuordnung', () => {
 
   beforeAll(() => {
     // der Orchestrator baut vorher; nur bauen, wenn dist/main.js fehlt
-    if (!existsSync(main)) execFileSync('pnpm', ['build'], { cwd: root, stdio: 'pipe' });
+    if (!existsSync(main)) execFileSync('pnpm', BOT_BUILD, { cwd: root, stdio: 'pipe' });
   }, 180_000);
 
   beforeEach(async () => {

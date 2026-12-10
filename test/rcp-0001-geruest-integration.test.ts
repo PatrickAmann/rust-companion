@@ -8,6 +8,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 const repo = process.env.RC_TEST_PISCORD_REPO;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// nur Kern und Bot: der Build der Desktop-App würde `apps/desktop/out` leeren, während der Rauchtest daraus startet
+const BOT_BUILD = ['--filter', '@rust-companion/core', '--filter', '@rust-companion/bot', 'build'];
 const main = path.join(root, 'apps', 'bot', 'dist', 'main.js');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -25,7 +27,7 @@ describe.skipIf(!repo)('RCP-0001 Integration mit Piscord', () => {
   const load = (rel: string) => import(/* @vite-ignore */ path.join(repo!, rel));
 
   beforeAll(() => {
-    execFileSync('pnpm', ['build'], { cwd: root, stdio: 'pipe' });
+    execFileSync('pnpm', BOT_BUILD, { cwd: root, stdio: 'pipe' });
   }, 180_000);
 
   beforeEach(async () => {

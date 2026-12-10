@@ -133,7 +133,7 @@ describe.skipIf(!repo)('RCP-0015-geraete PiscordChat Buttons, delete, Interaktio
     const got: any[] = [];
     chat.onInteraction((i) => {
       got.push(i);
-      void chat.respond(i.id, 'Tor ist an.');
+      void chat.respond(i.id, 'Tor ist an.').catch(() => {});
     });
     const id = await chat.send(channel.id, 'Karte', { buttons: ROWS });
     const res: any = await a.c.request('interaction.press', { messageId: id, buttonId: 'geraet:4711:an' });
@@ -146,7 +146,7 @@ describe.skipIf(!repo)('RCP-0015-geraete PiscordChat Buttons, delete, Interaktio
   it('[AK Interaktion] respond ohne Text beantwortet den Druck ebenfalls', async () => {
     const { a, channel, chat } = await setup();
     chat.onInteraction((i) => {
-      void chat.respond(i.id);
+      void chat.respond(i.id).catch(() => {});
     });
     const id = await chat.send(channel.id, 'Karte', { buttons: ROWS });
     const res: any = await a.c.request('interaction.press', { messageId: id, buttonId: 'geraet:4711:name' });

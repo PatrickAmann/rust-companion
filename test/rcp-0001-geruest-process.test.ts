@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// nur Kern und Bot: der Build der Desktop-App würde `apps/desktop/out` leeren, während der Rauchtest daraus startet
+const BOT_BUILD = ['--filter', '@rust-companion/core', '--filter', '@rust-companion/bot', 'build'];
 const main = path.join(root, 'apps', 'bot', 'dist', 'main.js');
 const ISO = '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -59,7 +61,7 @@ async function until(cond: () => boolean, ms = 8000) {
 
 beforeAll(() => {
   tmp = mkdtempSync(path.join(tmpdir(), 'rc-proc-'));
-  execFileSync('pnpm', ['build'], { cwd: root, stdio: 'pipe' });
+  execFileSync('pnpm', BOT_BUILD, { cwd: root, stdio: 'pipe' });
   expect(existsSync(main)).toBe(true);
 }, 180_000);
 

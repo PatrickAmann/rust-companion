@@ -7,12 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// nur Kern und Bot: der Build der Desktop-App würde `apps/desktop/out` leeren, während der Rauchtest daraus startet
+const BOT_BUILD = ['--filter', '@rust-companion/core', '--filter', '@rust-companion/bot', 'build'];
 const main = path.join(root, 'apps', 'bot', 'dist', 'main.js');
 let tmp: string;
 
 beforeAll(() => {
   tmp = mkdtempSync(path.join(tmpdir(), 'rc-0002-proc-'));
-  execFileSync('pnpm', ['build'], { cwd: root, stdio: 'pipe' });
+  execFileSync('pnpm', BOT_BUILD, { cwd: root, stdio: 'pipe' });
   expect(existsSync(main)).toBe(true);
 }, 180_000);
 
