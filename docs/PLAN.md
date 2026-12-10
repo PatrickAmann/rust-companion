@@ -109,6 +109,24 @@ Zielbild: `docs/mockups/04-desktop-app.html`. Die App **ergänzt** den Bot und e
 4. **Geräte und Kameras:** Schalter, **Szenen** (mehrere Schalter auf einmal), **Zeitpläne** (z. B. nach Tag und Nacht im Spiel) und **Regeln** (z. B. bei Raid-Alarm Turrets an). Storage Monitor mit Inhalt und Upkeep-Verlauf (`protectionExpiry`), Warnung bei wenig Upkeep. **CCTV und PTZ live** über `cameraSubscribe`/`cameraRays`/`cameraInput`: Das Bild wird aus Strahlen berechnet, das geht nur in einer eigenen Oberfläche, nicht im Chat.
 5. **Spieler und Tracker** (nur mit BM-Modul): Gruppen, Spielzeit je Woche, Online-Zeiten als Wochentag × Uhrzeit.
 6. **Lokale Benachrichtigungen:** Windows-Benachrichtigung mit Ton, auch ohne offenes Piscord.
+7. **Minimap als eigenes Fenster** (Patrick, 2026-12-10): normales Fenster, z. B. auf dem zweiten Monitor; merkt sich Monitor, Position, Größe, Deckkraft und Ebenen. Gleiche Karte wie Punkt 3, also auch dort eigene Marker und Zonen anlegen, beschriften und bearbeiten. Nicht dauerhaft über dem Vollbild-Spiel (siehe Grenze unten).
+8. **Session-Statistik** (Patrick, 2026-12-10): je Teammitglied und Wipe Online-Zeit, zurückgelegte Strecke, Zeit ohne Bewegung (AFK), Tode, Überlebenszeit; alles aus `getTeamInfo` (Position, `isOnline`, `isAlive`, `spawnTime`, `deathTime`). Im Companion-Server für das ganze Team, in der App allein nur, solange sie läuft.
+
+9. **Weitere Ideen** (Patrick, 2026-12-10, alle aufgenommen):
+   - **Oil-Rig-Timer:** RF-Empfänger im Spiel (4768 Large, 4765 Small) an einen Smart Alarm; dessen Auslösung startet den Kisten-Countdown mit Warnungen (z. B. 10 und 5 min). Nur Timer aus der eigenen Auslösung, keine vermutete Kistenposition.
+   - **Todes-Heatmap und Wipe-Verlauf:** Todesorte und Wege des Teams als Kartenebene mit Zeitregler.
+   - **Geräte-Regeln nach Spielernähe:** z. B. Licht und Turrets an, wenn niemand vom Team näher als 100 m an einem Gerät ist (Position des Geräts aus der Kopplung, ungefähr).
+   - **Globale Hotkeys:** Taste schaltet eine Szene, auch mit Rust im Vordergrund; nur Tastendruck an die App, keine Eingabe ins Spiel. Rate-Limit von Rust+ beachten.
+   - **Eigene Timer:** per Klick oder `!timer <name> <min>` im Teamchat, mit Ansage im Teamchat und Windows-Benachrichtigung.
+   - **Raid-Zeitleiste:** jede Alarm-Auslösung mit Uhrzeit, wer vom Team online war, Upkeep-Stand davor und danach.
+   - **Sprachausgabe bei Alarm:** Windows-Sprachausgabe, z. B. „Raid-Alarm Hauptbase“.
+   - **Wipe-Countdown und Notizen je Basis:** Countdown bis zum Wipe; Notizen und Türcodes je Basis, mit dem Team geteilt. Türcodes sind Geheimnisse: nur in der Datenbank, nie im Log.
+
+**Kameras** (Punkt 4) bleiben fest vorgesehen (Patrick, 2026-12-10), dazu eine Kameraliste mit Umschalter und letztem Vorschaubild je Kamera.
+
+**Weggefallen bei Rust+ (August 2026, Facepunch):** Rust+ liefert keine Marker mehr für Automaten und Events (Cargo, Patrol Heli, Travelling Vendor; laut Berichten auch Chinook und Oil-Rig-Kisten). Automaten-Suche, Event-Ebenen und -Routen aus Punkt 3 entfallen damit, ebenso trifft es den Events-Kanal des Bots (RCP-0014, RCP-0022; am laufenden Bot prüfen). Quellen: Facepunch-Commit `rust_reboot/main#159958`, `KarlisKocins/homeassistant-addon-rustplusplus#48`.
+
+**Ideengeber rustplus-desktop** (`Pronwan/rustplus-desktop`, geprüft 2026-12-10): C#/WPF, GPL-3.0, Teile privat (Anmeldung, 3D-MapParser, HD-Kameras). Wir übernehmen nur Ideen, keinen Code. Auf Facepunchs Wunsch dort entfernt (2026-10): Event-Erkennung über den Spielton, geteilte Event-Meldungen, Verfolgen von Spielern außerhalb des Teams, vermutete Oil-Rig-Kisten, Minimap dauerhaft über dem Spiel.
 
 **Lokale Daten des Rust-Clients** (geprüft 2026-12-08 auf Patricks Rechner, nur lesen):
 
