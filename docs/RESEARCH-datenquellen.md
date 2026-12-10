@@ -56,6 +56,8 @@ Auch Battlemetrics bekommt echte Namen vermutlich nur noch von Servern, die BM p
 
 Liefert alles, was den Kern von RustPlusPlus ausmacht: Serverinfo (Spieler, Max, Queue, Wipe-Zeit, Seed, Größe), Uhrzeit, Kartenbild + Monumente, Map-Marker (Cargo, Heli, Chinook, Crates, Vending Machines mit Angeboten), Teaminfo (Mitglieder online/offline, Positionen, Tod, Anführer), Teamchat lesen/schreiben, Smart Switches/Alarme/Storage Monitors, Kameras (CCTV). Kopplung per FCM-Push (Steam-Login in der Companion-App bzw. Browser-Erweiterung). Seit 2026-11-05 nur noch über das Facepunch-Relay (siehe oben).
 
+**Weggefallen (Facepunch, Sommer 2026; notiert 2026-12-10):** Rust+ liefert keine Map-Marker mehr für Automaten und Events (Cargo, Patrol Heli, Travelling Vendor; laut Berichten anderer Projekte auch Chinook und Oil-Rig-Kisten). Quellen: Facepunch-Commit `rust_reboot/main#159958` („stopped sending vending machine and event map markers to Rust+“), `KarlisKocins/homeassistant-addon-rustplusplus#48` (nennt den 06.08.2026; eine Kopie des Facepunch-Changelogs nennt den 02.07.2026), Patch-Notes von `Pronwan/rustplus-desktop` 8.0.0. Am eigenen Bot noch nicht nachgemessen (Events-Kanal, RCP-0014/RCP-0022). Erlaubter Ersatz nur für Oil Rig: RF-Empfänger (4768 groß, 4765 klein) an einem Smart Alarm, dessen Auslösung einen Timer startet. Facepunch hat bei rustplus-desktop außerdem verlangt, Event-Erkennung über den Spielton, geteilte Event-Meldungen, das Verfolgen von Spielern außerhalb des Teams, vermutete Kistenpositionen und eine Minimap dauerhaft über dem Spiel zu entfernen (2026-10).
+
 ### 5. Weitere Optionen
 
 - **Battlemetrics-Abo als optionales Modul:** 1 $/Monat (Basic) pro Betreiber. Die einzige Quelle für echte Online-Listen fremder Server. Sinnvoll als Plug-in mit eigenem Token, nicht als Pflicht.
@@ -80,8 +82,8 @@ Fazit: Die freien Alternativen sind alle auf **SteamID-basiertes Tracking über 
 | Funktion | Quelle in RustPlusPlus | Ersatz | Status |
 |---|---|---|---|
 | Smart Devices, Alarme, Storage Monitors | Rust+ | Rust+ | ✅ unabhängig |
-| Events (Cargo, Heli, Chinook, Oil Rig, Crates) | Rust+ Map-Marker | Rust+ | ✅ unabhängig |
-| Vending-Machine-Suche (`/market`) | Rust+ | Rust+ | ✅ unabhängig |
+| Events (Cargo, Heli, Chinook, Oil Rig, Crates) | Rust+ Map-Marker | keiner (Marker seit Sommer 2026 entfernt); Oil Rig per RF-Empfänger und Smart Alarm | ❌ weggefallen, am Bot nachmessen |
+| Vending-Machine-Suche (`/market`) | Rust+ | keiner (Marker seit Sommer 2026 entfernt) | ❌ weggefallen |
 | Teamchat-Brücke, Team online/offline/Tod/AFK | Rust+ | Rust+ | ✅ unabhängig |
 | Karte, Uhrzeit, Pop, Queue (`!pop`, `!time`) | Rust+ | Rust+ | ✅ unabhängig |
 | Craft/Recycle/Decay/Upkeep/Stack/Research | statische RustLabs-Daten | gleiche Daten | ✅ unabhängig (Herkunft/Lizenz prüfen) |
