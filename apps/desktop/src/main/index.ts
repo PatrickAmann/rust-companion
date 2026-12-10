@@ -164,6 +164,7 @@ if (!app.requestSingleInstanceLock()) {
         ),
       unlink: () => desktop.unlink(),
       useServer: (id) => desktop.useServer(id),
+      overview: () => desktop.overview(),
       trusted: (event) => !!mainWindow && (event as { sender?: unknown }).sender === mainWindow.webContents,
     });
     desktop.start();

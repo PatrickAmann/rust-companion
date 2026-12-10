@@ -54,6 +54,8 @@ export interface DesktopApi {
   unlink(): Promise<boolean>;
   /** Macht den Server (ID aus `ServerSummary`) zum aktiven; `false`, wenn unbekannt */
   useServer(id: number): Promise<boolean>;
+  /** Live-Daten des aktiven Servers; liest bei Bedarf neu */
+  overview(): Promise<Overview>;
   /** Meldet, dass sich der Zustand geändert hat; gibt die Abmeldung zurück */
   onChanged(cb: () => void): () => void;
   /** Meldet einen Wechsel zwischen hell und dunkel; gibt die Abmeldung zurück */
@@ -66,6 +68,39 @@ export const CHANNELS = {
   link: 'rc:link',
   unlink: 'rc:unlink',
   useServer: 'rc:use-server',
+  overview: 'rc:overview',
   changed: 'rc:changed',
   theme: 'rc:theme',
 } as const;
+
+/** Live-Daten des aktiven Servers für die Übersicht */
+export interface Overview {
+  /** Name des aktiven Servers; `null` ohne aktiven Server */
+  server: string | null;
+  connection: { connected: boolean; text: string };
+  /** Zeitpunkt der jüngsten Daten (ms seit Epoche); `null`, wenn noch nichts gelesen wurde */
+  at: number | null;
+  info: {
+    players: number;
+    maxPlayers: number;
+    queued: number;
+    mapSize: number;
+    seed: number;
+    /** ms seit Epoche; 0, wenn unbekannt */
+    wipeAt: number;
+  } | null;
+  /** Uhrzeit im Spiel, z. B. `14:22 – 31 Minuten bis Nacht` */
+  time: string | null;
+  team: TeamMemberSummary[] | null;
+  devices: { name: string; type: string }[];
+}
+
+export interface TeamMemberSummary {
+  steamId: string;
+  name: string;
+  online: boolean;
+  alive: boolean;
+  leader: boolean;
+  /** Planquadrat; `null` ohne bekannte Position */
+  grid: string | null;
+}

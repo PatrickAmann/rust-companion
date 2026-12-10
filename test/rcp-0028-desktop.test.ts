@@ -105,6 +105,15 @@ describe('RCP-0028 Brücke', () => {
     connection: { connected: false, text: 'kein Server gekoppelt' },
     linking: false,
   };
+  const overview = {
+    server: null,
+    connection: state.connection,
+    at: null,
+    info: null,
+    time: null,
+    team: null,
+    devices: [],
+  };
   function setup(trusted: boolean) {
     const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
     const used: number[] = [];
@@ -116,6 +125,7 @@ describe('RCP-0028 Brücke', () => {
         link: async () => ({ ok: false, reason: 'cancelled', text: 'Kopplung abgebrochen.' }),
         unlink: async () => true,
         useServer: (id) => (used.push(id), true),
+        overview: async () => overview,
         trusted: () => trusted,
       },
     );
@@ -124,7 +134,7 @@ describe('RCP-0028 Brücke', () => {
 
   it('[AK Brücke] genau die Kanäle der Brücke (RCP-0029: Zustand, Koppeln, Entfernen, Server wählen)', () => {
     expect([...setup(true).handlers.keys()].sort()).toEqual(
-      [CHANNELS.info, CHANNELS.state, CHANNELS.link, CHANNELS.unlink, CHANNELS.useServer].sort(),
+      [CHANNELS.info, CHANNELS.state, CHANNELS.link, CHANNELS.unlink, CHANNELS.useServer, CHANNELS.overview].sort(),
     );
   });
 
@@ -138,6 +148,7 @@ describe('RCP-0028 Brücke', () => {
     });
     expect(handlers.get(CHANNELS.state)!({})).toBe(state);
     expect(await handlers.get(CHANNELS.unlink)!({})).toBe(true);
+    expect(await handlers.get(CHANNELS.overview)!({})).toBe(overview);
     expect(handlers.get(CHANNELS.useServer)!({}, 3)).toBe(true);
     expect(used).toEqual([3]);
   });
@@ -151,7 +162,14 @@ describe('RCP-0028 Brücke', () => {
 
   it('[AK Brücke] lehnt Aufrufe von anderswo ab', () => {
     const { handlers, used } = setup(false);
-    for (const channel of [CHANNELS.info, CHANNELS.state, CHANNELS.link, CHANNELS.unlink, CHANNELS.useServer]) {
+    for (const channel of [
+      CHANNELS.info,
+      CHANNELS.state,
+      CHANNELS.link,
+      CHANNELS.unlink,
+      CHANNELS.useServer,
+      CHANNELS.overview,
+    ]) {
       expect(() => handlers.get(channel)!({}, 1)).toThrow('Aufruf nicht erlaubt');
     }
     expect(used).toEqual([]);

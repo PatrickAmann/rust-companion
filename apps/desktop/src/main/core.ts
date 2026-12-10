@@ -12,7 +12,8 @@ import {
   type RustPlusRelay,
 } from '@rust-companion/core/rustplus/ports.js';
 import { createServerLink } from '@rust-companion/core/servers.js';
-import type { AccountSummary, AppState, LinkResult } from '../shared/api.js';
+import type { AccountSummary, AppState, LinkResult, Overview } from '../shared/api.js';
+import { createOverview } from './overview.js';
 import { listServers } from './servers.js';
 
 /** Besitzer aller Kopplungen der App (Spalte `accounts.fingerprint`; im Bot steht dort das Piscord-Mitglied) */
@@ -31,6 +32,8 @@ export interface DesktopCore {
   link(input: () => Promise<string | null>): Promise<LinkResult>;
   unlink(): Promise<boolean>;
   useServer(id: number): boolean;
+  /** Live-Daten des aktiven Servers (siehe `overview.ts`) */
+  overview(): Promise<Overview>;
   /** Prüft den Ablauf der Kopplung; der Hauptprozess ruft es regelmäßig auf */
   tick(): void;
 }
@@ -64,6 +67,8 @@ export function createDesktopCore(opts: {
     formatDuration: (ms) => `${Math.max(0, Math.floor(ms / 60_000))} min`,
     onConnected: onChange,
   });
+
+  const overview = createOverview({ db, servers, now, log });
 
   function onPush(owner: Account, entry: { stopped: boolean }, p: PushNotification): void {
     if (entry.stopped) return;
@@ -239,6 +244,7 @@ export function createDesktopCore(opts: {
       onChange();
       return true;
     },
+    overview: () => overview.read(),
     useServer(id) {
       const index = listServers(db).findIndex((s) => s.id === id);
       if (index < 0) return false;
@@ -248,6 +254,7 @@ export function createDesktopCore(opts: {
       return !!name;
     },
     tick() {
+      overview.tick();
       const row = account();
       if (!row || row.status !== 'active' || row.expiresAt > now()) return;
       const same = and(

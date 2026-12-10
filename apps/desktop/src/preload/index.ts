@@ -14,6 +14,7 @@ const api: DesktopApi = {
   link: () => ipcRenderer.invoke(CHANNELS.link),
   unlink: () => ipcRenderer.invoke(CHANNELS.unlink),
   useServer: (id) => ipcRenderer.invoke(CHANNELS.useServer, id),
+  overview: () => ipcRenderer.invoke(CHANNELS.overview),
   onChanged: (cb) => subscribe(CHANNELS.changed, cb),
   onTheme: (cb) => subscribe<[boolean]>(CHANNELS.theme, cb),
 };

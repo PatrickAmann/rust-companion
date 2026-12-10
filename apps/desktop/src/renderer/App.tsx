@@ -15,9 +15,10 @@ import {
   type Icon,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
-import type { AppInfo, AppState } from '../shared/api.js';
+import type { AppInfo, AppState, Overview } from '../shared/api.js';
 
 const POLL_MS = 3_000;
+const OVERVIEW_POLL_MS = 5_000;
 
 type ViewId = 'servers' | 'overview' | 'map' | 'minimap' | 'devices' | 'alarms' | 'stats' | 'tracker' | 'settings';
 
@@ -287,6 +288,157 @@ function SettingsView(props: {
   );
 }
 
+const CLOCK = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' });
+const NUMBER = new Intl.NumberFormat('de-DE');
+
+function daysAgo(at: number): string {
+  const days = Math.floor((Date.now() - at) / 86_400_000);
+  return days <= 0 ? 'heute' : days === 1 ? 'vor 1 Tag' : `vor ${days} Tagen`;
+}
+
+function OverviewView(props: { goServers: () => void }) {
+  const [data, setData] = useState<Overview>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      window.rc.overview().then(
+        (o) => {
+          if (!alive) return;
+          setData(o);
+          setError(undefined);
+        },
+        (e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)),
+      );
+    void load();
+    const timer = setInterval(load, OVERVIEW_POLL_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  if (data && data.server === null) {
+    return (
+      <section data-testid="view-overview">
+        <div className="head">
+          <div>
+            <h1>Übersicht</h1>
+          </div>
+        </div>
+        <div className="panel soon">
+          <IconServer2 size={28} stroke={1.5} aria-hidden="true" />
+          <div className="newsrv-title">Kein aktiver Server</div>
+          <div className="k">Kopple einen Server oder wähle einen aus.</div>
+          <button type="button" className="btn" onClick={props.goServers}>
+            Zu den Servern
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  const info = data?.info;
+  // `14:22 – 31 Minuten bis Nacht` oder `14:22 (Tag-/Nacht-Länge wird noch gemessen)`
+  const timeParts = /^(\d{2}:\d{2})\s*(?:–\s*)?\(?(.*?)\)?$/.exec(data?.time ?? '');
+  const clock = timeParts?.[1];
+  // Der Kern meldet „Tag-/Nacht-Länge wird noch gemessen“; für die Leiste kürzer
+  const clockNote = timeParts?.[2]?.startsWith('Tag-/Nacht') ? 'Dauer wird noch gemessen' : timeParts?.[2];
+  const online = data?.team?.filter((m) => m.online).length ?? 0;
+  return (
+    <section data-testid="view-overview">
+      <div className="head">
+        <div>
+          <h1>{data?.server ?? 'Übersicht'}</h1>
+          <div className="sub" data-testid="overview-connection">
+            {data ? (
+              <span className={data.connection.connected ? 'ok' : 'warn'}>● {data.connection.text}</span>
+            ) : (
+              'lädt …'
+            )}
+            {data && !data.connection.connected && data.at ? ` · letzter Stand ${CLOCK.format(data.at)}` : ''}
+          </div>
+        </div>
+      </div>
+      {error && (
+        <div className="alertbar" role="alert">
+          Die Übersicht konnte nicht gelesen werden: {error}
+        </div>
+      )}
+      <div className="status" data-testid="overview-status">
+        <div>
+          <div className="l">Spieler</div>
+          <div className="v">{info ? NUMBER.format(info.players) : '–'}</div>
+          <div className="s">
+            {info
+              ? `von ${NUMBER.format(info.maxPlayers)} · ${info.queued > 0 ? `Queue ${info.queued}` : 'keine Queue'}`
+              : ' '}
+          </div>
+        </div>
+        <div>
+          <div className="l">Im Spiel</div>
+          <div className="v">{clock || '–'}</div>
+          <div className="s" title={clockNote}>
+            {clockNote || ' '}
+          </div>
+        </div>
+        <div>
+          <div className="l">Wipe</div>
+          <div className="v">{info && info.wipeAt > 0 ? daysAgo(info.wipeAt) : '–'}</div>
+          <div className="s">{info && info.wipeAt > 0 ? DATE.format(info.wipeAt) : ' '}</div>
+        </div>
+        <div>
+          <div className="l">Karte</div>
+          <div className="v">{info && info.mapSize > 0 ? info.mapSize : '–'}</div>
+          <div className="s">{info && info.seed > 0 ? `Seed ${info.seed}` : ' '}</div>
+        </div>
+      </div>
+      <div className="ovgrid">
+        <div className="panel" data-testid="overview-team">
+          <div className="ttl">
+            Team <span>{data?.team ? `${online} von ${data.team.length} online` : ''}</span>
+          </div>
+          {data?.team && data.team.length > 0 ? (
+            data.team.map((m) => (
+              <div className="line" key={m.steamId} data-testid="member">
+                <span className={`ava${m.online ? '' : ' off'}`}>{m.name.slice(0, 2)}</span>
+                <div className="grow">
+                  <div className="sel">{m.name}</div>
+                  <div className="m">
+                    {[m.leader ? 'Leader' : null, m.grid, m.online && !m.alive ? 'tot' : null]
+                      .filter(Boolean)
+                      .join(' · ') || ' '}
+                  </div>
+                </div>
+                <span className={m.online ? 'ok' : 'k'}>{m.online ? 'online' : 'offline'}</span>
+              </div>
+            ))
+          ) : (
+            <div className="k empty">{data?.team ? 'Kein Team auf diesem Server.' : 'Noch keine Daten.'}</div>
+          )}
+        </div>
+        <div className="panel" data-testid="overview-devices">
+          <div className="ttl">
+            Geräte <span>{data ? data.devices.length : ''}</span>
+          </div>
+          {data && data.devices.length > 0 ? (
+            data.devices.map((d, i) => (
+              <div className="line" key={i} data-testid="device">
+                <div className="grow sel">{d.name}</div>
+                <span className="k">{d.type}</span>
+              </div>
+            ))
+          ) : (
+            <div className="k empty">Noch keine Geräte gekoppelt. Im Spiel am Gerät „Pair“ wählen.</div>
+          )}
+          {data && data.devices.length > 0 ? <div className="m foot">Zustand und Schalten kommen noch.</div> : null}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Placeholder(props: { title: string }) {
   return (
     <section data-testid="view-placeholder">
@@ -395,6 +547,8 @@ export function App() {
         <main className="content">
           {view === 'servers' ? (
             <ServersView state={state} error={error} notice={notice} actions={actions} />
+          ) : view === 'overview' ? (
+            <OverviewView goServers={() => select('servers')} />
           ) : view === 'settings' ? (
             <SettingsView state={state} info={info} notice={notice} actions={actions} />
           ) : (

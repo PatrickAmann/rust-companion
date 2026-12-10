@@ -83,7 +83,42 @@ export async function createFakePorts(opts: { now?: () => number; pushDelayMs?: 
       return {
         async request(body) {
           if (closed) throw new RustPlusError('UNAVAILABLE', 'geschlossen');
-          return 'getInfo' in body ? { info: { name: FAKE_SERVER, players: 42, maxPlayers: 100 } } : {};
+          if ('getInfo' in body) {
+            return {
+              info: {
+                name: FAKE_SERVER,
+                players: 42,
+                maxPlayers: 100,
+                queuedPlayers: 3,
+                mapSize: 3750,
+                seed: 1337,
+                wipeTime: Math.floor((now() - 5 * DAY_MS) / 1000),
+              },
+            };
+          }
+          if ('getTime' in body) {
+            return { time: { dayLengthMinutes: 60, timeScale: 1, sunrise: 7, sunset: 20, time: 14.37 } };
+          }
+          if ('getTeamInfo' in body) {
+            return {
+              teamInfo: {
+                leaderSteamId: '76561190000000002',
+                members: [
+                  { steamId: FAKE_STEAM_ID, name: 'Probe-Spieler', x: 1800, y: 2300, isOnline: true, isAlive: true },
+                  {
+                    steamId: '76561190000000002',
+                    name: 'Dresh <b>Fumble</b>',
+                    x: 2100,
+                    y: 2200,
+                    isOnline: true,
+                    isAlive: false,
+                  },
+                  { steamId: '76561190000000003', name: 'Kalle', x: 0, y: 0, isOnline: false, isAlive: false },
+                ],
+              },
+            };
+          }
+          return {};
         },
         close() {
           closed = true;

@@ -75,7 +75,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     // Sandbox der Oberfläche: kein Node, nur die Brücke
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
-    ).toBe('undefined,undefined,info|link|onChanged|onTheme|state|unlink|useServer');
+    ).toBe('undefined,undefined,info|link|onChanged|onTheme|overview|state|unlink|useServer');
   }, 60_000);
 
   it('[AK Server] gekoppelte Server aus der Datenbank des Kerns; andere Bereiche zeigen den Platzhalter', async () => {
@@ -146,6 +146,26 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor('document.querySelector("[data-testid=connection]")?.innerText === "verbunden"', 'verbunden');
       expect(await text('[data-testid=server-chip]')).toContain('Probe-Server');
       expect(await text('[data-testid=pair-hint]')).toContain('Server koppeln');
+
+      // RCP-0030: Übersicht mit Live-Daten der Probe (Status, Team, Geräte)
+      await cdp.eval('document.querySelector("nav button[data-view=overview]").click()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=member]").length === 3', 'Team in der Übersicht');
+      expect(await text('[data-testid=view-overview] h1')).toBe('Probe-Server | Solo/Duo | Monthly');
+      expect(await text('[data-testid=overview-connection]')).toContain('verbunden');
+      const status = await text('[data-testid=overview-status]');
+      expect(status).toContain('42');
+      expect(status).toContain('von 100 · Queue 3');
+      expect(status).toContain('14:22');
+      expect(status).toContain('vor 5 Tagen');
+      expect(status).toContain('3750');
+      expect(status).toContain('Seed 1337');
+      const team = await text('[data-testid=overview-team]');
+      expect(team).toContain('2 von 3 online');
+      // Namen sind Text, kein HTML
+      expect(team).toContain('Dresh <b>Fumble</b>');
+      expect(await cdp.eval('document.querySelectorAll("[data-testid=overview-team] b").length')).toBe(0);
+      expect(team).toMatch(/Leader · [A-Z]+\d+ · tot/);
+      expect(await text('[data-testid=overview-devices]')).toContain('Licht Base');
 
       await cdp.eval('document.querySelector("nav button[data-view=settings]").click()');
       await cdp.waitFor('!!document.querySelector("[data-testid=account-name]")', 'Account in den Einstellungen');
