@@ -137,7 +137,13 @@ Zielbild: `docs/mockups/04-desktop-app.html`. Die App **ergänzt** den Bot und e
 
 **Neu offen durch diese Entscheidungen:**
 
-1. **Anmeldung der App am Companion-Server:** Wie kommt eine App an ihr Token, und wer darf was (Team-Mitglied, Admin)? Ohne Piscord fehlen Konten und Rollen. Ideen: Einladungscode, den ein Admin am Server erzeugt; Zuordnung zum Spieler über die SteamID aus der Rust+-Kopplung der App; Rollen im Server statt aus Piscord. Heute hängen Rechte (`!rust setup`, Geräte umbenennen) an Piscord-Admins/-Moderatoren.
+1. ~~Anmeldung der App am Companion-Server~~ entschieden 2026-12-09/10 (Patrick):
+   - **Keine Rollen:** Wer Zugang hat, hat volle Rechte. Am Companion-Server gibt es keine Unterscheidung nach Admin, Moderator oder Mitglied. Die Rechte bei Piscord-Befehlen (Admins/Moderatoren für `!rust setup`, Geräte umbenennen/entfernen) bleiben vorerst wie heute.
+   - **Identität per Steam-Login:** offizielles OpenID („Sign in through Steam“); den Rücksprung nimmt der Server selbst über HTTPS entgegen und prüft ihn bei Steam (`check_authentication`). Ergebnis ist die SteamID. Der Rust+-Token verlässt die App nicht. Verworfen: der Rust+-Token als Ausweis (Geheimnis mit vollem Account-Zugriff, nicht sauber prüfbar).
+   - **Zugang = Team im Spiel:** Wer im Team des aktiven Servers ist (`getTeamInfo` des Haupt-Accounts), bekommt Zugang. Wer das Team verlässt, verliert ihn; seine Geräte-Tokens werden gesperrt.
+   - **Einrichtungscode:** Beim ersten Start (noch kein Rust+-Account, also keine Teamliste) zeigt der Server einen Einmal-Code im Log bzw. per CLI. Wer ihn in der App eingibt, bekommt Zugang und koppelt den ersten Rust+-Account.
+   - **Geräte-Token bis Widerruf:** je App ein Token, gültig bis zum Widerruf oder bis zum Team-Austritt. Der Server führt eine Geräteliste; jeder mit Zugang kann Geräte widerrufen.
+   - Noch offen: Zugang für Leute außerhalb des Teams (z. B. Einladungscode). Vorerst nicht vorgesehen.
 2. **Sidecar bauen:** Node als Einzel-Exe (Node SEA) kann native Module nicht einbetten. `better-sqlite3` müsste als `.node`-Datei daneben liegen, oder der Kern nutzt das eingebaute `node:sqlite`. `@napi-rs/canvas` braucht die App nicht (Karte zeichnet das Frontend).
 3. **Kopplung in der App:** gleicher Weg wie im Bot (Steam-Login im Tauri-Fenster, Rücksprung auf `app.playrust.com` abfangen), aber ohne Piscord. Zu prüfen im Spike, ob Tauri die Umleitung genauso abfangen kann.
 4. **Build-Werkzeuge:** Für Tauri braucht der Build die Rust-Toolchain (lokal unter Windows oder nur in CI).
@@ -160,4 +166,4 @@ Folgepunkte aus PSC-0014 (Details in Piscords `docs/specs/PSC-0014-bot-paket.md`
 
 - ~~Lizenz~~ entschieden 2026-12-07: MIT (`LICENSE`); kein RustPlusPlus-Code (GPL-3.0) übernehmen, sonst müsste das Projekt GPL werden.
 - Mehrere Rust-Server/Accounts pro Piscord-Server von Anfang an?
-- ~~Desktop-App (Phase 4): Zeitpunkt, Architektur, Stack, Team-Marker, Repo, Server-Erkennung, Plattform, Weg App ↔ Server, Piscord optional~~ entschieden 2026-12-09, siehe Phase 4. Neu offen: Anmeldung der App am Server und Betrieb ohne Piscord (siehe dort, Punkte 1 und 5).
+- ~~Desktop-App (Phase 4): Zeitpunkt, Architektur, Stack, Team-Marker, Repo, Server-Erkennung, Plattform, Weg App ↔ Server, Piscord optional~~ entschieden 2026-12-09, siehe Phase 4. Anmeldung am Server entschieden 2026-12-10 (Phase 4, Punkt 1). Neu offen: Betrieb ohne Piscord (Phase 4, Punkt 5).
