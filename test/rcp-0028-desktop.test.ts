@@ -39,6 +39,8 @@ describe('RCP-0028 Datenordner', () => {
       db: path.join('/d', 'rust-companion.sqlite'),
       log: path.join('/d', 'rust-companion.log'),
       profile: path.join('/d', 'electron'),
+      // RCP-0033: Kartenbilder
+      maps: path.join('/d', 'maps'),
     });
   });
 
@@ -132,6 +134,10 @@ describe('RCP-0028 Brücke', () => {
         removeDevice: () => ({ ok: true }),
         // RCP-0032: die Aufrufe selbst prüft rcp-0032
         activity: {} as never,
+        // RCP-0033: die Aufrufe selbst prüft rcp-0033
+        map: {} as never,
+        // RCP-0034: die Aufrufe selbst prüft rcp-0034
+        minimap: {} as never,
         trusted: () => trusted,
       },
     );
@@ -162,6 +168,17 @@ describe('RCP-0028 Brücke', () => {
         CHANNELS.settings,
         CHANNELS.setSettings,
         CHANNELS.testNotification,
+        // RCP-0033
+        CHANNELS.map,
+        CHANNELS.mapImage,
+        CHANNELS.reloadMap,
+        CHANNELS.saveMapItem,
+        CHANNELS.deleteMapItem,
+        CHANNELS.setMapLayers,
+        // RCP-0034
+        CHANNELS.minimap,
+        CHANNELS.setMinimap,
+        CHANNELS.resetMinimap,
       ].sort(),
     );
   });

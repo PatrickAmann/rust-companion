@@ -44,7 +44,8 @@ export function parseTeam(raw: unknown, mapSize: number | undefined): TeamMember
     const steamId = String(m.steamId ?? '');
     const x = num(m.x);
     const y = num(m.y);
-    const known = mapSize !== undefined && mapSize > 0 && (x !== 0 || y !== 0);
+    const placed = x !== 0 || y !== 0;
+    const known = mapSize !== undefined && mapSize > 0 && placed;
     return {
       steamId,
       name: printable(String(m.name ?? ''), 60) || steamId,
@@ -52,6 +53,8 @@ export function parseTeam(raw: unknown, mapSize: number | undefined): TeamMember
       alive: m.isAlive === true,
       leader: steamId !== '0' && steamId === leader,
       grid: known ? (gridLabel(x, y, mapSize) ?? null) : null,
+      x: placed ? x : null,
+      y: placed ? y : null,
       deathAt: num(m.deathTime) * 1000,
       spawnAt: num(m.spawnTime) * 1000,
     };
@@ -74,6 +77,8 @@ export function createOverview(opts: {
   broadcast(b: Record<string, unknown>): void;
   /** Antwort auf `!time` (eine eigene Abfrage) */
   time(): Promise<string>;
+  /** Stammt die Serverinfo aus der bestehenden Verbindung? (Nach einem Wipe meldet erst die neue Verbindung ihn.) */
+  infoCurrent(): boolean;
   /** Letzter Team-Stand des Servers, wenn er nicht älter als `maxAge` ist */
   team(relayId: string, maxAge: number): TeamMemberSummary[] | undefined;
 } {
@@ -82,7 +87,10 @@ export function createOverview(opts: {
   const gameTime = createGameTime({ db, servers, now, log });
   /** Stand je Verbindung: ein Wechsel des Servers oder eine neue Verbindung beginnt von vorn */
   let key: string | undefined;
-  let info: { at: number; value: Info | null } | undefined;
+  /** `conn`: Verbindung, über die die Serverinfo kam */
+  let info: { at: number; value: Info | null; conn: number | undefined } | undefined;
+  /** Verbindung, für die die Serverinfo zuletzt angefragt wurde: eine neue Verbindung fragt sofort neu (Wipe) */
+  let infoConn: number | undefined;
   let team: { at: number; value: TeamMemberSummary[] | null } | undefined;
   let time: { at: number; value: string | null } | undefined;
   let running: Promise<void> | undefined;
@@ -114,9 +122,10 @@ export function createOverview(opts: {
     const same = () => key === relayId;
     const jobs: Promise<void>[] = [];
     if (due('info', INFO_MS)) {
+      const conn = servers.connectionId();
       jobs.push(
         servers.request({ getInfo: {} }).then((res) => {
-          if (same()) info = { at: now(), value: parseInfo(res.info) };
+          if (same()) info = { at: now(), value: parseInfo(res.info), conn };
         }),
       );
     }
@@ -142,6 +151,7 @@ export function createOverview(opts: {
 
   return {
     time: () => gameTime.command(),
+    infoCurrent: () => !!info?.value && info.conn !== undefined && info.conn === servers.connectionId(),
     team: (relayId, maxAge) => (key === relayId && team?.value && now() - team.at <= maxAge ? team.value : undefined),
     broadcast(b) {
       const raw = (b.teamChanged as { teamInfo?: unknown } | undefined)?.teamInfo;
@@ -164,6 +174,11 @@ export function createOverview(opts: {
         asked = {};
       }
       if (connected) {
+        const conn = servers.connectionId();
+        if (conn !== infoConn) {
+          infoConn = conn;
+          delete asked.info;
+        }
         // gleichzeitige Aufrufe teilen sich eine Abfrage
         running ??= refresh(active.relayId).finally(() => (running = undefined));
         await running;

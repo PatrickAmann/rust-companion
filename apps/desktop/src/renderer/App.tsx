@@ -17,6 +17,8 @@ import { useAlarms } from './alarms.js';
 import { DATE, type Actions, type Notice } from './ui.js';
 import { AlarmsView } from './views/AlarmsView.js';
 import { DevicesView } from './views/DevicesView.js';
+import { MapView } from './views/MapView.js';
+import { MinimapView } from './views/MinimapView.js';
 import { OverviewView } from './views/OverviewView.js';
 import { Placeholder } from './views/Placeholder.js';
 import { ServersView } from './views/ServersView.js';
@@ -219,6 +221,15 @@ export function App() {
               name={shown?.name}
               goServers={() => select('servers')}
             />
+          ) : view === 'map' ? (
+            <MapView
+              key={shown?.id ?? 0}
+              name={shown?.name}
+              goServers={() => select('servers')}
+              goMinimap={() => select('minimap')}
+            />
+          ) : view === 'minimap' ? (
+            <MinimapView goMap={() => select('map')} />
           ) : view === 'alarms' ? (
             <AlarmsView
               key={shown?.id ?? 0}

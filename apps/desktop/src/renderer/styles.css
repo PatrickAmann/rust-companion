@@ -967,3 +967,645 @@ h2.sub2 {
     display: none;
   }
 }
+
+/* Karte (RCP-0033): Bild mit Ebenen; Beschriftungen auf dem Bild sind in beiden Farbschemata hell mit dunklem Rand */
+.mapview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.mapwrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 12px;
+  flex: 1;
+  min-height: 380px;
+}
+.mapside {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+.mapbox {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #223d52;
+  min-height: 0;
+  min-width: 0;
+  cursor: grab;
+  touch-action: none;
+}
+.mapbox:active {
+  cursor: grabbing;
+}
+.mapbox.adding,
+.mapbox.adding:active {
+  cursor: crosshair;
+}
+.mapbox.empty {
+  background: var(--surface-1);
+  cursor: default;
+  display: grid;
+  place-items: center;
+}
+.mapnone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+.maploading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  color: var(--text-muted);
+  pointer-events: none;
+  animation: skel 1.4s ease-in-out infinite;
+}
+.mapbox:not(.empty) .maploading {
+  color: #c9d3dc;
+}
+.mapmove {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.mapmove img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: none;
+  transform-origin: 0 0;
+  pointer-events: none;
+  will-change: transform;
+}
+.maplayers {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.maplayers > svg,
+.mapdraw {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.mapgrid line {
+  stroke: rgba(255, 255, 255, 0.28);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.gridnames span {
+  position: absolute;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.85);
+  text-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+}
+.gridnames .top {
+  transform: translate(-50%, -125%);
+}
+.gridnames .side {
+  transform: translate(-150%, -50%);
+  text-align: right;
+}
+.gridnames .cell {
+  transform: translate(4px, 2px);
+  font-size: 10px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.78);
+}
+.zone {
+  fill-opacity: 0.14;
+  stroke-width: 2;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.zone.sel {
+  stroke-width: 3;
+  fill-opacity: 0.22;
+}
+.rustzone {
+  fill: rgba(255, 255, 255, 0.1);
+  stroke: rgba(255, 255, 255, 0.6);
+  stroke-dasharray: 4 3;
+}
+.mapdraw circle,
+.mapdraw rect {
+  fill: rgba(255, 255, 255, 0.12);
+  stroke: #fff;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+.mapdraw .measure line {
+  stroke: #fff;
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+}
+.mapdraw .measure circle {
+  fill: #fff;
+  stroke: rgba(0, 0, 0, 0.6);
+  stroke-dasharray: none;
+}
+/* Marker und Beschriftungen: am Bezugspunkt verankert */
+.mk {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: #fff;
+  text-shadow:
+    0 0 3px rgba(0, 0, 0, 0.95),
+    0 0 2px rgba(0, 0, 0, 0.95);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.mk.mon {
+  font-size: 11.5px;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+}
+.mk.mon.minor {
+  font-size: 10px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.8);
+}
+.mk.rust,
+.mk.team {
+  transform: translate(-7px, -50%);
+}
+.mk.rust i {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  background: #f2f2f2;
+  border: 1.5px solid rgba(0, 0, 0, 0.75);
+  transform: rotate(45deg);
+  margin-right: 3px;
+}
+.mk.rust {
+  font-weight: 500;
+}
+.mk.death {
+  color: #ff8a80;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.9));
+}
+.mk.team i {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 50%;
+  background: #3fb36a;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  display: grid;
+  place-items: center;
+  color: #fff;
+}
+.mk.team.off i {
+  background: #8a909c;
+}
+.mk.team.dead i {
+  background: #d92d20;
+}
+.mk.team.me i {
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 0 0 4px rgba(255, 255, 255, 0.45);
+}
+.mk.own,
+.mk.zonename {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  cursor: pointer;
+}
+.mk.own {
+  flex-direction: column;
+  gap: 1px;
+  /* der Kreis sitzt auf der Position, der Name hängt darunter */
+  transform: translate(-50%, -12px);
+}
+.mk.own .pin {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  display: grid;
+  place-items: center;
+  color: #16181c;
+}
+.mk.own.sel .pin {
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 0 0 4px rgba(255, 255, 255, 0.55);
+}
+.mk.zonename {
+  padding: 1px 7px;
+  border: 1.5px solid;
+  border-radius: 999px;
+  background: rgba(22, 24, 28, 0.72);
+  text-shadow: none;
+}
+.mk.zonename.sel {
+  background: rgba(22, 24, 28, 0.95);
+}
+.mk.own:focus-visible .pin,
+.mk.zonename:focus-visible,
+.maptools button:focus-visible,
+.mkrow:focus-visible,
+.swatches button:focus-visible,
+.glyphs button:focus-visible,
+.iconbtn:focus-visible {
+  outline: 2px solid var(--fill-accent);
+  outline-offset: 1px;
+}
+.maptools {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: default;
+}
+.maptools .gap {
+  height: 6px;
+}
+.maptools button {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text-secondary);
+}
+.maptools button:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+.maptools button.on {
+  background: var(--bg-accent);
+  color: var(--text-accent);
+  border-color: var(--fill-accent);
+}
+.maptools button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.mapbox.compact .maptools {
+  left: 6px;
+  top: 6px;
+  gap: 3px;
+}
+.mapbox.compact .maptools button {
+  width: 26px;
+  height: 26px;
+}
+.addhint {
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
+  background: var(--fill-accent);
+  color: var(--on-fill);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  white-space: nowrap;
+  max-width: calc(100% - 100px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.mapread,
+.maperror {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.mapread b {
+  color: var(--text-primary);
+}
+.mapread .idle {
+  color: var(--text-muted);
+}
+.maperror {
+  left: auto;
+  right: 10px;
+  border-color: var(--text-danger);
+  color: var(--text-danger);
+}
+.mapbox.compact .mapread {
+  left: 6px;
+  bottom: 6px;
+}
+.mappopup {
+  position: absolute;
+  overflow-y: auto;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  font-size: 12px;
+  cursor: default;
+  z-index: 5;
+}
+.mappopup .ph {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.mappopup .ph .pg {
+  margin-left: auto;
+  font-weight: 400;
+}
+.iconbtn {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--text-secondary);
+}
+.iconbtn:hover {
+  background: var(--surface-3);
+}
+.mappopup label {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 11px;
+  margin: 7px 0 2px;
+}
+.mappopup .input {
+  display: block;
+  width: 100%;
+}
+.mappopup textarea.input {
+  resize: none;
+  height: 44px;
+}
+.mappopup .pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.mappopup .vis {
+  margin-top: 8px;
+}
+.mappopup .bad {
+  margin-top: 6px;
+}
+.mappopup .btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 9px;
+}
+.mappopup .btns .grow {
+  flex: 1;
+}
+.mappopup .btns .del {
+  margin-left: auto;
+}
+.swatches,
+.glyphs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.swatches button {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  box-shadow: 0 0 0 1px var(--border-strong);
+  padding: 0;
+}
+.swatches button.sel {
+  border-color: var(--surface-1);
+  box-shadow: 0 0 0 2px var(--text-primary);
+}
+.glyphs button {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+}
+.glyphs button.sel {
+  background: var(--bg-accent);
+  color: var(--text-accent);
+  border-color: var(--fill-accent);
+}
+.mapside h2 {
+  display: flex;
+  align-items: center;
+}
+.mapside h2 .r {
+  margin-left: auto;
+  font-weight: 400;
+}
+.layer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 12px;
+  cursor: pointer;
+}
+.layer input {
+  margin: 0;
+  flex: none;
+  accent-color: var(--fill-accent);
+}
+.layer .m {
+  margin-left: auto;
+  text-align: right;
+}
+.mapinfo {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.mapinfo svg {
+  flex: none;
+  margin-top: 1px;
+}
+.mklist {
+  display: flex;
+  flex-direction: column;
+}
+.mkrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  text-align: left;
+  font-size: 12px;
+  min-width: 0;
+}
+.mkrow:first-child {
+  border-top: 0;
+}
+.mkrow:hover .nm {
+  color: var(--text-accent);
+}
+.mkrow .nm {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mkrow .dotc {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+.mkrow .dotc.zone {
+  border-radius: 2px;
+}
+@media (max-width: 1000px) {
+  .mapwrap {
+    grid-template-columns: minmax(0, 1fr) 230px;
+  }
+}
+
+/* Minimap (RCP-0034): Einstellungen im Hauptfenster und der Inhalt des zweiten Fensters */
+.minilayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  max-width: 900px;
+}
+.minilayout .row {
+  padding: 4px 0 8px;
+  font-size: 12px;
+}
+.range {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr) 46px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.range input {
+  accent-color: var(--fill-accent);
+  min-width: 0;
+}
+.range span:last-child {
+  text-align: right;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.minilayout .range + .m {
+  padding-bottom: 8px;
+}
+.link.inline {
+  display: inline;
+  font-size: inherit;
+  color: var(--text-accent);
+}
+.miniwin {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--surface-1);
+}
+.miniwin .mapbox {
+  flex: 1;
+  border: 0;
+  border-radius: 0;
+}
+.ministrip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 4px 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.ministrip .n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+  color: var(--text-primary);
+}
+.ministrip b {
+  color: var(--text-primary);
+}
+.ministrip .btn {
+  padding: 1px 8px;
+  font-size: 11px;
+}
+@media (max-width: 1000px) {
+  .minilayout {
+    grid-template-columns: 1fr;
+  }
+}

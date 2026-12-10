@@ -17,8 +17,10 @@ import type { AccountSummary, AppState, DeviceResult, DevicesState, LinkResult, 
 import { createActivity, type Activity, type ActivityApi } from './activity.js';
 import { createDevices, type DesktopDevices } from './devices.js';
 import { linkState } from './link.js';
+import { createMap, type DesktopMap, type MapCache } from './map.js';
 import type { Notifier } from './notify.js';
 import { createOverview } from './overview.js';
+import { createStore } from './settings.js';
 import { listServers } from './servers.js';
 
 /** Besitzer aller Kopplungen der App (Spalte `accounts.fingerprint`; im Bot steht dort das Piscord-Mitglied) */
@@ -46,6 +48,8 @@ export interface DesktopCore {
   removeDevice(relayId: string, entityId: string): DeviceResult;
   /** Alarme, Ereignisse, Timer, Benachrichtigungen (siehe `activity.ts`) */
   activity: ActivityApi;
+  /** Karte des aktiven Servers mit eigenen Markern und Zonen (siehe `map.ts`) */
+  map: DesktopMap;
   /** Legt einen Timer beliebiger Dauer für den aktiven Server an (Probe-Modus) */
   startTimer(name: string, ms: number): DeviceResult;
   /** Prüft den Ablauf der Kopplung; der Hauptprozess ruft es regelmäßig auf */
@@ -71,6 +75,8 @@ export function createDesktopCore(opts: {
   notifier?: Notifier;
   /** Sprachausgabe (die Oberfläche spricht) */
   speak?: (text: string) => void;
+  /** Zwischenspeicher der Kartenbilder im Datenordner; ohne Angabe nur im Speicher */
+  mapCache?: MapCache;
 }): DesktopCore {
   const { db, auth, push, relay, log, onChange } = opts;
   const now = opts.now ?? Date.now;
@@ -133,6 +139,20 @@ export function createDesktopCore(opts: {
     speak: opts.speak ?? (() => {}),
     time: () => overview.time(),
     lastTeam: (relayId, maxAge) => overview.team(relayId, maxAge),
+  });
+
+  const map = createMap({
+    db,
+    servers,
+    now,
+    log,
+    link,
+    overview: () => overview.read(),
+    infoCurrent: () => overview.infoCurrent(),
+    self: () => account()?.steamId,
+    store: createStore(db),
+    cache: opts.mapCache,
+    onChange,
   });
 
   function onPush(owner: Account, entry: { stopped: boolean }, p: PushNotification): void {
@@ -334,6 +354,7 @@ export function createDesktopCore(opts: {
       return !!name;
     },
     activity: activity.api,
+    map,
     startTimer: (name, ms) => activity.startTimer(name, ms, null),
     watch() {
       if (stopped) return;

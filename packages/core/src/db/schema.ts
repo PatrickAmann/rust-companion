@@ -1,5 +1,5 @@
 // Neue Tabellen kommen mit den Specs, die sie brauchen. Danach `pnpm db:generate` und die Migration in drizzle/ einchecken.
-import { index, integer, primaryKey, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, real, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core';
 
 /** Gekoppelte Rust+-Accounts; enthält Geheimnisse (Token, Push-Zugangsdaten), nur im Datenordner. */
 export const accounts = sqliteTable('accounts', {
@@ -128,3 +128,37 @@ export const timers = sqliteTable('timers', {
   /** Wer ihn angelegt hat: `null` = in der App, sonst der Name aus dem Teamchat */
   by: text('by'),
 });
+
+/**
+ * Eigene Marker und Zonen der Karte (RCP-0033, Desktop-App; der Bot nutzt sie nicht), je Server und Wipe
+ * (`wipe` = Seed, Kartengröße und Wipe-Zeitpunkt): Einträge früherer Wipes bleiben stehen, werden aber nicht gezeigt.
+ */
+export const mapItems = sqliteTable(
+  'map_items',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    relayId: text('relay_id').notNull(),
+    wipe: text('wipe').notNull(),
+    /** `marker`, `circle` oder `rect` */
+    kind: text('kind').notNull(),
+    name: text('name').notNull(),
+    note: text('note').notNull().default(''),
+    /** Schlüssel der festen Palette bzw. Symbolauswahl der App */
+    color: text('color').notNull(),
+    icon: text('icon').notNull(),
+    /** Spielkoordinaten in Metern: Position, Mittelpunkt (Kreis) oder eine Ecke (Rechteck) */
+    x: real('x').notNull(),
+    y: real('y').notNull(),
+    /** Rechteck: gegenüberliegende Ecke */
+    x2: real('x2'),
+    y2: real('y2'),
+    /** Kreis: Radius in Metern */
+    radius: real('radius'),
+    /** `own` (nur ich) oder `team` (vorgesehen für den Companion-Server) */
+    visibility: text('visibility').notNull().default('own'),
+    /** ms seit Epoche */
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [index('map_items_relay_idx').on(t.relayId, t.wipe)],
+);

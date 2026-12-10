@@ -1,4 +1,6 @@
 import type { ActivityApi } from './activity.js';
+import type { DesktopMap } from './map.js';
+import type { Minimap } from './minimap.js';
 import {
   CHANNELS,
   type AppInfo,
@@ -6,6 +8,7 @@ import {
   type DeviceResult,
   type DevicesState,
   type LinkResult,
+  type MapContext,
   type Overview,
 } from '../shared/api.js';
 
@@ -15,6 +18,13 @@ const BAD_INPUT: DeviceResult = { ok: false, text: 'Ungültige Eingabe.' };
 /** Relay-ID wie in der Datenbank und Entity-ID als Ziffernfolge */
 const isRelayId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200;
 const isEntityId = (v: unknown): v is string => typeof v === 'string' && /^\d{1,20}$/.test(v);
+const isItemId = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0;
+/** Karte, auf die sich eine Änderung bezieht (Relay-ID und Kennung des Wipes) */
+const isMapContext = (v: unknown): v is MapContext => {
+  if (!v || typeof v !== 'object') return false;
+  const c = v as Record<string, unknown>;
+  return isRelayId(c.relayId) && typeof c.wipe === 'string' && c.wipe.length > 0 && c.wipe.length <= 100;
+};
 
 /** Der Teil von `ipcMain`, den die Brücke braucht */
 export interface IpcLike {
@@ -33,9 +43,11 @@ export interface BridgeDeps {
   renameDevice: (relayId: string, entityId: string, name: string) => DeviceResult;
   removeDevice: (relayId: string, entityId: string) => DeviceResult;
   activity: ActivityApi;
+  map: DesktopMap;
+  minimap: Pick<Minimap, 'state' | 'set' | 'reset'>;
   /** Nur im Probe-Modus vorhanden: Auslöser für den Rauchtest */
   probe?: (name: string, arg: unknown) => unknown;
-  /** Nur Aufrufe aus dem eigenen Fenster werden beantwortet */
+  /** Nur Aufrufe aus den eigenen Fenstern (Hauptfenster, Minimap) werden beantwortet */
   trusted: (event: unknown) => boolean;
 }
 
@@ -120,6 +132,57 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
   ipc.handle(
     CHANNELS.testNotification,
     guard(() => act.testNotification()),
+  );
+  const map = deps.map;
+  ipc.handle(
+    CHANNELS.map,
+    guard(() => map.read()),
+  );
+  ipc.handle(
+    CHANNELS.mapImage,
+    guard((id) => (typeof id === 'string' && id.length <= 100 ? map.image(id) : null)),
+  );
+  ipc.handle(
+    CHANNELS.reloadMap,
+    guard(() => map.reload()),
+  );
+  // Inhalt des Eintrags (Typen, Auswahl, Längen, Koordinaten, Größen) prüft `parseItemInput`
+  ipc.handle(
+    CHANNELS.saveMapItem,
+    guard((ctx, id, input, updatedAt) =>
+      isMapContext(ctx) &&
+      (id === null || isItemId(id)) &&
+      !!input &&
+      typeof input === 'object' &&
+      (updatedAt === undefined || updatedAt === null || (typeof updatedAt === 'number' && Number.isFinite(updatedAt)))
+        ? map.saveItem({ relayId: ctx.relayId, wipe: ctx.wipe }, id, input, updatedAt ?? null)
+        : BAD_INPUT,
+    ),
+  );
+  ipc.handle(
+    CHANNELS.deleteMapItem,
+    guard((ctx, id) =>
+      isMapContext(ctx) && isItemId(id) ? map.deleteItem({ relayId: ctx.relayId, wipe: ctx.wipe }, id) : BAD_INPUT,
+    ),
+  );
+  // unbekannte Ebenen und falsche Typen verwirft `setLayers`
+  ipc.handle(
+    CHANNELS.setMapLayers,
+    guard((patch) => map.setLayers(patch)),
+  );
+  const minimap = deps.minimap;
+  ipc.handle(
+    CHANNELS.minimap,
+    guard(() => minimap.state()),
+  );
+  // unbekannte Felder, falsche Typen und Werte außerhalb der Grenzen verwirft bzw. begrenzt `set`
+  ipc.handle(
+    CHANNELS.setMinimap,
+    guard((patch) => minimap.set(patch)),
+  );
+  ipc.handle(
+    CHANNELS.resetMinimap,
+    guard(() => minimap.reset()),
   );
   const probe = deps.probe;
   if (probe) {

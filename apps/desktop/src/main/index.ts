@@ -1,7 +1,7 @@
-// Hauptprozess der Desktop-App: Datenordner, Datenbank des Kerns, ein Fenster, Brücke zur Oberfläche.
+// Hauptprozess der Desktop-App: Datenordner, Datenbank des Kerns, Hauptfenster und Minimap, Brücke zur Oberfläche.
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, screen, shell } from 'electron';
 import { openDb, type Db } from '@rust-companion/core/db/index.js';
 import { createLog } from '@rust-companion/core/log.js';
 import { FacepunchAuth, FacepunchPush, LOGIN_RETURN_URL } from '@rust-companion/core/rustplus/facepunch.js';
@@ -12,8 +12,12 @@ import { registerBridge } from './bridge.js';
 import { createDesktopCore, type DesktopCore } from './core.js';
 import { createFakePorts } from './fake.js';
 import { captureLogin } from './login.js';
+import { fileMapCache } from './map.js';
+import { createMinimap, MINIMAP_MIN_HEIGHT, MINIMAP_MIN_WIDTH, type Bounds, type Minimap } from './minimap.js';
 import type { Notice } from './notify.js';
 import { dataDir, dataPaths } from './paths.js';
+import { createStore } from './settings.js';
+import { isOwnSender, sendToWindows } from './windows.js';
 
 const TITLEBAR_HEIGHT = 40;
 const TICK_MS = 60_000;
@@ -34,6 +38,13 @@ app.setPath('userData', paths.profile);
 app.setPath('sessionData', paths.profile);
 
 let mainWindow: BrowserWindow | undefined;
+/** Minimap: zweites, gewöhnliches Fenster mit derselben Oberfläche (RCP-0034) */
+let minimapWindow: BrowserWindow | undefined;
+let minimap: Minimap | undefined;
+/** Das Hauptfenster ist zu: die App endet, die Minimap geht mit zu und gilt weiter als „war offen“ */
+let mainClosed = false;
+/** Nach dem Schließen der Minimap so lange warten, ob gleich auch die App endet (das System schließt alle Fenster) */
+const MINIMAP_CLOSE_WAIT_MS = 400;
 let db: Db | undefined;
 let core: DesktopCore | undefined;
 let quitting = false;
@@ -47,31 +58,20 @@ function openExternal(url: string): void {
   if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
 }
 
-function createWindow(): void {
-  const win = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 900,
-    minHeight: 600,
-    show: false,
-    title: 'rust-companion',
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#16181c' : '#f6f7f9',
-    titleBarStyle: 'hidden',
-    titleBarOverlay: overlay(),
-    webPreferences: {
-      preload: path.join(import.meta.dirname, '../preload/index.cjs'),
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-      webSecurity: true,
-    },
-  });
-  mainWindow = win;
+/** Beide Fenster der App laufen gleich abgeschottet: Sandbox, getrennte Welten, kein Node, dieselbe Brücke */
+const webPreferences = () => ({
+  preload: path.join(import.meta.dirname, '../preload/index.cjs'),
+  contextIsolation: true,
+  sandbox: true,
+  nodeIntegration: false,
+  webSecurity: true,
+});
+const background = () => (nativeTheme.shouldUseDarkColors ? '#16181c' : '#f6f7f9');
+
+/** Lädt die Oberfläche in ein eigenes Fenster; `view` wählt die Ansicht des Fensters (Minimap) */
+function loadApp(win: BrowserWindow, view?: string): void {
   win.removeMenu();
   win.once('ready-to-show', () => win.show());
-  win.on('closed', () => {
-    if (mainWindow === win) mainWindow = undefined;
-  });
   // Fremde Seiten öffnen im Standardbrowser, nie im App-Fenster.
   win.webContents.setWindowOpenHandler(({ url }) => {
     openExternal(url);
@@ -87,8 +87,94 @@ function createWindow(): void {
   });
   win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   const dev = process.env.ELECTRON_RENDERER_URL;
-  if (dev) void win.loadURL(dev);
-  else void win.loadFile(path.join(import.meta.dirname, '../renderer/index.html'));
+  if (dev) void win.loadURL(view ? `${dev}?view=${view}` : dev);
+  else void win.loadFile(path.join(import.meta.dirname, '../renderer/index.html'), view ? { query: { view } } : {});
+}
+
+function createWindow(): void {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 900,
+    minHeight: 600,
+    show: false,
+    title: 'rust-companion',
+    backgroundColor: background(),
+    titleBarStyle: 'hidden',
+    titleBarOverlay: overlay(),
+    webPreferences: webPreferences(),
+  });
+  mainWindow = win;
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = undefined;
+    // Schließen des Hauptfensters beendet die App samt Minimap
+    mainClosed = true;
+    minimapWindow?.close();
+  });
+  loadApp(win);
+}
+
+/**
+ * Fenster der Minimap: ein gewöhnliches Fenster mit Rahmen und Titelleiste des Systems. Es hält sich nicht über
+ * anderen Fenstern, lässt keine Klicks durch und ist nicht durchsichtig; die Deckkraft ist die des ganzen Fensters.
+ */
+function createMinimapWindow(bounds: Bounds, opacity: number): void {
+  const win = new BrowserWindow({
+    ...bounds,
+    minWidth: MINIMAP_MIN_WIDTH,
+    minHeight: MINIMAP_MIN_HEIGHT,
+    show: false,
+    title: 'Minimap – rust-companion',
+    backgroundColor: background(),
+    webPreferences: webPreferences(),
+  });
+  minimapWindow = win;
+  win.setOpacity(opacity);
+  let timer: NodeJS.Timeout | undefined;
+  const remember = () => {
+    clearTimeout(timer);
+    if (!win.isDestroyed()) minimap?.moved(win.getNormalBounds());
+  };
+  const later = () => {
+    clearTimeout(timer);
+    timer = setTimeout(remember, 400);
+  };
+  win.on('move', later);
+  win.on('resize', later);
+  /** Wurde das Schließen schon bewertet? */
+  let noted = false;
+  const gone = () => {
+    // ab jetzt gilt die Minimap als zu (das Fenster selbst verschwindet einen Augenblick später)
+    if (minimapWindow === win) minimapWindow = undefined;
+    if (noted) return;
+    noted = true;
+    // Der Nutzer hat nur die Minimap geschlossen, wenn die App danach weiterläuft. Schließt das System alle Fenster
+    // (Abmelden, Beenden) und trifft die Minimap zuerst, ist kurz darauf das Hauptfenster zu oder die App endet:
+    // dann bleibt sie als „offen“ gemerkt.
+    setTimeout(() => {
+      if (quitting || mainClosed || !mainWindow || mainWindow.isDestroyed()) return;
+      // inzwischen wieder geöffnet: nichts zu merken
+      if (minimapWindow) return;
+      minimap?.closedByUser();
+    }, MINIMAP_CLOSE_WAIT_MS);
+    // die Oberfläche erfährt sofort, dass das Fenster zu ist
+    if (!quitting && !mainClosed) sendAll(CHANNELS.changed);
+  };
+  win.on('close', () => {
+    remember();
+    gone();
+  });
+  // schließt die Oberfläche das Fenster selbst, kommt nur dieses Ereignis
+  win.on('closed', () => {
+    clearTimeout(timer);
+    gone();
+  });
+  loadApp(win, 'minimap');
+}
+
+/** Meldung an beide Fenster der App */
+function sendAll(channel: string, ...args: unknown[]): void {
+  sendToWindows([mainWindow, minimapWindow], channel, ...args);
 }
 
 function showWindow(): void {
@@ -117,9 +203,8 @@ if (!app.requestSingleInstanceLock()) {
     });
   });
   nativeTheme.on('updated', () => {
-    if (!mainWindow) return;
-    mainWindow.setTitleBarOverlay(overlay());
-    mainWindow.webContents.send(CHANNELS.theme, nativeTheme.shouldUseDarkColors);
+    mainWindow?.setTitleBarOverlay(overlay());
+    sendAll(CHANNELS.theme, nativeTheme.shouldUseDarkColors);
   });
 
   void app.whenReady().then(async () => {
@@ -142,14 +227,14 @@ if (!app.requestSingleInstanceLock()) {
     });
     log('app', `rust-companion ${app.getVersion()} (Desktop) startet${fake ? ', Probe-Daten' : ''}`);
     const ports = fake
-      ? await createFakePorts()
+      ? await createFakePorts({ mapSize: Number(process.env.RC_DESKTOP_FAKE_MAP) || undefined })
       : {
           auth: new FacepunchAuth(),
           push: new FacepunchPush(),
           relay: new FacepunchRelay(),
           returnUrl: LOGIN_RETURN_URL,
         };
-    const changed = () => mainWindow?.webContents.send(CHANNELS.changed);
+    const changed = () => sendAll(CHANNELS.changed);
     // Klick auf eine Benachrichtigung: Fenster nach vorn, Ansicht „Alarme & Timer“
     const openAlarms = () => {
       showWindow();
@@ -183,12 +268,31 @@ if (!app.requestSingleInstanceLock()) {
       log,
       onChange: changed,
       notifier: { show: notify },
+      mapCache: fileMapCache(paths.maps, log),
       speak: (text) => {
         if (fake) spoken.push(text);
         mainWindow?.webContents.send(CHANNELS.speak, text);
       },
     });
     core = desktop;
+    const area = (d: Electron.Display): Bounds => ({ ...d.workArea });
+    const mini = createMinimap({
+      store: createStore(db),
+      onChange: changed,
+      window: {
+        isOpen: () => !!minimapWindow && !minimapWindow.isDestroyed(),
+        open: createMinimapWindow,
+        close: () => minimapWindow?.close(),
+        setOpacity: (opacity) => minimapWindow?.setOpacity(opacity),
+        setBounds: (bounds) => minimapWindow?.setBounds(bounds),
+        displays: () => ({ all: screen.getAllDisplays().map(area), primary: area(screen.getPrimaryDisplay()) }),
+        // Electron setzt die Deckkraft eines Fensters nur unter Windows und macOS um
+        opacitySupported: process.platform !== 'linux',
+      },
+    });
+    minimap = mini;
+    /** Probe-Modus: Zahl der Änderungen an der Minimap aus der Oberfläche (der Rauchtest prüft, dass sie nicht von selbst kommen) */
+    let minimapSets = 0;
     registerBridge(ipcMain, {
       info: () => ({ version: app.getVersion(), dataDir: dir, platform: process.platform, fake }),
       state: () => desktop.state(),
@@ -206,25 +310,37 @@ if (!app.requestSingleInstanceLock()) {
       renameDevice: (relayId, entityId, name) => desktop.renameDevice(relayId, entityId, name),
       removeDevice: (relayId, entityId) => desktop.removeDevice(relayId, entityId),
       activity: desktop.activity,
+      map: desktop.map,
+      minimap: {
+        state: () => mini.state(),
+        set: (patch) => {
+          minimapSets++;
+          return mini.set(patch);
+        },
+        reset: () => mini.reset(),
+      },
       probe:
         'probe' in ports
           ? (name, arg) => {
               if (name === 'alarm') return ports.probe.alarm();
               if (name === 'team') return ports.probe.team();
+              if (name === 'death') return ports.probe.death();
               if (name === 'chat') return typeof arg === 'string' && ports.probe.chat(arg.slice(0, 200));
               if (name === 'timer') {
                 return typeof arg === 'number' && desktop.startTimer('Probe-Timer', Math.max(100, arg)).ok;
               }
               if (name === 'click') return void openAlarms();
-              if (name === 'state') return { shown, spoken, sent: ports.probe.sent() };
+              if (name === 'state') return { shown, spoken, sent: ports.probe.sent(), minimapSets };
               return null;
             }
           : undefined,
-      trusted: (event) => !!mainWindow && (event as { sender?: unknown }).sender === mainWindow.webContents,
+      // nur die beiden eigenen Fenster; das Login-Fenster und alles andere bekommen keine Antwort
+      trusted: (event) => isOwnSender((event as { sender?: unknown }).sender, [mainWindow, minimapWindow]),
     });
     desktop.start();
     setInterval(() => desktop.tick(), TICK_MS).unref();
     setInterval(() => desktop.watch(), WATCH_MS).unref();
     createWindow();
+    mini.start();
   });
 }

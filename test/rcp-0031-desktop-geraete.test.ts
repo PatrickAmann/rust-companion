@@ -606,6 +606,10 @@ describe('RCP-0031 Brücke', () => {
         renameDevice: record('rename'),
         removeDevice: record('remove'),
         activity: {} as never,
+        // RCP-0033: die Aufrufe selbst prüft rcp-0033
+        map: {} as never,
+        // RCP-0034: die Aufrufe selbst prüft rcp-0034
+        minimap: {} as never,
         trusted: () => true,
       },
     );

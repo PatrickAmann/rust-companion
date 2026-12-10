@@ -94,6 +94,47 @@ export class Cdp {
       await sleep(100);
     }
   }
+  /** Mausereignis an einer Stelle des Fensterinhalts (echte Eingabe, nicht nur ein Ereignis im DOM) */
+  async mouse(
+    type: 'mousePressed' | 'mouseReleased' | 'mouseMoved' | 'mouseWheel',
+    x: number,
+    y: number,
+    opts: { button?: 'left' | 'right' | 'none'; deltaY?: number; clickCount?: number } = {},
+  ): Promise<void> {
+    const button = opts.button ?? (type === 'mouseMoved' || type === 'mouseWheel' ? 'none' : 'left');
+    await this.send('Input.dispatchMouseEvent', {
+      type,
+      x,
+      y,
+      button,
+      buttons: type === 'mousePressed' || (type === 'mouseMoved' && opts.button === 'left') ? 1 : 0,
+      clickCount: opts.clickCount ?? (type === 'mousePressed' || type === 'mouseReleased' ? 1 : 0),
+      deltaX: 0,
+      deltaY: opts.deltaY ?? 0,
+    });
+  }
+  async click(x: number, y: number, button: 'left' | 'right' = 'left'): Promise<void> {
+    await this.mouse('mouseMoved', x, y);
+    await this.mouse('mousePressed', x, y, { button });
+    await this.mouse('mouseReleased', x, y, { button });
+  }
+  /** Zieht mit gedrückter linker Taste von `from` nach `to` */
+  async drag(from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
+    await this.mouse('mouseMoved', from.x, from.y);
+    await this.mouse('mousePressed', from.x, from.y);
+    for (let i = 1; i <= 4; i++) {
+      await this.mouse('mouseMoved', from.x + ((to.x - from.x) * i) / 4, from.y + ((to.y - from.y) * i) / 4, {
+        button: 'left',
+      });
+    }
+    await this.mouse('mouseReleased', to.x, to.y);
+  }
+  /** Drückt eine Taste (z. B. `Escape`) */
+  async key(key: string, code: number): Promise<void> {
+    const params = { key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code };
+    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', ...params });
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params });
+  }
   /** PNG des Fensterinhalts */
   async screenshot(): Promise<Buffer> {
     const r = (await this.send('Page.captureScreenshot', { format: 'png' })) as { result?: { data?: string } };
@@ -171,9 +212,10 @@ export async function launchDesktop(opts: {
     let target: string | undefined;
     while (!target) {
       const list = await fetch(`http://127.0.0.1:${port}/json/list`)
-        .then((r) => r.json() as Promise<{ type: string; webSocketDebuggerUrl: string }[]>)
+        .then((r) => r.json() as Promise<{ type: string; url: string; webSocketDebuggerUrl: string }[]>)
         .catch(() => []);
-      target = list.find((t) => t.type === 'page')?.webSocketDebuggerUrl;
+      // das Hauptfenster; die Minimap (RCP-0034) kann beim Start schon offen sein
+      target = list.find((t) => t.type === 'page' && !t.url.includes('view=minimap'))?.webSocketDebuggerUrl;
       if (target) break;
       if (child.exitCode !== null) throw new Error(`App beendet (${child.exitCode})\n${out.slice(-2000)}`);
       if (Date.now() - t0 > 30_000) throw new Error(`kein Fenster\n${out.slice(-2000)}`);

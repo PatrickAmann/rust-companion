@@ -10,11 +10,36 @@ import {
   type RustPlusPush,
   type RustPlusRelay,
 } from '@rust-companion/core/rustplus/ports.js';
+import { probeMapImage } from './probe-image.js';
 
 export const FAKE_CODE = 'probe-code-0123456789-abcdef';
 export const FAKE_STEAM_ID = '76561190000000001';
 export const FAKE_SERVER = 'Probe-Server | Solo/Duo | Monthly';
 const DAY_MS = 24 * 3_600_000;
+/** Probe-Karte: 800 × 800 Pixel mit 100 Pixeln Meer ringsum für 3750 m Spielwelt */
+export const FAKE_MAP = { width: 800, height: 800, oceanMargin: 100, mapSize: 3750 };
+/**
+ * Maße der Probe-Karte zu einer anderen Kartengröße (`RC_DESKTOP_FAKE_MAP`, z. B. 6000): 0,4 Pixel je Meter und
+ * ein Zehntel Meer ringsum, also ein großes Bild wie bei echten Servern (zum Prüfen von Tempo und Knotenzahl).
+ */
+export function fakeMap(mapSize: number | undefined): typeof FAKE_MAP {
+  if (!mapSize || !Number.isFinite(mapSize) || mapSize < 1000 || mapSize > 8000 || mapSize === FAKE_MAP.mapSize) {
+    return FAKE_MAP;
+  }
+  const land = Math.round(mapSize * 0.4);
+  const oceanMargin = Math.round(land / 8);
+  return { width: land + 2 * oceanMargin, height: land + 2 * oceanMargin, oceanMargin, mapSize };
+}
+/** Probe-Monumente; der letzte Token ist der App unbekannt (erscheint bereinigt) */
+export const FAKE_MONUMENTS = [
+  { token: 'launchsite', x: 2900, y: 2800 },
+  { token: 'airfield_display_name', x: 900, y: 2600 },
+  { token: 'outpost', x: 1700, y: 1500 },
+  { token: 'harbor_display_name', x: 600, y: 1300 },
+  { token: 'train_tunnel_display_name', x: 2000, y: 1900 },
+  { token: 'large_oil_rig', x: 3500, y: 300 },
+  { token: 'probe_ruins_display_name', x: 2600, y: 1100 },
+];
 /** Probe-Geräte: Entity-IDs, Art (`AppEntityType`) und Name der Kopplung */
 export const FAKE_DEVICES = [
   { entityId: '4711', entityType: 1, entityName: 'Licht Base' },
@@ -42,6 +67,8 @@ export interface FakePorts {
     alarm(): boolean;
     /** Kalle kommt online bzw. geht wieder (Broadcast `teamChanged`) */
     team(): boolean;
+    /** Der Probe-Spieler stirbt bzw. respawnt (Broadcast `teamChanged`) */
+    death(): boolean;
     /** Nachricht im Teamchat (Broadcast `teamMessage`) */
     chat(text: string): boolean;
     /** Von der App in den Teamchat gesendete Texte */
@@ -50,8 +77,11 @@ export interface FakePorts {
   stop(): void;
 }
 
-export async function createFakePorts(opts: { now?: () => number; pushDelayMs?: number } = {}): Promise<FakePorts> {
+export async function createFakePorts(
+  opts: { now?: () => number; pushDelayMs?: number; mapSize?: number } = {},
+): Promise<FakePorts> {
   const now = opts.now ?? Date.now;
+  const world = fakeMap(opts.mapSize);
   const server = createServer((req, res) => {
     if (req.url === '/go') {
       // wie Facepunch: Weiterleitung des Servers auf den Rücksprung mit Code
@@ -107,10 +137,13 @@ export async function createFakePorts(opts: { now?: () => number; pushDelayMs?: 
   let light = false;
   /** Probe-Team: Kalle ist anfangs offline */
   let kalleOnline = false;
+  let selfAlive = true;
+  /** Probe-Bild erst rechnen, wenn es gebraucht wird */
+  let mapImage: Uint8Array | undefined;
   const teamInfo = () => ({
     leaderSteamId: '76561190000000002',
     members: [
-      { steamId: FAKE_STEAM_ID, name: 'Probe-Spieler', x: 1800, y: 2300, isOnline: true, isAlive: true },
+      { steamId: FAKE_STEAM_ID, name: 'Probe-Spieler', x: 1800, y: 2300, isOnline: true, isAlive: selfAlive },
       { steamId: '76561190000000002', name: 'Dresh <b>Fumble</b>', x: 2100, y: 2200, isOnline: true, isAlive: false },
       {
         steamId: '76561190000000003',
@@ -169,9 +202,10 @@ export async function createFakePorts(opts: { now?: () => number; pushDelayMs?: 
                 players: 42,
                 maxPlayers: 100,
                 queuedPlayers: 3,
-                mapSize: 3750,
+                mapSize: world.mapSize,
                 seed: 1337,
-                wipeTime: Math.floor((now() - 5 * DAY_MS) / 1000),
+                // fester Zeitpunkt (Tagesbeginn vor fünf Tagen), damit der Wipe über Abfragen und Neustarts derselbe bleibt
+                wipeTime: (Math.floor(now() / DAY_MS) - 5) * 86_400,
               },
             };
           }
@@ -179,6 +213,31 @@ export async function createFakePorts(opts: { now?: () => number; pushDelayMs?: 
             return { time: { dayLengthMinutes: 60, timeScale: 1, sunrise: 7, sunset: 20, time: 14.37 } };
           }
           if ('getTeamInfo' in body) return { teamInfo: teamInfo() };
+          if ('getMap' in body) {
+            mapImage ??= new Uint8Array(probeMapImage(world.width, world.oceanMargin));
+            return {
+              map: {
+                width: world.width,
+                height: world.height,
+                oceanMargin: world.oceanMargin,
+                // im Protokoll heißt das Feld so; die Probe liefert ein PNG (siehe `probe-image.ts`)
+                jpgImage: mapImage,
+                monuments: FAKE_MONUMENTS,
+              },
+            };
+          }
+          if ('getMapMarkers' in body) {
+            return {
+              mapMarkers: {
+                markers: [
+                  { id: 1, type: 'Player', x: 1800, y: 2300, steamId: FAKE_STEAM_ID },
+                  { id: 2, type: 'VendingMachine', x: 1750, y: 1450, name: 'Probe-Automat <i>x</i>' },
+                  // eine Art, die die App nicht kennt: wird nicht gezeigt
+                  { id: 3, type: 9, x: 1000, y: 1000 },
+                ],
+              },
+            };
+          }
           if ('sendTeamMessage' in body) {
             sent.push(String((body.sendTeamMessage as { message?: unknown }).message ?? ''));
             return { success: {} };
@@ -222,6 +281,12 @@ export async function createFakePorts(opts: { now?: () => number; pushDelayMs?: 
     team() {
       if (!live) return false;
       kalleOnline = !kalleOnline;
+      live.broadcast({ teamChanged: { playerId: FAKE_STEAM_ID, teamInfo: teamInfo() } });
+      return true;
+    },
+    death() {
+      if (!live) return false;
+      selfAlive = !selfAlive;
       live.broadcast({ teamChanged: { playerId: FAKE_STEAM_ID, teamInfo: teamInfo() } });
       return true;
     },

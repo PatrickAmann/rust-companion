@@ -65,6 +65,8 @@ const member = (steamId: string, name: string, m: Partial<TeamMemberSummary> = {
   alive: true,
   leader: false,
   grid: 'K14',
+  x: null,
+  y: null,
   deathAt: 0,
   spawnAt: 0,
   ...m,

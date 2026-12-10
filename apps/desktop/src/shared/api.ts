@@ -1,4 +1,5 @@
 // Brücke zwischen Hauptprozess und Oberfläche: Typen und Kanalnamen. Keine Geheimnisse (Tokens bleiben im Hauptprozess).
+import type { MapItem, MapItemInput } from './mapitems.js';
 
 export interface AppInfo {
   version: string;
@@ -79,6 +80,31 @@ export interface DesktopApi {
   /** Ändert einzelne Einstellungen und liefert den neuen Stand */
   setSettings(patch: Partial<NotifySettings>): Promise<NotifySettings>;
   testNotification(): Promise<ActionResult>;
+  /** Karte des aktiven Servers: Maße, Monumente, Team, Marker, eigene Einträge (ohne Bild, siehe `mapImage`) */
+  map(): Promise<MapState>;
+  /** Bild zur Karte `MapInfo.id` (einmal je Karte abrufen); `null`, wenn die Karte inzwischen eine andere ist */
+  mapImage(id: string): Promise<MapImage | null>;
+  /** Lädt das Kartenbild des aktiven Servers neu (`getMap`) */
+  reloadMap(): Promise<ActionResult>;
+  /**
+   * Legt einen eigenen Marker oder eine Zone an (`id` = `null`) oder ändert ihn. `updatedAt` ist der Stand des
+   * Eintrags, den die Oberfläche bearbeitet hat; weicht er ab, lehnt der Hauptprozess ab (`stale`).
+   */
+  saveMapItem(
+    ctx: MapContext,
+    id: number | null,
+    input: MapItemInput,
+    updatedAt?: number | null,
+  ): Promise<MapItemResult>;
+  deleteMapItem(ctx: MapContext, id: number): Promise<ActionResult>;
+  /** Schaltet Ebenen der Karte im Hauptfenster und liefert den neuen Stand */
+  setMapLayers(patch: Partial<MapLayers>): Promise<MapLayers>;
+  /** Minimap (eigenes Fenster): offen, Deckkraft, Mitlaufen, Ebenen, Ausschnitt */
+  minimap(): Promise<MinimapState>;
+  /** Öffnet oder schließt die Minimap bzw. ändert ihre Einstellungen; liefert den neuen Stand */
+  setMinimap(patch: MinimapPatch): Promise<MinimapState>;
+  /** Holt das Fenster der Minimap in Standardgröße auf den Hauptbildschirm zurück */
+  resetMinimap(): Promise<MinimapState>;
   /** Nur im Probe-Modus (`AppInfo.fake`): löst Probe-Ereignisse aus bzw. liest gezählte Benachrichtigungen */
   probe(name: string, arg?: unknown): Promise<unknown>;
   /** Die App soll eine Ansicht öffnen (Klick auf eine Benachrichtigung) */
@@ -111,6 +137,15 @@ export const CHANNELS = {
   settings: 'rc:settings',
   setSettings: 'rc:settings-set',
   testNotification: 'rc:notify-test',
+  map: 'rc:map',
+  mapImage: 'rc:map-image',
+  reloadMap: 'rc:map-reload',
+  saveMapItem: 'rc:map-item-save',
+  deleteMapItem: 'rc:map-item-delete',
+  setMapLayers: 'rc:map-layers',
+  minimap: 'rc:minimap',
+  setMinimap: 'rc:minimap-set',
+  resetMinimap: 'rc:minimap-reset',
   probe: 'rc:probe',
   navigate: 'rc:navigate',
   speak: 'rc:speak',
@@ -148,6 +183,9 @@ export interface TeamMemberSummary {
   leader: boolean;
   /** Planquadrat; `null` ohne bekannte Position */
   grid: string | null;
+  /** Position in Spielkoordinaten (Meter); `null`, wenn Rust+ keine meldet (0/0) */
+  x: number | null;
+  y: number | null;
   /** Letzter Tod und letzter Spawn (ms seit Epoche); 0, wenn unbekannt */
   deathAt: number;
   spawnAt: number;
@@ -289,4 +327,149 @@ export interface NotifySettings {
   silent: boolean;
   /** `!time` und `!timer` im Teamchat des Spiels beantworten, Timer dort ansagen */
   teamChat: boolean;
+}
+
+export const MAP_LAYERS = ['grid', 'monuments', 'team', 'deaths', 'markers', 'own'] as const;
+export type MapLayer = (typeof MAP_LAYERS)[number];
+/** Sichtbare Ebenen der Karte */
+export type MapLayers = Record<MapLayer, boolean>;
+export const LAYER_NAMES: Record<MapLayer, string> = {
+  grid: 'Raster',
+  monuments: 'Monumente',
+  team: 'Team',
+  deaths: 'Todesorte',
+  markers: 'Marker von Rust+',
+  own: 'Eigene Marker & Zonen',
+};
+
+export interface MapMonument {
+  /** Lesbarer Name (Tabelle der App, sonst der bereinigte Token) */
+  name: string;
+  /** Kleiner Eintrag (z. B. Tunnel-Eingang): erst bei näherem Zoom beschriftet */
+  minor: boolean;
+  x: number;
+  y: number;
+}
+
+/** Das geladene Kartenbild des aktiven Servers (die Bytes kommen getrennt über `mapImage`) */
+export interface MapInfo {
+  /** Kennung dieses Bilds; ändert sich mit Server, Wipe und jedem Neuladen */
+  id: string;
+  /** Kennung des Wipes (Seed, Kartengröße, Wipe-Zeitpunkt): eigene Marker und Zonen gehören dazu */
+  wipe: string;
+  width: number;
+  height: number;
+  oceanMargin: number;
+  mapSize: number;
+  /** ms seit Epoche */
+  loadedAt: number;
+  /** `false`: letzter Stand aus dem Zwischenspeicher, ohne Verbindung nicht mit dem Server abgeglichen */
+  current: boolean;
+  monuments: MapMonument[];
+}
+
+export interface MapImage {
+  bytes: Uint8Array;
+  /** `image/jpeg` oder `image/png` */
+  type: string;
+}
+
+export interface MapTeamMember {
+  steamId: string;
+  name: string;
+  online: boolean;
+  alive: boolean;
+  leader: boolean;
+  x: number;
+  y: number;
+  grid: string | null;
+}
+
+/** Ein Tod aus dem Ereignisprotokoll mit Ort (seit dem Wipe) */
+export interface MapDeath {
+  id: number;
+  name: string;
+  /** ms seit Epoche */
+  at: number;
+  x: number;
+  y: number;
+  grid: string | null;
+}
+
+/** Ein Marker aus `getMapMarkers`, soweit die App die Art kennt */
+export interface MapRustMarker {
+  id: number;
+  /** Art laut Rust+, z. B. `VendingMachine` */
+  type: string;
+  /** Beschriftung der Art */
+  label: string;
+  /** Name aus Rust+ (z. B. eines Automaten); `null` ohne */
+  name: string | null;
+  x: number;
+  y: number;
+  /** Nur `GenericRadius`: Radius in Metern */
+  radius: number | null;
+}
+
+export interface MapState {
+  /** Name des aktiven Servers; `null` ohne aktiven Server */
+  server: string | null;
+  relayId: string | null;
+  connection: { connected: boolean; text: string };
+  /** `loading`: Bild wird geholt; `none`: keine Karte (kein Server, nie verbunden); `error`: Laden gescheitert */
+  status: 'ok' | 'loading' | 'none' | 'error';
+  /** Erklärung zu `status`, wenn keine Karte gezeigt wird */
+  text: string;
+  map: MapInfo | null;
+  /** SteamID des gekoppelten Accounts (eigener Eintrag im Team); `null` ohne Kopplung */
+  self: string | null;
+  /** Team mit bekannter Position; nur mit Verbindung */
+  team: MapTeamMember[];
+  deaths: MapDeath[];
+  markers: MapRustMarker[];
+  /** Eigene Marker und Zonen dieses Servers und Wipes */
+  items: MapItem[];
+  /** Ebenen der Karte im Hauptfenster */
+  layers: MapLayers;
+}
+
+/** Ausschnitt der Karte: Mitte in Spielkoordinaten (Meter) und Zoom in Bildschirmpixeln je Meter */
+export interface MapViewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+/** Karte, auf die sich eine Änderung bezieht: wechselt Server oder Wipe dazwischen, lehnt der Hauptprozess ab */
+export interface MapContext {
+  relayId: string;
+  wipe: string;
+}
+
+/** `stale`: Der Eintrag wurde inzwischen anderswo geändert (anderes Fenster) */
+export type MapItemResult = { ok: true; item: MapItem } | { ok: false; text: string; stale?: true };
+
+/** Stand der Minimap (zweites Fenster mit derselben Karte) */
+export interface MinimapState {
+  /** Das Fenster ist gerade offen */
+  open: boolean;
+  /** Fenster-Deckkraft, 0,4 bis 1 */
+  opacity: number;
+  /** `false`: Die Plattform kennt keine Fenster-Deckkraft (Linux); der Wert wird nur gemerkt */
+  opacitySupported: boolean;
+  /** Der Ausschnitt folgt dem eigenen Spieler */
+  follow: boolean;
+  layers: MapLayers;
+  /** Zuletzt gezeigter Ausschnitt; `null`: ganze Karte */
+  view: MapViewport | null;
+  /** Zählt jedes „Zurücksetzen“: die Minimap zeigt danach wieder die ganze Karte */
+  resets: number;
+}
+
+export interface MinimapPatch {
+  open?: boolean;
+  opacity?: number;
+  follow?: boolean;
+  layers?: Partial<MapLayers>;
+  view?: MapViewport;
 }

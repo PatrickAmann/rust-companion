@@ -9,6 +9,9 @@ export interface TeamChange {
   text: string;
   /** Nur `death`: Planquadrat oder `null` */
   grid?: string | null;
+  /** Nur `death`: Ort in Spielkoordinaten, wenn bekannt */
+  x?: number;
+  y?: number;
 }
 
 /** Änderungen von `prev` nach `next`; Namen sind schon gekürzt und druckbar (`parseTeam`) */
@@ -29,8 +32,12 @@ export function diffTeam(prev: TeamMemberSummary[], next: TeamMemberSummary[]): 
       push(m.online ? 'online' : 'offline', m, `${m.name} ist ${m.online ? 'online' : 'offline'}`);
     if ((old.alive && !m.alive) || m.deathAt > old.deathAt) {
       // schon wieder am Leben: der Ort des Todes ist der vorige Stand
+      const at = m.alive || m.x === null || m.y === null ? old : m;
       const grid = (m.alive ? old.grid : (m.grid ?? old.grid)) ?? null;
-      push('death', m, `${m.name} ist gestorben (${grid ?? 'Position unbekannt'})`, { grid });
+      push('death', m, `${m.name} ist gestorben (${grid ?? 'Position unbekannt'})`, {
+        grid,
+        ...(at.x !== null && at.y !== null && { x: at.x, y: at.y }),
+      });
     }
     if ((!old.alive && m.alive) || (m.alive && m.spawnAt > old.spawnAt)) push('respawn', m, `${m.name} ist respawnt`);
   }

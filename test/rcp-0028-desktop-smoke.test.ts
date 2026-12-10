@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,alarms|cancelTimer|createTimer|devices|events|info|link|markAlarmsRead|onChanged|onNavigate|onSpeak|onTheme|overview|probe|removeDevice|renameDevice|setSettings|setWipe|settings|state|switchDevice|testNotification|unlink|useServer',
+      'undefined,undefined,alarms|cancelTimer|createTimer|deleteMapItem|devices|events|info|link|map|mapImage|markAlarmsRead|minimap|onChanged|onNavigate|onSpeak|onTheme|overview|probe|reloadMap|removeDevice|renameDevice|resetMinimap|saveMapItem|setMapLayers|setMinimap|setSettings|setWipe|settings|state|switchDevice|testNotification|unlink|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -117,12 +117,18 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     );
     expect(await cdp.eval('document.querySelector("[data-testid=server-chip]").innerText')).toContain('Weekly');
 
-    await cdp.eval('document.querySelector("nav button[data-view=map]").click()');
+    await cdp.eval('document.querySelector("nav button[data-view=stats]").click()');
     await cdp.waitFor('!!document.querySelector("[data-testid=view-placeholder]")', 'Platzhalter');
     expect(await cdp.eval('document.querySelector("[data-testid=view-placeholder]").innerText')).toContain(
       'Kommt noch',
     );
-    expect(await cdp.eval('document.querySelector("h1").innerText')).toBe('Karte');
+    expect(await cdp.eval('document.querySelector("h1").innerText')).toBe('Session-Statistik');
+
+    // RCP-0033: Karte ohne Verbindung und ohne gemerktes Bild
+    await cdp.eval('document.querySelector("nav button[data-view=map]").click()');
+    await cdp.waitFor('document.querySelector("[data-testid=map-empty]")?.dataset.status === "none"', 'keine Karte');
+    expect(await cdp.eval('document.querySelector("[data-testid=map-empty]").innerText')).toContain('Keine Karte');
+    expect(await cdp.eval('document.querySelector("[data-testid=map-new]").disabled')).toBe(true);
   }, 60_000);
 
   it('[AK eine Instanz] ein zweiter Start mit demselben Datenordner beendet sich sofort', async () => {
@@ -463,6 +469,556 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await text('[data-testid=account]')).toContain('Kein Account gekoppelt');
     },
     60_000,
+  );
+
+  /** Probe-Modus: koppelt über das Login-Fenster und wartet auf die Verbindung zum Probe-Server */
+  async function paired(dataDir: string, env: Record<string, string> = {}): Promise<Launched> {
+    const app = await launch(dataDir, { RC_DESKTOP_FAKE: '1', ...env });
+    const { cdp } = app;
+    if (await cdp.eval('window.rc.state().then((s) => s.account === null)')) {
+      await cdp.eval('document.querySelector("[data-testid=link]").click()');
+      const login = await app.attach('/login');
+      await login.waitFor('!!document.querySelector("#login")', 'Probe-Anmeldeseite');
+      await login.eval('document.querySelector("#login").click()');
+    }
+    await cdp.waitFor('window.rc.state().then((s) => s.connection.connected)', 'Probe verbunden');
+    return app;
+  }
+  const shots = async (cdp: Launched['cdp'], name: string) => {
+    if (!shotDir) return;
+    mkdirSync(shotDir, { recursive: true });
+    writeFileSync(path.join(shotDir, `${name}-hell.png`), await cdp.screenshot());
+    await cdp.dark(true);
+    writeFileSync(path.join(shotDir, `${name}-dunkel.png`), await cdp.screenshot());
+    await cdp.dark(false);
+  };
+  /** Schreibt in ein Eingabefeld, wie es ein Nutzer täte (React hört auf `input`) */
+  const typeInto = (cdp: Launched['cdp'], sel: string, value: string) =>
+    cdp.eval(`(() => {
+      const el = document.querySelector(${JSON.stringify(sel)});
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value").set.call(el, ${JSON.stringify(value)});
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+
+  // RCP-0033: Karte gegen die Probe-Daten
+  it.skipIf(!!packagedApp)(
+    '[RCP-0033 Karte] Bild, Ebenen, Team; Marker anlegen, umbenennen, verschieben, löschen; Zone, Messen, Zoom',
+    async () => {
+      const dataDir = tmp();
+      const { cdp } = await paired(dataDir);
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const names = (sel: string) =>
+        cdp.eval<string[]>(`[...document.querySelectorAll(${JSON.stringify(sel)})].map((e) => e.innerText.trim())`);
+      /** Mitte eines Elements im Fenster */
+      const center = (sel: string) =>
+        cdp.eval<{ x: number; y: number }>(`(() => {
+          const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()`);
+      const items = () =>
+        cdp.eval<{ id: number; name: string; x: number; y: number; kind: string }[]>(
+          'window.rc.map().then((m) => m.items.map((i) => ({ id: i.id, name: i.name, x: i.x, y: i.y, kind: i.kind })))',
+        );
+
+      await cdp.eval('document.querySelector("nav button[data-view=map]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-map]")', 'Ansicht Karte');
+      // Bild geladen (einmal als Bytes über die Brücke, dann als Blob in der Oberfläche)
+      await cdp.waitFor('document.querySelector("[data-testid=map-image]")?.dataset.loaded === "true"', 'Kartenbild');
+      expect(await cdp.eval('document.querySelector("[data-testid=map-image]").naturalWidth')).toBe(800);
+      expect(await cdp.eval('document.querySelector("[data-testid=map-image]").src.startsWith("blob:")')).toBe(true);
+      expect(await count('[data-testid=view-map] [data-testid=skeleton]')).toBe(0);
+      expect(existsSync(path.join(dataDir, 'maps'))).toBe(true);
+      // Team live: zwei mit Position (Kalle ist offline), Namen als Text
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-team]").length === 2', 'Team auf der Karte');
+      expect(await names('[data-testid=map-team]')).toEqual(['Probe-Spieler', 'Dresh <b>Fumble</b>']);
+      expect(await count('[data-testid=map-box] b')).toBe(0);
+      // Monumente mit lesbaren Namen; der kleine Tunnel-Eingang erst bei näherem Zoom
+      const monuments = await names('[data-testid=map-monument]');
+      expect(monuments).toContain('Launch Site');
+      expect(monuments).toContain('Probe Ruins');
+      expect(monuments).not.toContain('Tunnel');
+      expect(await count('[data-testid=map-grid] line')).toBe(2 * (Math.floor(3750 / 146.3) + 1));
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-rust-marker]").length === 1', 'Marker von Rust+');
+      expect(await text('[data-testid=map-rust-marker]')).toBe('Automat: Probe-Automat <i>x</i>');
+      expect(await text('[data-testid=map-items-empty]')).toContain('Noch keine');
+
+      // Planquadrat und Koordinaten unter dem Mauszeiger
+      const box = await center('[data-testid=map-box]');
+      await cdp.mouse('mouseMoved', box.x, box.y);
+      await cdp.waitFor(
+        '/^[A-Z]+\\d+ · x \\d+ · y \\d+$/.test(document.querySelector("[data-testid=map-readout]").innerText)',
+        'Anzeige unter dem Mauszeiger',
+      );
+
+      // Marker setzen: Werkzeug, Esc bricht ab, dann Klick auf die Karte
+      await cdp.eval('document.querySelector("[data-testid=map-tool-marker]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=map-hint]")', 'Hinweis zum Werkzeug');
+      await cdp.key('Escape', 27);
+      await cdp.waitFor('!document.querySelector("[data-testid=map-hint]")', 'Esc beendet das Werkzeug');
+      await cdp.eval('document.querySelector("[data-testid=map-new]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=map-hint]")', 'Werkzeug über „Neu“');
+      await cdp.click(box.x + 60, box.y + 40);
+      await cdp.waitFor('!!document.querySelector("[data-testid=map-editor]")', 'Formular');
+      expect(await cdp.eval('document.querySelector("[data-testid=map-item-save]").disabled')).toBe(true);
+      await typeInto(cdp, '[data-testid=map-item-name]', 'Basis <b>1</b>');
+      await typeInto(cdp, '[data-testid=map-item-note]', 'Airlock Nord');
+      await cdp.eval('document.querySelector("[data-testid=map-editor] [data-color=blue]").click()');
+      await cdp.eval('document.querySelector("[data-testid=map-editor] [data-icon=home]").click()');
+      await shots(cdp, 'karte-marker');
+      await cdp.eval('document.querySelector("[data-testid=map-item-save]").click()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-item-row]").length === 1', 'Marker in der Liste');
+      expect(await cdp.eval('!!document.querySelector("[data-testid=map-editor]")')).toBe(false);
+      expect(await text('[data-testid=map-item-row]')).toMatch(/^Basis <b>1<\/b>\s+[A-Z]+\d+$/);
+      expect(await names('[data-testid=map-item]')).toEqual(['Basis <b>1</b>']);
+      expect(await count('[data-testid=view-map] b')).toBe(0);
+      const [made] = await items();
+      expect(made).toMatchObject({ name: 'Basis <b>1</b>', kind: 'marker' });
+
+      // umbenennen über die Liste
+      await cdp.eval('document.querySelector("[data-testid=map-item-row]").click()');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=map-item-name]")?.value === "Basis <b>1</b>"',
+        'Formular',
+      );
+      await typeInto(cdp, '[data-testid=map-item-name]', 'Hauptbasis');
+      await cdp.eval('document.querySelector("[data-testid=map-item-save]").click()');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=map-item-row] .nm")?.innerText === "Hauptbasis"',
+        'umbenannt',
+      );
+      expect(await names('[data-testid=map-item]')).toEqual(['Hauptbasis']);
+
+      // verschieben per Ziehen
+      await cdp.eval('document.querySelector("[data-testid=map-fit]").click()');
+      const pin = await center('[data-testid=map-item] .pin');
+      await cdp.drag(pin, { x: pin.x - 90, y: pin.y + 50 });
+      await cdp.waitFor(`window.rc.map().then((m) => m.items[0].x < ${made!.x - 100})`, 'Marker verschoben');
+      const [moved] = await items();
+      expect(moved!.y).toBeLessThan(made!.y - 50);
+      expect(moved!.id).toBe(made!.id);
+
+      // [M1] bei offenem Formular ziehen: der Marker wandert sichtbar mit, gespeichert wird erst mit „Speichern“,
+      // und zwar die neue Lage zusammen mit den übrigen Änderungen
+      // (erst wenn die Oberfläche den verschobenen Stand gelesen hat; sonst bearbeitete das Formular den alten)
+      await new Promise((r) => setTimeout(r, 400));
+      await cdp.eval('document.querySelector("[data-testid=map-item-row]").click()');
+      await cdp.waitFor('document.querySelector("[data-testid=map-item-name]")?.value === "Hauptbasis"', 'Formular');
+      await typeInto(cdp, '[data-testid=map-item-name]', 'Gezogen');
+      const held = await center('[data-testid=map-item] .pin');
+      await cdp.drag(held, { x: held.x + 70, y: held.y + 20 });
+      const dropped = await center('[data-testid=map-item] .pin');
+      expect(dropped.x - held.x).toBeGreaterThan(50);
+      expect(await cdp.eval('document.querySelector("[data-testid=map-item-name]")?.value')).toBe('Gezogen');
+      expect((await items())[0]).toMatchObject({ name: 'Hauptbasis', x: moved!.x });
+      // [N6] ein Rechtsklick verwirft die ungespeicherten Angaben nicht
+      await cdp.click(box.x - 150, box.y + 150, 'right');
+      expect(await cdp.eval('document.querySelector("[data-testid=map-item-name]")?.value')).toBe('Gezogen');
+      expect(await count('[data-testid=map-item]')).toBe(1);
+      await cdp.eval('document.querySelector("[data-testid=map-item-save]").click()');
+      await cdp.waitFor(
+        '!document.querySelector("[data-testid=map-editor]") || !!document.querySelector("[data-testid=map-editor-error]")',
+        'gespeichert',
+      );
+      expect(await text('[data-testid=map-editor-error]')).toBe('');
+      const [kept] = await items();
+      expect(kept).toMatchObject({ id: made!.id, name: 'Gezogen' });
+      expect(kept!.x).toBeGreaterThan(moved!.x + 100);
+      // [N6] Esc bricht ein laufendes Ziehen ab: der Marker bleibt, wo er war
+      const grab = await center('[data-testid=map-item] .pin');
+      await cdp.mouse('mouseMoved', grab.x, grab.y);
+      await cdp.mouse('mousePressed', grab.x, grab.y);
+      await cdp.mouse('mouseMoved', grab.x + 80, grab.y + 40, { button: 'left' });
+      await cdp.key('Escape', 27);
+      await cdp.mouse('mouseReleased', grab.x + 80, grab.y + 40);
+      await cdp.mouse('mouseMoved', box.x, box.y);
+      expect((await items())[0]).toMatchObject({ x: kept!.x, y: kept!.y });
+      expect(Math.abs((await center('[data-testid=map-item] .pin')).x - grab.x)).toBeLessThan(2);
+      expect(await cdp.eval('!!document.querySelector("[data-testid=map-editor]")')).toBe(false);
+
+      // Rechtsklick öffnet einen Entwurf; Esc verwirft ihn
+      await cdp.click(box.x - 120, box.y - 80, 'right');
+      await cdp.waitFor('!!document.querySelector("[data-testid=map-editor]")', 'Entwurf per Rechtsklick');
+      expect(await count('[data-testid=map-item]')).toBe(2);
+      await cdp.key('Escape', 27);
+      await cdp.waitFor('!document.querySelector("[data-testid=map-editor]")', 'Esc schließt das Formular');
+      expect(await count('[data-testid=map-item]')).toBe(1);
+
+      // Zone als Kreis: ziehen, benennen, speichern
+      await cdp.eval('document.querySelector("[data-testid=map-tool-circle]").click()');
+      await cdp.drag({ x: box.x + 150, y: box.y - 60 }, { x: box.x + 190, y: box.y - 60 });
+      await cdp.waitFor('!!document.querySelector("[data-testid=map-item-radius]")', 'Formular der Zone');
+      expect(await cdp.eval('Number(document.querySelector("[data-testid=map-item-radius]").value)')).toBeGreaterThan(
+        50,
+      );
+      await typeInto(cdp, '[data-testid=map-item-name]', 'Farmgebiet');
+      await cdp.eval('document.querySelector("[data-testid=map-item-save]").click()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-item-row]").length === 2', 'Zone in der Liste');
+      expect(await count('[data-testid=map-zone]')).toBe(1);
+      expect((await items()).map((i) => i.kind)).toEqual(['marker', 'circle']);
+
+      // Entfernung messen
+      await cdp.eval('document.querySelector("[data-testid=map-tool-measure]").click()');
+      await cdp.click(box.x - 100, box.y + 100);
+      await cdp.click(box.x + 100, box.y + 100);
+      await cdp.waitFor('/^\\d+ m/.test(document.querySelector("[data-testid=map-readout]").innerText)', 'Entfernung');
+      expect(await count('[data-testid=map-measure]')).toBe(1);
+      await shots(cdp, 'karte');
+      await cdp.key('Escape', 27);
+      await cdp.waitFor('!document.querySelector("[data-testid=map-measure]")', 'Messung beendet');
+
+      // Todesort aus dem Ereignisprotokoll
+      expect(await count('[data-testid=map-death]')).toBe(0);
+      expect(await cdp.eval('window.rc.probe("death")')).toBe(true);
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-death]").length === 1', 'Todesort');
+
+      // Ebene ausblenden: sofort und gemerkt
+      await cdp.eval('document.querySelector("[data-testid=map-layer-team]").click()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-team]").length === 0', 'Team ausgeblendet');
+      expect(await cdp.eval('window.rc.map().then((m) => m.layers.team)')).toBe(false);
+      await cdp.eval('document.querySelector("[data-testid=map-layer-own]").click()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-item]").length === 0', 'eigene ausgeblendet');
+      expect(await count('[data-testid=map-item-row]')).toBe(2);
+      await cdp.eval('document.querySelector("[data-testid=map-layer-own]").click()');
+      await cdp.eval('document.querySelector("[data-testid=map-layer-team]").click()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-team]").length === 2', 'Team wieder da');
+
+      // Zoom: Mausrad und Knöpfe; nah dran trägt jedes Planquadrat seinen Namen und der Tunnel erscheint
+      const zoom = () => cdp.eval<number>('Number(document.querySelector("[data-testid=map-box]").dataset.zoom)');
+      await cdp.eval('document.querySelector("[data-testid=map-fit]").click()');
+      await new Promise((r) => setTimeout(r, 150));
+      const fit = await zoom();
+      await cdp.mouse('mouseWheel', box.x, box.y, { deltaY: -400 });
+      await cdp.waitFor(
+        `Number(document.querySelector("[data-testid=map-box]").dataset.zoom) > ${fit * 1.5}`,
+        'Mausrad',
+      );
+      await cdp.eval('document.querySelector("[data-testid=map-zoom-in]").click()');
+      await cdp.waitFor(
+        '[...document.querySelectorAll("[data-testid=map-monument]")].some((e) => e.innerText === "Tunnel")',
+        'kleines Monument ab näherem Zoom',
+      );
+      for (let i = 0; i < 2; i++) await cdp.eval('document.querySelector("[data-testid=map-zoom-in]").click()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-cell]").length > 0', 'Namen der Planquadrate');
+      // [N7] gezeichnet wird nur, was im Ausschnitt (plus Rand) liegt: weit weniger als alle 625 Zellen und 7 Monumente
+      expect(await count('[data-testid=map-cell]')).toBeLessThan(200);
+      expect(await count('[data-testid=map-monument]')).toBeLessThan(7);
+      await shots(cdp, 'karte-nah');
+      await cdp.eval('document.querySelector("[data-testid=map-fit]").click()');
+      await cdp.waitFor(
+        `Math.abs(Number(document.querySelector("[data-testid=map-box]").dataset.zoom) - ${fit}) < 0.001`,
+        'ganze Karte',
+      );
+
+      // löschen mit Rückfrage
+      await cdp.eval('document.querySelector("[data-testid=map-item-row]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=map-item-delete]")', 'Formular');
+      await cdp.eval('document.querySelector("[data-testid=map-item-delete]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=map-item-delete-confirm]")', 'Rückfrage');
+      expect(await count('[data-testid=map-item-row]')).toBe(2);
+      await cdp.eval('document.querySelector("[data-testid=map-item-delete-confirm]").click()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-item-row]").length === 1', 'gelöscht');
+      expect(await names('[data-testid=map-item-row] .nm')).toEqual(['Farmgebiet']);
+
+      // die Brücke lehnt Unfug ab
+      const ctx = await cdp.eval<string>(
+        'window.rc.map().then((m) => JSON.stringify({ relayId: m.relayId, wipe: m.map.wipe }))',
+      );
+      const item =
+        '{ kind: "marker", name: "x", note: "", color: "red", icon: "pin", x: 10, y: 10, x2: null, y2: null, radius: null, visibility: "own" }';
+      expect(await cdp.eval(`window.rc.saveMapItem(${ctx}, null, { ...${item}, x: 99999 }).then((r) => r.ok)`)).toBe(
+        false,
+      );
+      expect(
+        await cdp.eval(`window.rc.saveMapItem(${ctx}, null, { ...${item}, color: "#fff" }).then((r) => r.ok)`),
+      ).toBe(false);
+      expect(
+        await cdp.eval(`window.rc.saveMapItem({ relayId: "anderer", wipe: "w" }, null, ${item}).then((r) => r.ok)`),
+      ).toBe(false);
+      expect((await items()).length).toBe(1);
+      // nichts davon steht im Log
+      expect(readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8')).not.toMatch(
+        /Farmgebiet|Hauptbasis|Gezogen|Airlock/,
+      );
+    },
+    90_000,
+  );
+
+  // RCP-0034: Minimap als zweites Fenster gegen die Probe-Daten
+  it.skipIf(!!packagedApp)(
+    '[RCP-0034 Minimap] zweites Fenster mit Karte und Team, gemeinsame Marker, eigene Ebenen, Zustand über einen Neustart',
+    async () => {
+      const dataDir = tmp();
+      // gemerkte Lage außerhalb des Bildschirms (Monitor abgezogen): die App holt das Fenster zurück
+      const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
+      db.insert(rustState)
+        .values({
+          key: 'desktopMinimap',
+          value: JSON.stringify({ open: false, bounds: { x: 5000, y: 300, width: 430, height: 410 } }),
+        })
+        .run();
+      db.$client.close();
+      const app = await paired(dataDir);
+      const { cdp } = app;
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const frame = (c: Launched['cdp']) =>
+        c.eval<{ x: number; y: number; w: number; h: number }>(
+          '({ x: window.screenX, y: window.screenY, w: window.outerWidth, h: window.outerHeight })',
+        );
+
+      await cdp.eval('document.querySelector("nav button[data-view=minimap]").click()');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=minimap-state]")?.innerText === "geschlossen"',
+        'Ansicht',
+      );
+      expect(await text('[data-testid=minimap-toggle]')).toBe('Minimap öffnen');
+      await cdp.eval('document.querySelector("[data-testid=minimap-toggle]").click()');
+      const mini = await app.attach('view=minimap');
+      await cdp.waitFor('document.querySelector("[data-testid=minimap-state]")?.innerText.includes("offen")', 'offen');
+      expect(await text('[data-testid=minimap-toggle]')).toBe('Minimap schließen');
+      // dieselbe abgeschottete Oberfläche: Brücke ja, Node nein
+      expect(await mini.eval('typeof window.rc.map + "," + typeof require + "," + typeof process')).toBe(
+        'function,undefined,undefined',
+      );
+      await mini.waitFor('document.querySelector("[data-testid=map-image]")?.dataset.loaded === "true"', 'Karte');
+      await mini.waitFor('document.querySelectorAll("[data-testid=map-team]").length === 2', 'Team in der Minimap');
+      expect(await mini.eval('document.querySelector("[data-testid=map-box]").classList.contains("compact")')).toBe(
+        true,
+      );
+      expect(await mini.eval('!!document.querySelector("nav")')).toBe(false);
+      expect(await mini.eval('document.title')).toBe('Minimap – Probe-Server | Solo/Duo | Monthly');
+      // zurückgeholt auf den Bildschirm (Xvfb: 1600 × 1000), Größe wie gemerkt
+      const first = await frame(mini);
+      expect(first.x).toBeGreaterThanOrEqual(0);
+      expect(first.x + first.w).toBeLessThanOrEqual(1600);
+      expect(first.w).toBe(430);
+      expect(first.h).toBe(410);
+
+      // Marker im Hauptfenster anlegen: erscheint ohne Zutun in der Minimap
+      const ctx = await cdp.eval<string>(
+        'window.rc.map().then((m) => JSON.stringify({ relayId: m.relayId, wipe: m.map.wipe }))',
+      );
+      const item =
+        '{ kind: "marker", name: "Basis <b>1</b>", note: "", color: "green", icon: "home", x: 1900, y: 2000, x2: null, y2: null, radius: null, visibility: "own" }';
+      expect(await cdp.eval(`window.rc.saveMapItem(${ctx}, null, ${item}).then((r) => r.ok)`)).toBe(true);
+      await mini.waitFor('document.querySelectorAll("[data-testid=map-item]").length === 1', 'Marker in der Minimap');
+      expect(await mini.eval('document.querySelector("[data-testid=map-item]").innerText.trim()')).toBe(
+        'Basis <b>1</b>',
+      );
+      expect(await mini.eval('document.querySelectorAll("[data-testid=map-box] b").length')).toBe(0);
+
+      // Marker in der Minimap anlegen (Rechtsklick, Formular): steht danach auch im Hauptfenster
+      const box = await mini.eval<{ x: number; y: number }>(`(() => {
+        const r = document.querySelector("[data-testid=map-box]").getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      await mini.click(box.x - 30, box.y + 40, 'right');
+      await mini.waitFor('!!document.querySelector("[data-testid=map-editor]")', 'Formular in der Minimap');
+      await typeInto(mini, '[data-testid=map-item-name]', 'Aus der Minimap');
+      if (shotDir) writeFileSync(path.join(shotDir, 'minimap-fenster-marker.png'), await mini.screenshot());
+      await mini.eval('document.querySelector("[data-testid=map-item-save]").click()');
+      await mini.waitFor('document.querySelectorAll("[data-testid=map-item]").length === 2', 'zweiter Marker');
+      await cdp.eval('document.querySelector("nav button[data-view=map]").click()');
+      await cdp.waitFor(
+        'document.querySelectorAll("[data-testid=map-item-row]").length === 2',
+        'beide im Hauptfenster',
+      );
+      expect(
+        await cdp.eval('[...document.querySelectorAll("[data-testid=map-item-row] .nm")].map((e) => e.innerText)'),
+      ).toEqual(['Basis <b>1</b>', 'Aus der Minimap']);
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-team]").length === 2', 'Team im Hauptfenster');
+
+      // [M1] Formular in der Minimap offen, der Eintrag wird im Hauptfenster verschoben: das Speichern des alten
+      // Stands wird abgelehnt, das Formular zeigt den neuen Stand
+      const pinAt = await mini.eval<{ x: number; y: number }>(`(() => {
+        const el = [...document.querySelectorAll("[data-testid=map-item]")].find((e) => e.innerText.includes("Basis"));
+        const r = el.querySelector(".pin").getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      await mini.click(pinAt.x, pinAt.y);
+      await mini.waitFor(
+        'document.querySelector("[data-testid=map-item-name]")?.value === "Basis <b>1</b>"',
+        'Formular',
+      );
+      await typeInto(mini, '[data-testid=map-item-name]', 'Alter Stand');
+      expect(
+        await cdp.eval(
+          `window.rc.map().then((m) => { const i = m.items[0]; return window.rc.saveMapItem(${ctx}, i.id, { kind: i.kind, name: "Verschoben", note: i.note, color: i.color, icon: i.icon, x: 2500, y: 2500, x2: null, y2: null, radius: null, visibility: "own" }, i.updatedAt); }).then((r) => r.ok)`,
+        ),
+      ).toBe(true);
+      await mini.eval('document.querySelector("[data-testid=map-item-save]").click()');
+      await mini.waitFor('!!document.querySelector("[data-testid=map-editor-error]")', 'Ablehnung');
+      expect(await mini.eval('document.querySelector("[data-testid=map-editor-error]").innerText')).toContain(
+        'inzwischen geändert',
+      );
+      await mini.waitFor(
+        'document.querySelector("[data-testid=map-item-name]")?.value === "Verschoben"',
+        'neuer Stand',
+      );
+      expect(await cdp.eval('window.rc.map().then((m) => [m.items[0].name, m.items[0].x])')).toEqual([
+        'Verschoben',
+        2500,
+      ]);
+      await mini.key('Escape', 27);
+      await mini.waitFor('!document.querySelector("[data-testid=map-editor]")', 'Formular zu');
+
+      // Ebenen der Minimap sind eigene: Team dort aus, im Hauptfenster bleibt es
+      await cdp.eval('document.querySelector("nav button[data-view=minimap]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=minimap-layer-team]")', 'Ebenen der Minimap');
+      await cdp.eval('document.querySelector("[data-testid=minimap-layer-team]").click()');
+      await mini.waitFor('document.querySelectorAll("[data-testid=map-team]").length === 0', 'Team in der Minimap aus');
+      expect(await cdp.eval('window.rc.map().then((m) => m.layers.team)')).toBe(true);
+      // Mitlaufen im Fenster der Minimap schaltet auch den Schalter im Hauptfenster
+      await mini.eval('document.querySelector("[data-testid=minimap-follow]").click()');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=minimap-follow-setting]").getAttribute("aria-checked") === "true"',
+        'Mitlaufen an',
+      );
+      // [M2, M3] Mitlaufen zentriert nur bei geänderter eigener Position: ein verschobener Ausschnitt bleibt über
+      // mehrere Abrufe stehen, und die Minimap meldet ihren Ausschnitt nicht von selbst immer wieder
+      const sets = () => cdp.eval<number>('window.rc.probe("state").then((s) => s.minimapSets)');
+      const pan = () => mini.eval<string>('document.querySelector("[data-testid=map-box]").dataset.pan');
+      for (let i = 0; i < 2; i++) await mini.eval('document.querySelector("[data-testid=map-zoom-in]").click()');
+      await new Promise((r) => setTimeout(r, 900));
+      const beforeDrag = await sets();
+      const start = await pan();
+      await mini.drag({ x: box.x + 60, y: box.y - 20 }, { x: box.x - 20, y: box.y - 70 });
+      const shifted = await pan();
+      expect(shifted).not.toBe(start);
+      await cdp.waitFor(
+        `window.rc.probe("state").then((s) => s.minimapSets === ${beforeDrag + 1})`,
+        'Ausschnitt gemeldet',
+      );
+      // zwei Abrufe (5 s) und ein `rc:changed` später: gleicher Ausschnitt, keine weitere Meldung
+      expect(await cdp.eval('window.rc.probe("team")')).toBe(true);
+      await new Promise((r) => setTimeout(r, 6_500));
+      expect(await pan()).toBe(shifted);
+      expect(await sets()).toBe(beforeDrag + 1);
+      expect(await cdp.eval('window.rc.minimap().then((s) => s.view !== null && s.view.zoom > 0)')).toBe(true);
+
+      // [M4] „Zurücksetzen“ bei offener Minimap: Standardlage, ganze Karte, der Ausschnitt bleibt vergessen
+      const zoomed = await mini.eval<number>('Number(document.querySelector("[data-testid=map-box]").dataset.zoom)');
+      await cdp.eval('document.querySelector("[data-testid=minimap-reset]").click()');
+      await mini.waitFor(
+        `Number(document.querySelector("[data-testid=map-box]")?.dataset.zoom) < ${zoomed * 0.8}`,
+        'ganze Karte nach dem Zurücksetzen',
+      );
+      await new Promise((r) => setTimeout(r, 1_200));
+      expect(await cdp.eval('window.rc.minimap().then((s) => s.view)')).toBeNull();
+      const placed = await frame(mini);
+      expect([placed.w, placed.h]).toEqual([460, 500]);
+      expect(placed.x + placed.w).toBe(1600 - 24);
+
+      // Deckkraft (Regler 40 bis 100 %)
+      await typeInto(cdp, '[data-testid=minimap-opacity]', '70');
+      await cdp.waitFor('document.querySelector("[data-testid=minimap-opacity-value]").innerText === "70 %"', '70 %');
+      expect(await cdp.eval('window.rc.setMinimap({ opacity: 0.01 }).then((s) => s.opacity)')).toBe(0.4);
+      expect(await cdp.eval('window.rc.setMinimap({ opacity: 0.7 }).then((s) => s.opacity)')).toBe(0.7);
+      await shots(cdp, 'minimap');
+      if (shotDir) {
+        writeFileSync(path.join(shotDir, 'minimap-fenster-hell.png'), await mini.screenshot());
+        await mini.dark(true);
+        writeFileSync(path.join(shotDir, 'minimap-fenster-dunkel.png'), await mini.screenshot());
+        await mini.dark(false);
+      }
+
+      // schließen über das Hauptfenster, wieder öffnen: gleiche Lage
+      await cdp.eval('document.querySelector("[data-testid=minimap-toggle]").click()');
+      await cdp.waitFor('document.querySelector("[data-testid=minimap-state]")?.innerText === "geschlossen"', 'zu');
+      expect(await cdp.eval('window.rc.minimap().then((s) => s.open)')).toBe(false);
+      await cdp.eval('document.querySelector("[data-testid=minimap-toggle]").click()');
+      await cdp.waitFor('window.rc.minimap().then((s) => s.open)', 'wieder offen');
+
+      // Neustart im selben Datenordner: die Minimap ist wieder da, an gleicher Stelle, mit ihren Einstellungen
+      await app.stop();
+      const again = await paired(dataDir);
+      const mini2 = await again.attach('view=minimap');
+      await mini2.waitFor('document.querySelector("[data-testid=map-image]")?.dataset.loaded === "true"', 'Karte');
+      expect(await frame(mini2)).toEqual(placed);
+      expect(
+        await again.cdp.eval('window.rc.minimap().then((s) => [s.open, s.opacity, s.follow, s.layers.team])'),
+      ).toEqual([true, 0.7, true, false]);
+      await mini2.waitFor('document.querySelectorAll("[data-testid=map-item]").length === 2', 'Marker nach Neustart');
+      expect(await mini2.eval('document.querySelectorAll("[data-testid=map-team]").length')).toBe(0);
+      expect(
+        await mini2.eval('document.querySelector("[data-testid=minimap-follow]").getAttribute("aria-pressed")'),
+      ).toBe('true');
+      // der Nutzer schließt das Fenster der Minimap selbst: die App läuft weiter und merkt sich „zu“
+      await mini2.eval('window.close()').catch(() => undefined);
+      await again.cdp.waitFor('window.rc.minimap().then((s) => !s.open)', 'Minimap zu');
+      expect(await again.cdp.eval('document.title')).toBe('rust-companion');
+      // [N4] ob der Nutzer sie geschlossen hat, entscheidet die App erst einen Augenblick später (läuft sie noch?)
+      await new Promise((r) => setTimeout(r, 900));
+      await again.stop();
+      const third = await paired(dataDir);
+      expect(await third.cdp.eval('window.rc.minimap().then((s) => s.open)')).toBe(false);
+      // [N4] wieder öffnen und die App sofort beenden, als schlösse das System alle Fenster: die Minimap bleibt gemerkt
+      await third.cdp.eval('window.rc.setMinimap({ open: true })');
+      await third.attach('view=minimap');
+      await third.stop();
+      const fourth = await paired(dataDir);
+      await fourth.attach('view=minimap');
+      expect(await fourth.cdp.eval('window.rc.minimap().then((s) => s.open)')).toBe(true);
+    },
+    150_000,
+  );
+
+  // [N7] große Karte (6000 m, Bild 3000 Pixel): bei jedem Zoom nur wenige Knoten, keine riesigen Ebenen
+  it.skipIf(!!packagedApp)(
+    '[RCP-0033 große Karte] 6000er-Karte: Zahl der Knoten und Größe der Ebenen bleiben bei jedem Zoom klein',
+    async () => {
+      const { cdp } = await paired(tmp(), { RC_DESKTOP_FAKE_MAP: '6000' });
+      await cdp.eval('document.querySelector("nav button[data-view=map]").click()');
+      await cdp.waitFor('document.querySelector("[data-testid=map-image]")?.dataset.loaded === "true"', 'Bild', 30_000);
+      expect(await cdp.eval('document.querySelector("[data-testid=map-image]").naturalWidth')).toBe(3000);
+      expect(await cdp.eval('window.rc.map().then((m) => m.map.mapSize)')).toBe(6000);
+      const measure = () =>
+        cdp.eval<{ zoom: number; nodes: number; cells: number; svg: number }>(`(() => {
+          const box = document.querySelector("[data-testid=map-box]");
+          const svg = document.querySelector("[data-testid=map-svg]").getBoundingClientRect();
+          return {
+            zoom: Number(box.dataset.zoom),
+            nodes: box.querySelectorAll("*").length,
+            cells: box.querySelectorAll("[data-testid=map-cell]").length,
+            svg: Math.max(svg.width, svg.height),
+          };
+        })()`);
+      const seen: { zoom: number; nodes: number; cells: number; svg: number }[] = [await measure()];
+      // ganze Karte: alle 41 × 41 Zellen als Linien (2 × 42), noch keine Zellnamen
+      expect(await cdp.eval('document.querySelectorAll("[data-testid=map-grid] line").length')).toBe(84);
+      expect(seen[0]!.cells).toBe(0);
+      for (let i = 0; i < 14; i++) {
+        const before = seen.at(-1)!.zoom;
+        await cdp.eval('document.querySelector("[data-testid=map-zoom-in]").click()');
+        await new Promise((r) => setTimeout(r, 120));
+        seen.push(await measure());
+        if (seen.at(-1)!.zoom === before) break;
+      }
+      // bis zum größten Zoom (4 Bildschirmpixel je Meter; das Bild wäre dann 30 000 Pixel breit)
+      expect(seen.at(-1)!.zoom).toBeCloseTo(4, 1);
+      expect(seen.some((m) => m.cells > 0)).toBe(true);
+      for (const m of seen) {
+        expect(m.nodes, JSON.stringify(m)).toBeLessThan(700);
+        expect(m.cells, JSON.stringify(m)).toBeLessThan(400);
+        // die SVG-Ebene deckt nur den sichtbaren Ausschnitt plus Rand, nie das ganze skalierte Bild
+        expect(m.svg, JSON.stringify(m)).toBeLessThan(2400);
+      }
+      // verschieben bei größtem Zoom: bleibt bedienbar, die Ebene wandert mit
+      const box = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const r = document.querySelector("[data-testid=map-box]").getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      const t0 = Date.now();
+      for (let i = 0; i < 6; i++)
+        await cdp.drag({ x: box.x + 150, y: box.y + 100 }, { x: box.x - 150, y: box.y - 100 });
+      const after = await measure();
+      expect(Date.now() - t0).toBeLessThan(8_000);
+      expect(after.nodes).toBeLessThan(700);
+      expect(after.svg).toBeLessThan(2400);
+      if (shotDir) writeFileSync(path.join(shotDir, 'karte-gross-nah.png'), await cdp.screenshot());
+    },
+    90_000,
   );
 
   it.skipIf(!!packagedApp)(

@@ -22,10 +22,12 @@ export function dataDir(input: PathInput): string {
 }
 
 /** Dateien und Unterordner im Datenordner */
-export function dataPaths(dir: string): { db: string; log: string; profile: string } {
+export function dataPaths(dir: string): { db: string; log: string; profile: string; maps: string } {
   return {
     db: path.join(dir, 'rust-companion.sqlite'),
     log: path.join(dir, 'rust-companion.log'),
     profile: path.join(dir, 'electron'),
+    // Kartenbilder aus Rust+ (je Server eines)
+    maps: path.join(dir, 'maps'),
   };
 }
