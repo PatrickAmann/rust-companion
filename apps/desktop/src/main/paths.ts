@@ -22,6 +22,10 @@ export function dataDir(input: PathInput): string {
 }
 
 /** Dateien und Unterordner im Datenordner */
-export function dataPaths(dir: string): { db: string; profile: string } {
-  return { db: path.join(dir, 'rust-companion.sqlite'), profile: path.join(dir, 'electron') };
+export function dataPaths(dir: string): { db: string; log: string; profile: string } {
+  return {
+    db: path.join(dir, 'rust-companion.sqlite'),
+    log: path.join(dir, 'rust-companion.log'),
+    profile: path.join(dir, 'electron'),
+  };
 }

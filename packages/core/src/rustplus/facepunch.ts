@@ -21,6 +21,8 @@ const ORIGIN = 'https://app.playrust.com';
 const FACEPUNCH_HEADERS = { origin: ORIGIN };
 // Statische Datei der Web-App, damit diese den Code nicht selbst einlöst
 const RETURN_URL = `${ORIGIN}/assets/yandex-browser-manifest.json`;
+/** Rücksprung von `FacepunchAuth.loginUrl()`: Der Code hängt als `#code=…` oder `?code=…` an dieser Adresse. */
+export const LOGIN_RETURN_URL = RETURN_URL;
 
 // Öffentliche Firebase-Konfiguration der Rust+-Android-App
 const FIREBASE = {

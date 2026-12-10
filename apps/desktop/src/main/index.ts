@@ -3,12 +3,21 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron';
 import { openDb, type Db } from '@rust-companion/core/db/index.js';
+import { createLog } from '@rust-companion/core/log.js';
+import { FacepunchAuth, FacepunchPush, LOGIN_RETURN_URL } from '@rust-companion/core/rustplus/facepunch.js';
+import { FacepunchRelay, useProtoFile } from '@rust-companion/core/rustplus/relay.js';
 import { CHANNELS } from '../shared/api.js';
+import { fileLog } from './applog.js';
 import { registerBridge } from './bridge.js';
+import { createDesktopCore, type DesktopCore } from './core.js';
+import { createFakePorts } from './fake.js';
+import { captureLogin } from './login.js';
 import { dataDir, dataPaths } from './paths.js';
-import { listServers } from './servers.js';
 
 const TITLEBAR_HEIGHT = 40;
+const TICK_MS = 60_000;
+// Probe-Daten statt Facepunch: nur in der ungepackten App (Rauchtest, Entwicklung ohne Steam)
+const fake = !app.isPackaged && process.env.RC_DESKTOP_FAKE === '1';
 const dir = dataDir({
   packaged: app.isPackaged,
   exePath: app.getPath('exe'),
@@ -22,6 +31,8 @@ app.setPath('sessionData', paths.profile);
 
 let mainWindow: BrowserWindow | undefined;
 let db: Db | undefined;
+let core: DesktopCore | undefined;
+let quitting = false;
 
 const overlay = () =>
   nativeTheme.shouldUseDarkColors
@@ -88,17 +99,28 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', showWindow);
   app.on('window-all-closed', () => app.quit());
-  app.on('quit', () => db?.$client.close());
+  // Erst Push-Empfang und Verbindung beenden, dann die Datenbank schließen
+  app.on('before-quit', (e) => {
+    if (quitting || !core) return;
+    quitting = true;
+    e.preventDefault();
+    const closing = core;
+    void Promise.race([closing.stop(), new Promise((r) => setTimeout(r, 3_000))]).finally(() => {
+      db?.$client.close();
+      app.quit();
+    });
+  });
   nativeTheme.on('updated', () => {
     if (!mainWindow) return;
     mainWindow.setTitleBarOverlay(overlay());
     mainWindow.webContents.send(CHANNELS.theme, nativeTheme.shouldUseDarkColors);
   });
 
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     try {
       mkdirSync(dir, { recursive: true });
       db = openDb(paths.db, { migrationsFolder: path.join(import.meta.dirname, 'drizzle') });
+      useProtoFile(path.join(import.meta.dirname, 'proto/rustplus.proto'));
     } catch (e) {
       dialog.showErrorBox(
         'rust-companion',
@@ -107,12 +129,45 @@ if (!app.requestSingleInstanceLock()) {
       app.exit(1);
       return;
     }
-    const opened = db;
+    const toFile = fileLog(paths.log);
+    const log = createLog((line) => {
+      toFile(line);
+      if (!app.isPackaged) process.stdout.write(`${line}\n`);
+    });
+    log('app', `rust-companion ${app.getVersion()} (Desktop) startet${fake ? ', Probe-Daten' : ''}`);
+    const ports = fake
+      ? await createFakePorts()
+      : {
+          auth: new FacepunchAuth(),
+          push: new FacepunchPush(),
+          relay: new FacepunchRelay(),
+          returnUrl: LOGIN_RETURN_URL,
+        };
+    const changed = () => mainWindow?.webContents.send(CHANNELS.changed);
+    const desktop = createDesktopCore({
+      db,
+      auth: ports.auth,
+      push: ports.push,
+      relay: ports.relay,
+      log,
+      onChange: changed,
+    });
+    core = desktop;
     registerBridge(ipcMain, {
-      info: () => ({ version: app.getVersion(), dataDir: dir, platform: process.platform }),
-      servers: () => listServers(opened),
+      info: () => ({ version: app.getVersion(), dataDir: dir, platform: process.platform, fake }),
+      state: () => desktop.state(),
+      link: () =>
+        desktop.link(() =>
+          mainWindow
+            ? captureLogin({ parent: mainWindow, loginUrl: ports.auth.loginUrl(), returnUrl: ports.returnUrl })
+            : Promise.resolve(null),
+        ),
+      unlink: () => desktop.unlink(),
+      useServer: (id) => desktop.useServer(id),
       trusted: (event) => !!mainWindow && (event as { sender?: unknown }).sender === mainWindow.webContents,
     });
+    desktop.start();
+    setInterval(() => desktop.tick(), TICK_MS).unref();
     createWindow();
   });
 }

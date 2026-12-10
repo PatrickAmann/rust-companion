@@ -14,6 +14,10 @@
   --bg-accent: #e3e9fb;
   --bg-neutral: #eceef1;
   --bg-warning: #fdf0d9;
+  --bg-success: #e2f4e8;
+  --text-success: #1d7a3e;
+  --text-danger: #b42318;
+  --on-fill: #ffffff;
   --fill-accent: #3d5fd6;
   --fill-success: #2f9e57;
   --rust: #c4562a;
@@ -34,6 +38,9 @@
     --bg-accent: #262f55;
     --bg-neutral: #262a31;
     --bg-warning: #382b12;
+    --bg-success: #1b3424;
+    --text-success: #6fd08f;
+    --text-danger: #ff8a80;
     --fill-accent: #6b85ff;
     --fill-success: #3fb36a;
     --rust: #e0703f;
@@ -250,6 +257,10 @@ h1 {
   color: var(--text-accent);
 }
 .alertbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 9px 12px;
   border-radius: 9px;
   background: var(--bg-warning);
@@ -268,6 +279,14 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  text-align: left;
+}
+.srv:hover {
+  border-color: var(--fill-accent);
+}
+.srv:focus-visible {
+  outline: 2px solid var(--fill-accent);
+  outline-offset: 1px;
 }
 .srv.active {
   border-color: var(--fill-accent);
@@ -327,4 +346,60 @@ h1 {
     justify-content: center;
     padding: 8px 0;
   }
+}
+.alertbar b {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.alertbar.ok {
+  background: var(--bg-success);
+  color: var(--text-success);
+}
+.btn.sm {
+  padding: 3px 9px;
+  font-size: 12px;
+}
+.btn.pri {
+  background: var(--fill-accent);
+  border-color: var(--fill-accent);
+  color: var(--on-fill);
+}
+.btn.danger {
+  border-color: var(--text-danger);
+  color: var(--text-danger);
+}
+.btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ok {
+  color: var(--text-success);
+}
+.warn {
+  color: var(--text-warning);
+}
+h2 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 10px;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 640px;
+}
+.acts {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 12px 0 8px;
+}
+.kv.wide {
+  gap: 5px 16px;
+  font-size: 13px;
+}
+.sel {
+  user-select: text;
+  overflow-wrap: anywhere;
 }

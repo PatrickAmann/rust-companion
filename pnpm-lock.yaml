@@ -59,9 +59,18 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@liamcottle/push-receiver':
+        specifier: 0.0.4
+        version: 0.0.4
       better-sqlite3:
         specifier: 13.0.3
         version: 13.0.3
+      protobufjs:
+        specifier: 8.8.1
+        version: 8.8.1
+      ws:
+        specifier: 8.23.1
+        version: 8.23.1
     devDependencies:
       '@rust-companion/core':
         specifier: workspace:*

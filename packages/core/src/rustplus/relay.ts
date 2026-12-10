@@ -13,14 +13,33 @@ const PING_MS = 30_000;
 const PONG_MS = 10_000;
 
 // src/rustplus/relay.ts und dist/rustplus/relay.js liegen gleich tief: ../../proto
-const protoFile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../proto/rustplus.proto');
-// Facepunch sendet nicht mehr jedes proto2-`required`-Feld (z. B. AppInfo.queuedPlayers): alles optional lesen
-const root = protobuf.parse(readFileSync(protoFile, 'utf8').replace(/\brequired\b/g, 'optional')).root;
-const AppRequest = root.lookupType('rustplus.AppRequest');
-const AppMessage = root.lookupType('rustplus.AppMessage');
+const defaultProtoFile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../proto/rustplus.proto');
+
+interface Codec {
+  AppRequest: protobuf.Type;
+  AppMessage: protobuf.Type;
+}
+
+function load(file: string): Codec {
+  // Facepunch sendet nicht mehr jedes proto2-`required`-Feld (z. B. AppInfo.queuedPlayers): alles optional lesen
+  const root = protobuf.parse(readFileSync(file, 'utf8').replace(/\brequired\b/g, 'optional')).root;
+  return { AppRequest: root.lookupType('rustplus.AppRequest'), AppMessage: root.lookupType('rustplus.AppMessage') };
+}
+
+let loaded: Codec | undefined;
+const codec = (): Codec => (loaded ??= load(defaultProtoFile));
+
+/**
+ * Legt die Protobuf-Datei fest. Nur nötig, wenn der Kern gebündelt läuft und `proto/` nicht neben ihm liegt
+ * (Desktop-App); vor der ersten Nutzung aufrufen. Wirft, wenn die Datei fehlt oder nicht lesbar ist.
+ */
+export function useProtoFile(file: string): void {
+  loaded = load(file);
+}
 
 /** Kodiert einen `AppRequest` (`seq`, `playerId`, `playerToken` und die Anfrage, z. B. `{ getInfo: {} }`). */
 export function encodeRequest(request: Record<string, unknown>): Uint8Array {
+  const { AppRequest } = codec();
   return AppRequest.encode(AppRequest.fromObject(request)).finish();
 }
 
@@ -29,6 +48,7 @@ export function decodeMessage(data: Uint8Array): {
   response?: Record<string, unknown>;
   broadcast?: Record<string, unknown>;
 } {
+  const { AppMessage } = codec();
   return AppMessage.toObject(AppMessage.decode(data), { longs: String, enums: String, defaults: false });
 }
 

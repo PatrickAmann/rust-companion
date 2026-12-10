@@ -15,7 +15,9 @@ import {
   type Icon,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
-import type { AppInfo, ServerSummary } from '../shared/api.js';
+import type { AppInfo, AppState } from '../shared/api.js';
+
+const POLL_MS = 3_000;
 
 type ViewId = 'servers' | 'overview' | 'map' | 'minimap' | 'devices' | 'alarms' | 'stats' | 'tracker' | 'settings';
 
@@ -55,51 +57,230 @@ function NavButton(props: { item: NavItem; current: ViewId; onSelect: (id: ViewI
   );
 }
 
-function ServersView(props: { servers: ServerSummary[] | undefined; error: string | undefined; reload: () => void }) {
-  const { servers, error, reload } = props;
+const DATE = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+
+interface Actions {
+  link: () => void;
+  unlink: () => void;
+  useServer: (id: number) => void;
+  reload: () => void;
+}
+
+function Notice(props: { notice: Notice | undefined }) {
+  if (!props.notice) return null;
+  return (
+    <div className={`alertbar${props.notice.ok ? ' ok' : ''}`} role="status" data-testid="notice">
+      {props.notice.text}
+    </div>
+  );
+}
+
+interface Notice {
+  ok: boolean;
+  text: string;
+}
+
+function ServersView(props: {
+  state: AppState | undefined;
+  error: string | undefined;
+  notice: Notice | undefined;
+  actions: Actions;
+}) {
+  const { state, error, notice, actions } = props;
+  const account = state?.account;
+  const linking = state?.linking ?? false;
   return (
     <section data-testid="view-servers">
       <div className="head">
         <div>
           <h1>Deine Server</h1>
-          <div className="sub">Alle Server, die du über Rust+ gekoppelt hast.</div>
+          <div className="sub">
+            Alle Server, die du über Rust+ gekoppelt hast. Ein Klick macht einen Server zum aktiven.
+          </div>
         </div>
-        <button type="button" className="btn" onClick={reload}>
+        <button type="button" className="btn" onClick={actions.reload}>
           <IconRefresh size={16} stroke={1.75} aria-hidden="true" />
           Aktualisieren
         </button>
       </div>
       {error && (
         <div className="alertbar" role="alert">
-          Die Serverliste konnte nicht gelesen werden: {error}
+          Der Zustand konnte nicht gelesen werden: {error}
+        </div>
+      )}
+      <Notice notice={notice} />
+      {account && account.status === 'expired' && (
+        <div className="alertbar" data-testid="expiry">
+          <span>
+            <b>Die Rust+-Kopplung von {account.steamName} ist abgelaufen.</b> Ohne sie kommen keine Daten und keine
+            Pairings an.
+          </span>
+          <button type="button" className="btn sm" onClick={actions.link} disabled={linking}>
+            Neu koppeln
+          </button>
+        </div>
+      )}
+      {account && account.expiresSoon && (
+        <div className="alertbar" data-testid="expiry">
+          <span>
+            <b>
+              Die Rust+-Kopplung von {account.steamName} läuft am {DATE.format(account.expiresAt)} ab.
+            </b>{' '}
+            Erneuern öffnet die Steam-Anmeldung im App-Fenster.
+          </span>
+          <button type="button" className="btn sm" onClick={actions.link} disabled={linking}>
+            Erneuern
+          </button>
         </div>
       )}
       <div className="srvgrid">
-        {servers?.map((s) => (
-          <div key={s.id} className={`panel srv${s.active ? ' active' : ''}`} data-testid="server">
+        {state?.servers.map((s) => (
+          <button
+            type="button"
+            key={s.id}
+            className={`panel srv${s.active ? ' active' : ''}`}
+            data-testid="server"
+            aria-pressed={s.active}
+            onClick={() => (s.active ? undefined : actions.useServer(s.id))}
+          >
             <div className="name">{s.name}</div>
             <div className="kv">
               <span>Geräte</span>
               <span>{s.devices}</span>
-              <span>Accounts</span>
-              <span>{s.accounts}</span>
+              {s.active ? (
+                <>
+                  <span>Verbindung</span>
+                  <span className={state.connection.connected ? 'ok' : 'warn'} data-testid="connection">
+                    {state.connection.text}
+                  </span>
+                </>
+              ) : null}
             </div>
-            {s.active ? (
-              <div>
-                <span className="badge acc">Aktiver Server</span>
-              </div>
-            ) : null}
-          </div>
+            <div>
+              {s.active ? <span className="badge acc">Aktiver Server</span> : <span className="badge">Auswählen</span>}
+            </div>
+          </button>
         ))}
         <div className="panel newsrv" data-testid="pair-hint">
           <IconLinkPlus size={28} stroke={1.5} aria-hidden="true" />
-          <div className="newsrv-title">Server koppeln</div>
-          <div className="k">
-            Im Spiel: ESC → Rust+ → „Pair with server“.
-            <br />
-            Der Server erscheint hier automatisch.
+          {account ? (
+            <>
+              <div className="newsrv-title">Server koppeln</div>
+              <div className="k">
+                Im Spiel: ESC → Rust+ → „Pair with server“.
+                <br />
+                Der Server erscheint hier automatisch.
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="newsrv-title">Rust+-Account koppeln</div>
+              <div className="k">
+                Melde dich einmal mit Steam an. Danach erscheinen deine Server hier, und neue Pairings aus dem Spiel
+                kommen automatisch an.
+              </div>
+              <button type="button" className="btn pri" onClick={actions.link} disabled={linking} data-testid="link">
+                {linking ? 'Anmeldung läuft …' : 'Mit Steam anmelden'}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function SettingsView(props: {
+  state: AppState | undefined;
+  info: AppInfo | undefined;
+  notice: Notice | undefined;
+  actions: Actions;
+}) {
+  const { state, info, notice, actions } = props;
+  const account = state?.account;
+  const linking = state?.linking ?? false;
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <section data-testid="view-settings">
+      <div className="head">
+        <div>
+          <h1>Einstellungen</h1>
+          <div className="sub">Gelten für diesen PC. Die Daten liegen im Ordner neben der App.</div>
+        </div>
+      </div>
+      <Notice notice={notice} />
+      <div className="stack">
+        <div className="panel" data-testid="account">
+          <h2>Rust+-Account</h2>
+          {account ? (
+            <>
+              <div className="kv wide">
+                <span>Steam-Name</span>
+                <span data-testid="account-name">{account.steamName}</span>
+                <span>SteamID</span>
+                <span>{account.steamId}</span>
+                <span>Kopplung</span>
+                <span className={account.status === 'expired' || account.expiresSoon ? 'warn' : undefined}>
+                  {account.status === 'expired' ? 'abgelaufen' : `gültig bis ${DATE.format(account.expiresAt)}`}
+                </span>
+              </div>
+              <div className="acts">
+                <button type="button" className="btn pri" onClick={actions.link} disabled={linking}>
+                  {linking ? 'Anmeldung läuft …' : 'Erneuern'}
+                </button>
+                {confirm ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn danger"
+                      data-testid="unlink-confirm"
+                      onClick={() => {
+                        setConfirm(false);
+                        actions.unlink();
+                      }}
+                    >
+                      Wirklich entfernen
+                    </button>
+                    <button type="button" className="btn" onClick={() => setConfirm(false)}>
+                      Abbrechen
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="btn" data-testid="unlink" onClick={() => setConfirm(true)}>
+                    Entfernen
+                  </button>
+                )}
+              </div>
+              <div className="m">
+                Entfernen löscht Token und Zugangsdaten von diesem PC und meldet den Push-Empfang bei Facepunch ab. Die
+                Liste der Server bleibt.
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="k">Kein Account gekoppelt.</div>
+              <div className="acts">
+                <button type="button" className="btn pri" onClick={actions.link} disabled={linking}>
+                  {linking ? 'Anmeldung läuft …' : 'Mit Steam anmelden'}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+        <div className="panel">
+          <h2>Über</h2>
+          <div className="kv wide">
+            <span>Version</span>
+            <span>{info?.version ?? '…'}</span>
+            <span>Datenordner</span>
+            <span className="sel">{info?.dataDir ?? '…'}</span>
+            {info?.fake ? (
+              <>
+                <span>Modus</span>
+                <span className="warn">Probe-Daten (kein Facepunch)</span>
+              </>
+            ) : null}
           </div>
-          <div className="m">Die Kopplung in der App kommt mit dem nächsten Schritt.</div>
         </div>
       </div>
     </section>
@@ -126,14 +307,15 @@ function Placeholder(props: { title: string }) {
 export function App() {
   const [view, setView] = useState<ViewId>('servers');
   const [info, setInfo] = useState<AppInfo>();
-  const [servers, setServers] = useState<ServerSummary[]>();
+  const [state, setState] = useState<AppState>();
   const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<Notice>();
 
   const reload = useCallback(() => {
     window.rc
-      .servers()
-      .then((list) => {
-        setServers(list);
+      .state()
+      .then((s) => {
+        setState(s);
         setError(undefined);
       })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
@@ -142,10 +324,45 @@ export function App() {
   useEffect(() => {
     window.rc.info().then(setInfo, () => undefined);
     reload();
+    const off = window.rc.onChanged(reload);
+    // Der Stand der Verbindung ändert sich ohne Meldung (Abbruch, neuer Versuch): regelmäßig nachsehen
+    const timer = setInterval(reload, POLL_MS);
+    return () => {
+      off();
+      clearInterval(timer);
+    };
   }, [reload]);
 
-  const active = servers?.find((s) => s.active);
+  const fail = (e: unknown) => setNotice({ ok: false, text: e instanceof Error ? e.message : String(e) });
+  const actions: Actions = {
+    reload,
+    link: () => {
+      setNotice(undefined);
+      window.rc
+        .link()
+        .then((r) => {
+          if (r.ok) setNotice({ ok: true, text: `Gekoppelt: ${r.steamName}, gültig bis ${DATE.format(r.expiresAt)}` });
+          else if (r.reason !== 'cancelled') setNotice({ ok: false, text: r.text });
+        }, fail)
+        .finally(reload);
+    },
+    unlink: () => {
+      window.rc
+        .unlink()
+        .then((removed) => setNotice(removed ? { ok: true, text: 'Kopplung entfernt.' } : undefined), fail)
+        .finally(reload);
+    },
+    useServer: (id) => {
+      window.rc.useServer(id).catch(fail).finally(reload);
+    },
+  };
+
+  const active = state?.servers.find((s) => s.active);
   const current = ALL_NAV.find((n) => n.id === view) ?? SERVER_NAV;
+  const select = (id: ViewId) => {
+    setNotice(undefined);
+    setView(id);
+  };
 
   return (
     <div className="win">
@@ -153,21 +370,21 @@ export function App() {
         <div className="logo">
           <span className="dot">R</span>rust-companion
         </div>
-        <button type="button" className="srvchip" onClick={() => setView('servers')} data-testid="server-chip">
-          <span className={`led${active ? '' : ' off'}`} />
+        <button type="button" className="srvchip" onClick={() => select('servers')} data-testid="server-chip">
+          <span className={`led${active && state?.connection.connected ? '' : ' off'}`} />
           <span className="n">{active ? active.name : 'Kein Server gekoppelt'}</span>
           <IconChevronDown size={14} stroke={1.75} aria-hidden="true" />
         </button>
       </header>
       <div className="app">
         <nav aria-label="Bereiche">
-          <NavButton item={SERVER_NAV} current={view} onSelect={setView} />
+          <NavButton item={SERVER_NAV} current={view} onSelect={select} />
           <div className="grp">Aktiver Server</div>
           {ACTIVE_NAV.map((item) => (
-            <NavButton key={item.id} item={item} current={view} onSelect={setView} />
+            <NavButton key={item.id} item={item} current={view} onSelect={select} />
           ))}
           <div className="foot">
-            <NavButton item={SETTINGS_NAV} current={view} onSelect={setView} />
+            <NavButton item={SETTINGS_NAV} current={view} onSelect={select} />
             {info && (
               <div className="version" title={info.dataDir} data-testid="version">
                 Version {info.version}
@@ -177,7 +394,9 @@ export function App() {
         </nav>
         <main className="content">
           {view === 'servers' ? (
-            <ServersView servers={servers} error={error} reload={reload} />
+            <ServersView state={state} error={error} notice={notice} actions={actions} />
+          ) : view === 'settings' ? (
+            <SettingsView state={state} info={info} notice={notice} actions={actions} />
           ) : (
             <Placeholder title={current.label} />
           )}

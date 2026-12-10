@@ -11,28 +11,33 @@ const devCsp = (): Plugin => ({
   transformIndexHtml: (html) => html.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'"),
 });
 
-// Die Migrationen des Kerns liegen neben dem gebündelten Hauptprozess (out/main/drizzle).
-const migrations = (): Plugin => ({
-  name: 'rc-migrations',
+// Migrationen und Protobuf-Datei des Kerns liegen neben dem gebündelten Hauptprozess (out/main/drizzle, out/main/proto).
+const coreFiles = (): Plugin => ({
+  name: 'rc-core-files',
   closeBundle() {
-    cpSync(
-      path.resolve(import.meta.dirname, '../../packages/core/drizzle'),
-      path.resolve(import.meta.dirname, 'out/main/drizzle'),
-      {
-        recursive: true,
-      },
-    );
+    for (const dir of ['drizzle', 'proto']) {
+      cpSync(
+        path.resolve(import.meta.dirname, '../../packages/core', dir),
+        path.resolve(import.meta.dirname, 'out/main', dir),
+        { recursive: true },
+      );
+    }
   },
 });
 
-// Hauptprozess und Preload sind vollständig gebündelt (Kern und drizzle-orm eingeschlossen). Extern bleiben nur
-// electron und das native Modul better-sqlite3 (echte Abhängigkeit, die .node-Datei liegt außerhalb des asar).
+// Hauptprozess und Preload sind gebündelt (Kern und drizzle-orm eingeschlossen). Extern bleiben electron und,
+// als echte Abhängigkeiten des Pakets, was zur Laufzeit geladen wird: better-sqlite3 (natives Modul, .node außerhalb
+// des asar), @liamcottle/push-receiver (per createRequire, bringt eigene .proto-Dateien mit), protobufjs und ws.
+const RUNTIME = ['better-sqlite3', '@liamcottle/push-receiver', 'protobufjs', 'ws'];
 export default defineConfig({
   main: {
-    plugins: [migrations()],
+    plugins: [coreFiles()],
     build: {
       externalizeDeps: false,
-      rollupOptions: { input: { index: 'src/main/index.ts' }, external: ['better-sqlite3'] },
+      rollupOptions: {
+        input: { index: 'src/main/index.ts' },
+        external: RUNTIME.flatMap((name) => [name, new RegExp(`^${name}/`)]),
+      },
     },
   },
   preload: {

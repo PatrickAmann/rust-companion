@@ -108,6 +108,8 @@ export interface Launched {
   cdp: Cdp;
   child: ChildProcess;
   output: () => string;
+  /** Verbindet sich mit einem weiteren Fenster, dessen Adresse `urlPart` enthält (z. B. das Login-Fenster) */
+  attach: (urlPart: string) => Promise<Cdp>;
   /** Beendet die App und wartet auf das Prozessende */
   stop: () => Promise<void>;
 }
@@ -120,6 +122,7 @@ export async function launchDesktop(opts: {
   dataDir?: string;
   /** Gepackte App (Exe) statt `apps/desktop/out` mit dem installierten Electron */
   packagedApp?: string;
+  env?: Record<string, string>;
 }): Promise<Launched> {
   const bin = opts.packagedApp ?? electronBinary();
   if (!bin) throw new Error('Electron ist nicht installiert');
@@ -127,6 +130,8 @@ export async function launchDesktop(opts: {
     ...process.env,
     ELECTRON_OZONE_PLATFORM_HINT: 'x11',
   };
+  delete env.RC_DESKTOP_FAKE;
+  Object.assign(env, opts.env);
   if (opts.display) env.DISPLAY = opts.display;
   if (opts.dataDir) env.RC_DESKTOP_DATA = opts.dataDir;
   else delete env.RC_DESKTOP_DATA;
@@ -168,13 +173,43 @@ export async function launchDesktop(opts: {
       if (Date.now() - t0 > 30_000) throw new Error(`kein Fenster\n${out.slice(-2000)}`);
       await sleep(200);
     }
-    const ws = new WebSocket(target);
-    await new Promise<void>((resolve, reject) => {
-      ws.addEventListener('open', () => resolve());
-      ws.addEventListener('error', () => reject(new Error('CDP-Verbindung fehlgeschlagen')));
-    });
-    const cdp = new Cdp(ws);
-    return { cdp, child, output: () => out, stop: async () => (cdp.close(), stop()) };
+    const open = async (url: string) => {
+      const ws = new WebSocket(url);
+      await new Promise<void>((resolve, reject) => {
+        ws.addEventListener('open', () => resolve());
+        ws.addEventListener('error', () => reject(new Error('CDP-Verbindung fehlgeschlagen')));
+      });
+      return new Cdp(ws);
+    };
+    const cdp = await open(target);
+    const others: Cdp[] = [];
+    const attach = async (urlPart: string) => {
+      const t1 = Date.now();
+      for (;;) {
+        const list = await fetch(`http://127.0.0.1:${port}/json/list`)
+          .then((r) => r.json() as Promise<{ type: string; url: string; webSocketDebuggerUrl: string }[]>)
+          .catch(() => []);
+        const found = list.find((t) => t.type === 'page' && t.url.includes(urlPart));
+        if (found) {
+          const other = await open(found.webSocketDebuggerUrl);
+          others.push(other);
+          return other;
+        }
+        if (Date.now() - t1 > 15_000) throw new Error(`kein Fenster mit ${urlPart}`);
+        await sleep(100);
+      }
+    };
+    return {
+      cdp,
+      child,
+      output: () => out,
+      attach,
+      stop: async () => {
+        for (const o of others) o.close();
+        cdp.close();
+        await stop();
+      },
+    };
   } catch (e) {
     await stop();
     throw e;

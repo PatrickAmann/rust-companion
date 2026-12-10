@@ -11,12 +11,15 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.web.json",
     "dist:win": "electron-vite build && electron-builder --win zip",
     "dist:linux": "electron-vite build && electron-builder --linux dir"
   },
   "dependencies": {
-    "better-sqlite3": "13.0.3"
+    "@liamcottle/push-receiver": "0.0.4",
+    "better-sqlite3": "13.0.3",
+    "protobufjs": "8.8.1",
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@rust-companion/core": "workspace:*",

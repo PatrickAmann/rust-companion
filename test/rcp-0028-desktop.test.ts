@@ -37,6 +37,7 @@ describe('RCP-0028 Datenordner', () => {
   it('[AK portabel] Datenbank und Electron-Profil liegen im Datenordner', () => {
     expect(dataPaths('/d')).toEqual({
       db: path.join('/d', 'rust-companion.sqlite'),
+      log: path.join('/d', 'rust-companion.log'),
       profile: path.join('/d', 'electron'),
     });
   });
@@ -98,33 +99,62 @@ describe('RCP-0028 Datenbank des Kerns mit eigenem Migrationsordner', () => {
 });
 
 describe('RCP-0028 Brücke', () => {
+  const state = {
+    account: null,
+    servers: [],
+    connection: { connected: false, text: 'kein Server gekoppelt' },
+    linking: false,
+  };
   function setup(trusted: boolean) {
     const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+    const used: number[] = [];
     registerBridge(
       { handle: (channel, listener) => void handlers.set(channel, listener) },
       {
-        info: () => ({ version: '1.2.3', dataDir: '/d', platform: 'win32' }),
-        servers: () => [{ id: 1, relayId: 'r', name: 'S', devices: 0, accounts: 0, active: true }],
+        info: () => ({ version: '1.2.3', dataDir: '/d', platform: 'win32', fake: false }),
+        state: () => state,
+        link: async () => ({ ok: false, reason: 'cancelled', text: 'Kopplung abgebrochen.' }),
+        unlink: async () => true,
+        useServer: (id) => (used.push(id), true),
         trusted: () => trusted,
       },
     );
-    return handlers;
+    return { handlers, used };
   }
 
-  it('[AK Brücke] genau die Kanäle für Info und Serverliste', () => {
-    expect([...setup(true).keys()].sort()).toEqual([CHANNELS.info, CHANNELS.servers].sort());
+  it('[AK Brücke] genau die Kanäle der Brücke (RCP-0029: Zustand, Koppeln, Entfernen, Server wählen)', () => {
+    expect([...setup(true).handlers.keys()].sort()).toEqual(
+      [CHANNELS.info, CHANNELS.state, CHANNELS.link, CHANNELS.unlink, CHANNELS.useServer].sort(),
+    );
   });
 
-  it('[AK Brücke] beantwortet Aufrufe aus dem eigenen Fenster', () => {
-    const h = setup(true);
-    expect(h.get(CHANNELS.info)!({})).toEqual({ version: '1.2.3', dataDir: '/d', platform: 'win32' });
-    expect(h.get(CHANNELS.servers)!({})).toHaveLength(1);
+  it('[AK Brücke] beantwortet Aufrufe aus dem eigenen Fenster', async () => {
+    const { handlers, used } = setup(true);
+    expect(handlers.get(CHANNELS.info)!({})).toEqual({
+      version: '1.2.3',
+      dataDir: '/d',
+      platform: 'win32',
+      fake: false,
+    });
+    expect(handlers.get(CHANNELS.state)!({})).toBe(state);
+    expect(await handlers.get(CHANNELS.unlink)!({})).toBe(true);
+    expect(handlers.get(CHANNELS.useServer)!({}, 3)).toBe(true);
+    expect(used).toEqual([3]);
+  });
+
+  it('[AK Brücke] Server wählen nimmt nur ganze Zahlen', () => {
+    const { handlers, used } = setup(true);
+    for (const bad of ['3', 1.5, null, undefined, {}, Number.NaN])
+      expect(handlers.get(CHANNELS.useServer)!({}, bad)).toBe(false);
+    expect(used).toEqual([]);
   });
 
   it('[AK Brücke] lehnt Aufrufe von anderswo ab', () => {
-    const h = setup(false);
-    expect(() => h.get(CHANNELS.info)!({})).toThrow('Aufruf nicht erlaubt');
-    expect(() => h.get(CHANNELS.servers)!({})).toThrow('Aufruf nicht erlaubt');
+    const { handlers, used } = setup(false);
+    for (const channel of [CHANNELS.info, CHANNELS.state, CHANNELS.link, CHANNELS.unlink, CHANNELS.useServer]) {
+      expect(() => handlers.get(channel)!({}, 1)).toThrow('Aufruf nicht erlaubt');
+    }
+    expect(used).toEqual([]);
   });
 });
 

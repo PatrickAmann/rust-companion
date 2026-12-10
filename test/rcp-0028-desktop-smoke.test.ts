@@ -1,6 +1,6 @@
 // RCP-0028: Rauchtest der gebauten Desktop-App (apps/desktop/out) in einem versteckten Display.
 // Läuft nur unter Linux mit installiertem Electron und einem Xvfb; sonst übersprungen (kein Fenster auf dem Bildschirm).
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -37,9 +37,10 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
   });
 
-  const start = (dataDir?: string) => launchDesktop({ display: display?.display, dataDir, packagedApp });
-  async function launch(dataDir?: string) {
-    const app = await start(dataDir);
+  const start = (dataDir?: string, env?: Record<string, string>) =>
+    launchDesktop({ display: display?.display, dataDir, packagedApp, env });
+  async function launch(dataDir?: string, env?: Record<string, string>) {
+    const app = await start(dataDir, env);
     apps.push(app);
     await app.cdp.waitFor('!!document.querySelector("[data-testid=view-servers]")', 'Ansicht Server');
     return app;
@@ -57,7 +58,9 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(await cdp.eval('document.querySelectorAll("nav button").length')).toBe(9);
     expect(await cdp.eval('document.querySelector("nav button.on").dataset.view')).toBe('servers');
     expect(await cdp.eval('document.querySelectorAll("[data-testid=server]").length')).toBe(0);
-    expect(await cdp.eval('document.querySelector("[data-testid=pair-hint]").innerText')).toContain('Server koppeln');
+    expect(await cdp.eval('document.querySelector("[data-testid=pair-hint]").innerText')).toContain(
+      'Rust+-Account koppeln',
+    );
     expect(await cdp.eval('document.querySelector("[data-testid=server-chip]").innerText')).toContain(
       'Kein Server gekoppelt',
     );
@@ -68,10 +71,11 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     // portabel: Datenbank und Electron-Profil liegen im Datenordner
     expect(existsSync(path.join(dataDir, 'rust-companion.sqlite'))).toBe(true);
     expect(existsSync(path.join(dataDir, 'electron'))).toBe(true);
+    expect(existsSync(path.join(dataDir, 'rust-companion.log'))).toBe(true);
     // Sandbox der Oberfläche: kein Node, nur die Brücke
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
-    ).toBe('undefined,undefined,info|onTheme|servers');
+    ).toBe('undefined,undefined,info|link|onChanged|onTheme|state|unlink|useServer');
   }, 60_000);
 
   it('[AK Server] gekoppelte Server aus der Datenbank des Kerns; andere Bereiche zeigen den Platzhalter', async () => {
@@ -112,6 +116,74 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     await launch(dataDir);
     await expect(start(dataDir)).rejects.toThrow(/App beendet/);
   }, 60_000);
+
+  // RCP-0029: Kopplung gegen die eingebauten Probe-Daten (nur ungepackt, kein Netz nach außen)
+  it.skipIf(!!packagedApp)(
+    '[RCP-0029 Koppeln] Login-Fenster, Rücksprung, Account, Pairing aus dem Push, Verbindung, Entfernen',
+    async () => {
+      const dataDir = tmp();
+      const app = await launch(dataDir, { RC_DESKTOP_FAKE: '1' });
+      const { cdp } = app;
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      expect(await cdp.eval('window.rc.info().then((i) => i.fake)')).toBe(true);
+
+      await cdp.eval('document.querySelector("[data-testid=link]").click()');
+      const login = await app.attach('/login');
+      await login.waitFor('document.readyState === "complete"', 'Login-Fenster geladen');
+      // das Login-Fenster hat weder die Brücke noch Node
+      expect(await login.eval('typeof window.rc + "," + typeof require + "," + typeof process')).toBe(
+        'undefined,undefined,undefined',
+      );
+      await cdp.waitFor('document.querySelector("[data-testid=link]")?.disabled === true', 'Knopf gesperrt');
+      await login.waitFor('!!document.querySelector("#login")', 'Probe-Anmeldeseite');
+      await login.eval('document.querySelector("#login").click()');
+
+      await cdp.waitFor('!!document.querySelector("[data-testid=notice]")', 'Meldung');
+      expect(await text('[data-testid=notice]')).toMatch(/^Gekoppelt: Probe-Spieler, gültig bis \d{2}\.\d{2}\.\d{4}$/);
+      // der Server kommt als Pairing-Push kurz danach, ohne Neustart
+      await cdp.waitFor('document.querySelectorAll("[data-testid=server]").length === 1', 'Server aus dem Push');
+      expect(await text('[data-testid=server] .name')).toBe('Probe-Server | Solo/Duo | Monthly');
+      await cdp.waitFor('document.querySelector("[data-testid=connection]")?.innerText === "verbunden"', 'verbunden');
+      expect(await text('[data-testid=server-chip]')).toContain('Probe-Server');
+      expect(await text('[data-testid=pair-hint]')).toContain('Server koppeln');
+
+      await cdp.eval('document.querySelector("nav button[data-view=settings]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=account-name]")', 'Account in den Einstellungen');
+      expect(await text('[data-testid=account-name]')).toBe('Probe-Spieler');
+      expect(await text('[data-testid=view-settings]')).toContain('Probe-Daten');
+
+      // Geheimnisse: weder in der Oberfläche noch im Log
+      const state = await cdp.eval<string>('window.rc.state().then((s) => JSON.stringify(s))');
+      const log = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(state + log).not.toContain('probe-token');
+      expect(log).toContain('gekoppelt');
+
+      await cdp.eval('document.querySelector("[data-testid=unlink]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=unlink-confirm]")', 'Rückfrage');
+      await cdp.eval('document.querySelector("[data-testid=unlink-confirm]").click()');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=notice]")?.innerText === "Kopplung entfernt."',
+        'entfernt',
+      );
+      expect(await text('[data-testid=account]')).toContain('Kein Account gekoppelt');
+    },
+    60_000,
+  );
+
+  it.skipIf(!!packagedApp)(
+    '[RCP-0029 Abbruch] geschlossenes Login-Fenster: keine Kopplung, Knopf wieder frei',
+    async () => {
+      const app = await launch(tmp(), { RC_DESKTOP_FAKE: '1' });
+      const { cdp } = app;
+      await cdp.eval('document.querySelector("[data-testid=link]").click()');
+      const login = await app.attach('/login');
+      await login.eval('window.close()').catch(() => undefined);
+      await cdp.waitFor('document.querySelector("[data-testid=link]")?.disabled === false', 'Knopf wieder frei');
+      expect(await cdp.eval('window.rc.state().then((s) => s.account)')).toBe(null);
+      expect(await cdp.eval('!!document.querySelector("[data-testid=notice]")')).toBe(false);
+    },
+    60_000,
+  );
 
   it.skipIf(!packagedApp)(
     '[AK portabel] gepackt und ohne RC_DESKTOP_DATA: Daten im Ordner `data` neben der Exe',

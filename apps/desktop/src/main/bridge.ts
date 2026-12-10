@@ -1,4 +1,4 @@
-import { CHANNELS, type AppInfo, type ServerSummary } from '../shared/api.js';
+import { CHANNELS, type AppInfo, type AppState, type LinkResult } from '../shared/api.js';
 
 /** Der Teil von `ipcMain`, den die Brücke braucht */
 export interface IpcLike {
@@ -7,7 +7,10 @@ export interface IpcLike {
 
 export interface BridgeDeps {
   info: () => AppInfo;
-  servers: () => ServerSummary[];
+  state: () => AppState;
+  link: () => Promise<LinkResult>;
+  unlink: () => Promise<boolean>;
+  useServer: (id: number) => boolean;
   /** Nur Aufrufe aus dem eigenen Fenster werden beantwortet */
   trusted: (event: unknown) => boolean;
 }
@@ -15,11 +18,17 @@ export interface BridgeDeps {
 /** Meldet die Anfragen der Oberfläche an. Antworten enthalten keine Geheimnisse. */
 export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
   const guard =
-    <T>(fn: () => T) =>
-    (event: unknown): T => {
+    <T>(fn: (...args: unknown[]) => T) =>
+    (event: unknown, ...args: unknown[]): T => {
       if (!deps.trusted(event)) throw new Error('Aufruf nicht erlaubt');
-      return fn();
+      return fn(...args);
     };
   ipc.handle(CHANNELS.info, guard(deps.info));
-  ipc.handle(CHANNELS.servers, guard(deps.servers));
+  ipc.handle(CHANNELS.state, guard(deps.state));
+  ipc.handle(CHANNELS.link, guard(deps.link));
+  ipc.handle(CHANNELS.unlink, guard(deps.unlink));
+  ipc.handle(
+    CHANNELS.useServer,
+    guard((id) => (typeof id === 'number' && Number.isInteger(id) ? deps.useServer(id) : false)),
+  );
 }
