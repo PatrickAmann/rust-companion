@@ -118,7 +118,8 @@ describe.skipIf(!repo)('RCP-0016-buttons PiscordChat Button-Eingabe und Bestäti
     const got: any[] = [];
     chat.onInteraction((i) => {
       got.push(i);
-      void chat.respond(i.id, 'Gerät 1 heißt jetzt Haupttor');
+      // Die Bestätigung des Servers kann nach dem Testende kommen (Verbindung schon zu): Ablehnung abfangen
+      void chat.respond(i.id, 'Gerät 1 heißt jetzt Haupttor').catch(() => {});
     });
     const id = await chat.send(channel.id, 'Karte', { buttons: ROWS });
     const res: any = await a.c.request('interaction.press', {
@@ -136,7 +137,8 @@ describe.skipIf(!repo)('RCP-0016-buttons PiscordChat Button-Eingabe und Bestäti
     const got: any[] = [];
     chat.onInteraction((i) => {
       got.push(i);
-      void chat.respond(i.id, 'Gerät 1 (Tor) entfernt');
+      // Die Bestätigung des Servers kann nach dem Testende kommen (Verbindung schon zu): Ablehnung abfangen
+      void chat.respond(i.id, 'Gerät 1 (Tor) entfernt').catch(() => {});
     });
     const id = await chat.send(channel.id, 'Karte', { buttons: ROWS });
     const res: any = await a.c.request('interaction.press', {
