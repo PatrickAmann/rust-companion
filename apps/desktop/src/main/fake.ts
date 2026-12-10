@@ -15,6 +15,14 @@ export const FAKE_CODE = 'probe-code-0123456789-abcdef';
 export const FAKE_STEAM_ID = '76561190000000001';
 export const FAKE_SERVER = 'Probe-Server | Solo/Duo | Monthly';
 const DAY_MS = 24 * 3_600_000;
+/** Probe-Geräte: Entity-IDs, Art (`AppEntityType`) und Name der Kopplung */
+export const FAKE_DEVICES = [
+  { entityId: '4711', entityType: 1, entityName: 'Licht Base' },
+  { entityId: '4712', entityType: 2, entityName: 'Alarm Kern' },
+  { entityId: '4713', entityType: 3, entityName: 'Haupt-TC' },
+  // im Spiel zerstört: Rust+ antwortet mit einem Fehler
+  { entityId: '4714', entityType: 1, entityName: 'Tor alt' },
+] as const;
 
 const LOGIN_PAGE = `<!doctype html><html lang="de"><meta charset="utf-8"><title>Probe-Anmeldung</title>
 <body style="font:14px system-ui;padding:32px;background:#16181c;color:#eceef1">
@@ -67,13 +75,41 @@ export async function createFakePorts(opts: { now?: () => number; pushDelayMs?: 
     register: async () => ({ probe: true }),
     unregister: async () => {},
     async listen(_creds, _opts, onPush) {
-      // wie ein Pairing im Spiel kurz nach der Kopplung: ein Server und ein Gerät
+      // wie Pairings im Spiel kurz nach der Kopplung: ein Server und seine Geräte
       const timer = setTimeout(() => {
         onPush(pairing('probe-push-1', { type: 'server', playerId: FAKE_STEAM_ID, playerToken: '12345' }));
-        onPush(pairing('probe-push-2', { type: 'entity', entityId: '4711', entityType: 1, entityName: 'Licht Base' }));
+        FAKE_DEVICES.forEach((d, i) => onPush(pairing(`probe-push-${i + 2}`, { type: 'entity', ...d })));
       }, opts.pushDelayMs ?? 600);
       return { stop: async () => clearTimeout(timer) };
     },
+  };
+
+  /** Zustand des Schalters; bleibt über Verbindungen hinweg */
+  let light = false;
+  /** Upkeep des Probe-TC: 7 h 40 min ab Start */
+  const upkeepUntil = Math.floor((now() + (7 * 60 + 40) * 60_000) / 1000);
+  const entity = (id: number): Record<string, unknown> => {
+    if (id === 4711) return { type: 1, payload: { value: light } };
+    if (id === 4712) return { type: 2, payload: { value: false } };
+    if (id === 4713) {
+      return {
+        type: 3,
+        payload: {
+          value: false,
+          capacity: 24,
+          hasProtection: true,
+          protectionExpiry: upkeepUntil,
+          items: [
+            { itemId: -151838493, quantity: 1000, itemIsBlueprint: false },
+            { itemId: -151838493, quantity: 3200, itemIsBlueprint: false },
+            { itemId: -2099697608, quantity: 9800, itemIsBlueprint: false },
+            { itemId: 69511070, quantity: 1100, itemIsBlueprint: false },
+            { itemId: 317398316, quantity: 38, itemIsBlueprint: false },
+          ],
+        },
+      };
+    }
+    throw new RustPlusError('UNAVAILABLE', 'Relay-Fehler: {"error":"not_found"}');
   };
 
   const relay: RustPlusRelay = {
@@ -117,6 +153,17 @@ export async function createFakePorts(opts: { now?: () => number; pushDelayMs?: 
                 ],
               },
             };
+          }
+          if ('getEntityInfo' in body) return { entityInfo: entity(Number(body.entityId)) };
+          if ('setEntityValue' in body) {
+            const id = Number(body.entityId);
+            if (id !== 4711) entity(4714);
+            light = (body.setEntityValue as { value?: unknown }).value === true;
+            // wie der Server: nach dem Schalten folgt der Broadcast mit dem neuen Zustand
+            setTimeout(() => {
+              if (!closed) events.broadcast({ entityChanged: { entityId: id, payload: { value: light } } });
+            }, 30);
+            return { success: {} };
           }
           return {};
         },

@@ -1,0 +1,373 @@
+// Geräte des aktiven Servers: Zustand über `getEntityInfo` und Broadcast `entityChanged`, Schalten, Umbenennen, Entfernen.
+// Eigene Fassung ohne Chat; Regeln wie `packages/core/src/devices.ts` (Takt, „nicht erreichbar“, Frist beim Schalten).
+import { and, asc, eq, sql } from 'drizzle-orm';
+import type { Db } from '@rust-companion/core/db/index.js';
+import { devices as deviceTable } from '@rust-companion/core/db/schema.js';
+import type { Log } from '@rust-companion/core/log.js';
+import { printable } from '@rust-companion/core/rustplus/ports.js';
+import type { ServerLink } from '@rust-companion/core/servers.js';
+import type { DeviceKind, DeviceResult, DevicesState, DeviceSummary, StorageSummary } from '../shared/api.js';
+
+/** Höchstens eine Abfrage je Gerät in dieser Zeit (wie der Geräte-Takt des Bots) */
+export const DEVICE_MS = 60_000;
+/** Frist beim Schalten und beim Nachlesen danach (wie im Bot) */
+export const SWITCH_WAIT_MS = 8_000;
+export const ALIAS_MAX = 50;
+/** Höchstzahl verschiedener Gegenstände je Storage Monitor in der Antwort */
+const ITEM_LIMIT = 100;
+const POLL_MS = 100;
+
+type Row = typeof deviceTable.$inferSelect;
+
+interface Stand {
+  value: boolean;
+  storage: StorageSummary;
+}
+
+interface Entry {
+  stand?: Stand;
+  /** Zeitpunkt des Stands (Antwort oder Broadcast) */
+  at?: number;
+  /** Zeitpunkt der letzten Abfrage; ohne Wert ist die nächste sofort fällig */
+  askedAt?: number;
+  /** Mindestens eine Abfrage ist beantwortet oder gescheitert */
+  tried: boolean;
+  unreachable: boolean;
+}
+
+const KINDS: Record<string, DeviceKind> = {
+  'Smart Switch': 'switch',
+  'Smart Alarm': 'alarm',
+  'Storage Monitor': 'storage',
+};
+
+const num = (v: unknown): number => {
+  const n = Number(v ?? 0);
+  return Number.isFinite(n) ? n : 0;
+};
+
+/** Liest `AppEntityPayload`; gleiche Gegenstände sind zusammengezählt, größte Menge zuerst */
+export function parseEntity(payload: unknown): Stand {
+  const p = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+  const raw = Array.isArray(p.items) ? (p.items as unknown[]) : [];
+  const sums = new Map<string, { itemId: number; quantity: number; blueprint: boolean }>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const i = entry as Record<string, unknown>;
+    const itemId = Math.trunc(num(i.itemId));
+    const blueprint = i.itemIsBlueprint === true;
+    const key = `${itemId}:${blueprint}`;
+    const sum = sums.get(key) ?? { itemId, quantity: 0, blueprint };
+    sum.quantity += Math.max(0, Math.trunc(num(i.quantity)));
+    sums.set(key, sum);
+  }
+  const expiry = num(p.protectionExpiry);
+  return {
+    value: p.value === true,
+    storage: {
+      items: [...sums.values()].sort((a, b) => b.quantity - a.quantity || a.itemId - b.itemId).slice(0, ITEM_LIMIT),
+      slots: raw.length,
+      capacity: Math.max(0, Math.trunc(num(p.capacity))),
+      cupboard: p.hasProtection === true || expiry > 0,
+      protectionExpiry: expiry > 0 ? expiry * 1000 : 0,
+    },
+  };
+}
+
+const isRelayError = (e: unknown) => String(e instanceof Error ? e.message : e).includes('Relay-Fehler');
+
+export interface DesktopDevices {
+  /** Geräte des aktiven Servers mit letztem Stand; stößt fällige Abfragen an, ohne auf sie zu warten */
+  read(): DevicesState;
+  /** Nach jeder neuen Verbindung: alle Geräte sind sofort fällig */
+  connected(): void;
+  /** Ein Gerät wurde gekoppelt */
+  paired(): void;
+  /** Broadcast der Verbindung zum aktiven Server (nur `entityChanged`) */
+  broadcast(b: Record<string, unknown>): void;
+  /** Alarm-Push: Smart Alarm mit diesem Kopplungsnamen wurde ausgelöst */
+  alarmed(relayId: string, name: string, at: number): void;
+  setSwitch(relayId: string, entityId: string, on: boolean): Promise<DeviceResult>;
+  rename(relayId: string, entityId: string, alias: string): DeviceResult;
+  remove(relayId: string, entityId: string): DeviceResult;
+}
+
+export function createDevices(opts: {
+  db: Db;
+  servers: ServerLink;
+  now: () => number;
+  log: Log;
+  /** Ein Stand hat sich geändert (Oberfläche neu laden) */
+  onChange: () => void;
+}): DesktopDevices {
+  const { db, servers, now, log, onChange } = opts;
+  const entries = new Map<string, Entry>();
+  /** Geräte, die gerade geschaltet werden */
+  const busy = new Set<string>();
+  let relay: string | undefined;
+  let connection: number | undefined;
+  /** Laufende Abfragerunde; gehört zu genau einer Verbindung */
+  let running: { relayId: string; connectionId: number } | undefined;
+  let again = false;
+
+  const keyOf = (relayId: string, entityId: string) => `${relayId}:${entityId}`;
+  const where = (relayId: string, entityId: string) =>
+    and(eq(deviceTable.relayId, relayId), eq(deviceTable.entityId, entityId));
+  const rowsOf = (relayId: string): Row[] =>
+    db
+      .select()
+      .from(deviceTable)
+      .where(eq(deviceTable.relayId, relayId))
+      .orderBy(asc(sql`rowid`))
+      .all();
+  const rowOf = (relayId: string, entityId: string) =>
+    db.select().from(deviceTable).where(where(relayId, entityId)).get();
+  const entryOf = (key: string): Entry => {
+    let e = entries.get(key);
+    if (!e) entries.set(key, (e = { tried: false, unreachable: false }));
+    return e;
+  };
+
+  /** Wechsel des Servers verwirft jeden Stand; eine neue Verbindung macht alle Geräte fällig */
+  function sync(): { relayId: string; name: string; connectionId: number | undefined } | undefined {
+    const active = servers.active();
+    if (active?.relayId !== relay) {
+      relay = active?.relayId;
+      connection = undefined;
+      entries.clear();
+    }
+    const id = servers.connected() ? servers.connectionId() : undefined;
+    if (id !== undefined && id !== connection) {
+      connection = id;
+      for (const e of entries.values()) e.askedAt = undefined;
+    }
+    return active && { ...active, connectionId: id };
+  }
+
+  /** Gilt die Antwort noch (gleicher Server, gleiche Verbindung)? */
+  const same = (relayId: string, connectionId: number) =>
+    servers.active()?.relayId === relayId && servers.connected() && servers.connectionId() === connectionId;
+
+  /** Antwort oder Fehler; nach 8 s (Uhr der App) `Error` */
+  function withDeadline<T>(promise: Promise<T>): Promise<T> {
+    const started = now();
+    let poll: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      poll = setInterval(() => {
+        if (now() - started >= SWITCH_WAIT_MS) reject(new Error('Zeitüberschreitung'));
+      }, POLL_MS);
+      poll.unref();
+    });
+    return Promise.race([promise, deadline]).finally(() => clearInterval(poll));
+  }
+
+  /**
+   * Fragt ein Gerät ab und liefert den neuen Stand. `Relay-Fehler` macht es „nicht erreichbar“,
+   * andere Fehler lassen den Stand stehen.
+   */
+  async function fetchOne(
+    relayId: string,
+    connectionId: number,
+    entityId: string,
+    deadline = false,
+  ): Promise<Stand | undefined> {
+    const key = keyOf(relayId, entityId);
+    entryOf(key).askedAt = now();
+    let stand: Stand | undefined;
+    let gone = false;
+    try {
+      const request = servers.request({ entityId: Number(entityId), getEntityInfo: {} });
+      const res = await (deadline ? withDeadline(request) : request);
+      stand = parseEntity((res.entityInfo as { payload?: unknown } | undefined)?.payload);
+    } catch (e) {
+      if (isRelayError(e)) gone = true;
+      else log('devices', `getEntityInfo für ${entityId} fehlgeschlagen: ${String(e)}`);
+    }
+    // inzwischen anderer Server, neue Verbindung oder Gerät entfernt: Antwort verwerfen
+    if (relay !== relayId || !same(relayId, connectionId) || !rowOf(relayId, entityId)) return undefined;
+    const entry = entryOf(key);
+    entry.tried = true;
+    if (stand) Object.assign(entry, { stand, at: now(), unreachable: false });
+    else if (gone) entry.unreachable = true;
+    onChange();
+    return stand;
+  }
+
+  /**
+   * Fragt fällige Geräte nacheinander ab; läuft für diese Verbindung schon eine Runde, folgt danach eine weitere.
+   * Eine Runde der vorigen Verbindung (wartet noch auf eine Antwort) hält die neue nicht auf.
+   */
+  function refresh(): void {
+    const active = sync();
+    if (!active || active.connectionId === undefined) return;
+    const { relayId, connectionId } = active;
+    if (running?.relayId === relayId && running.connectionId === connectionId) {
+      again = true;
+      return;
+    }
+    const t = now();
+    const due = rowsOf(relayId).filter((r) => {
+      const asked = entries.get(keyOf(relayId, r.entityId))?.askedAt;
+      return asked === undefined || t - asked >= DEVICE_MS;
+    });
+    if (due.length === 0) return;
+    const round = { relayId, connectionId };
+    running = round;
+    again = false;
+    void (async () => {
+      for (const row of due) {
+        if (!same(relayId, connectionId)) return;
+        if (busy.has(keyOf(relayId, row.entityId))) continue;
+        await fetchOne(relayId, connectionId, row.entityId);
+      }
+    })()
+      .catch((e: unknown) => log('devices', `Abfrage fehlgeschlagen: ${String(e)}`))
+      .finally(() => {
+        if (running !== round) return;
+        running = undefined;
+        if (again) {
+          again = false;
+          refresh();
+        }
+      });
+  }
+
+  function summary(row: Row, connected: boolean, connecting: boolean): DeviceSummary {
+    const key = keyOf(row.relayId, row.entityId);
+    const entry = entries.get(key);
+    const kind = KINDS[row.type] ?? 'other';
+    const stand = entry?.stand;
+    return {
+      entityId: row.entityId,
+      name: printable(row.alias ?? row.name, 60) || row.type,
+      pairedName: printable(row.name, 60),
+      type: printable(row.type, 40),
+      kind,
+      state: entry?.unreachable
+        ? 'unreachable'
+        : stand
+          ? 'ok'
+          : (connected && !entry?.tried) || connecting
+            ? 'pending'
+            : 'unknown',
+      on: stand && kind !== 'storage' ? stand.value : null,
+      at: entry?.at ?? null,
+      lastTriggered: kind === 'alarm' ? row.lastTriggered : null,
+      storage: stand && kind === 'storage' ? stand.storage : null,
+      busy: busy.has(key),
+    };
+  }
+
+  /** Prüft, dass das Gerät zum aktiven Server gehört */
+  function target(relayId: string, entityId: string): Row | undefined {
+    const active = sync();
+    return active?.relayId === relayId ? rowOf(relayId, entityId) : undefined;
+  }
+
+  const unknown: DeviceResult = { ok: false, text: 'Gerät unbekannt (anderer Server oder entfernt).' };
+
+  return {
+    read() {
+      const active = sync();
+      const connected = servers.connected();
+      const reason = connected ? 'verbunden' : servers.reason();
+      const base = { connection: { connected, text: reason } };
+      if (!active) return { ...base, server: null, relayId: null, devices: [] };
+      refresh();
+      const connecting = !connected && /verbindet$/.test(reason);
+      return {
+        ...base,
+        server: active.name,
+        relayId: active.relayId,
+        devices: rowsOf(active.relayId).map((r) => summary(r, connected, connecting)),
+      };
+    },
+    connected() {
+      refresh();
+    },
+    paired() {
+      refresh();
+      onChange();
+    },
+    broadcast(b) {
+      const changed = b.entityChanged as { entityId?: unknown; payload?: unknown } | undefined;
+      const active = sync();
+      if (!changed || !active || changed.entityId === undefined) return;
+      const row = rowOf(active.relayId, String(changed.entityId));
+      if (!row) return;
+      const entry = entryOf(keyOf(row.relayId, row.entityId));
+      const stand = parseEntity(changed.payload);
+      // Storage Monitor: nur ein vollständiger Inhalt ersetzt den Stand (sonst bliebe ein leerer Behälter stehen)
+      if (row.type === 'Storage Monitor' && stand.storage.capacity === 0) return;
+      if (row.type === 'Smart Alarm' && stand.value && entry.stand?.value !== true) {
+        db.update(deviceTable).set({ lastTriggered: now() }).where(where(row.relayId, row.entityId)).run();
+      }
+      Object.assign(entry, { stand, at: now(), unreachable: false, tried: true });
+      onChange();
+    },
+    alarmed(relayId, name, at) {
+      const hits = rowsOf(relayId).filter((r) => r.type === 'Smart Alarm' && r.name === name);
+      for (const r of hits) {
+        db.update(deviceTable).set({ lastTriggered: at }).where(where(relayId, r.entityId)).run();
+      }
+      if (hits.length > 0) onChange();
+    },
+    async setSwitch(relayId, entityId, on) {
+      const row = target(relayId, entityId);
+      if (!row) return unknown;
+      if (row.type !== 'Smart Switch') return { ok: false, text: 'Nur Smart Switches lassen sich schalten.' };
+      const connectionId = servers.connected() ? servers.connectionId() : undefined;
+      if (connectionId === undefined) return { ok: false, text: `Nicht geschaltet: ${servers.reason()}` };
+      const key = keyOf(relayId, entityId);
+      if (busy.has(key)) return { ok: false, text: 'Das Gerät wird gerade geschaltet.' };
+      busy.add(key);
+      onChange();
+      try {
+        try {
+          await withDeadline(servers.request({ entityId: Number(entityId), setEntityValue: { value: on } }));
+        } catch (e) {
+          const gone = isRelayError(e);
+          if (gone && relay === relayId && same(relayId, connectionId) && rowOf(relayId, entityId)) {
+            Object.assign(entryOf(key), { unreachable: true, tried: true });
+          }
+          if (!gone) log('devices', `setEntityValue für ${entityId} fehlgeschlagen: ${String(e)}`);
+          return {
+            ok: false,
+            text: gone
+              ? 'Nicht geschaltet: Gerät nicht erreichbar (zerstört oder im Spiel entkoppelt?).'
+              : 'Nicht geschaltet: Der Server antwortet nicht.',
+          };
+        }
+        // den tatsächlichen Zustand nachlesen, nicht den erhofften anzeigen
+        const actual = (await fetchOne(relayId, connectionId, entityId, true))?.value;
+        if (actual === undefined) return { ok: true, text: 'Geschaltet; der neue Zustand ist noch nicht bestätigt.' };
+        if (actual !== on) {
+          return { ok: false, text: `Geschaltet, aber das Gerät meldet weiter „${actual ? 'an' : 'aus'}“.` };
+        }
+        return { ok: true };
+      } finally {
+        busy.delete(key);
+        onChange();
+      }
+    },
+    rename(relayId, entityId, raw) {
+      const row = target(relayId, entityId);
+      if (!row) return unknown;
+      const alias = printable(raw, ALIAS_MAX + 1);
+      if (!alias) return { ok: false, text: 'Name fehlt.' };
+      if (alias.length > ALIAS_MAX) return { ok: false, text: `Name zu lang (höchstens ${ALIAS_MAX} Zeichen).` };
+      db.update(deviceTable).set({ alias }).where(where(relayId, entityId)).run();
+      onChange();
+      return { ok: true };
+    },
+    remove(relayId, entityId) {
+      const row = target(relayId, entityId);
+      if (!row) return unknown;
+      db.delete(deviceTable).where(where(relayId, entityId)).run();
+      entries.delete(keyOf(relayId, entityId));
+      log('devices', `Gerät ${entityId} entfernt`);
+      onChange();
+      return { ok: true };
+    },
+  };
+}

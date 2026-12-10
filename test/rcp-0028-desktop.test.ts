@@ -126,6 +126,10 @@ describe('RCP-0028 Brücke', () => {
         unlink: async () => true,
         useServer: (id) => (used.push(id), true),
         overview: async () => overview,
+        devices: () => ({ server: null, relayId: null, connection: state.connection, devices: [] }),
+        switchDevice: async () => ({ ok: true }),
+        renameDevice: () => ({ ok: true }),
+        removeDevice: () => ({ ok: true }),
         trusted: () => trusted,
       },
     );
@@ -134,7 +138,19 @@ describe('RCP-0028 Brücke', () => {
 
   it('[AK Brücke] genau die Kanäle der Brücke (RCP-0029: Zustand, Koppeln, Entfernen, Server wählen)', () => {
     expect([...setup(true).handlers.keys()].sort()).toEqual(
-      [CHANNELS.info, CHANNELS.state, CHANNELS.link, CHANNELS.unlink, CHANNELS.useServer, CHANNELS.overview].sort(),
+      [
+        CHANNELS.info,
+        CHANNELS.state,
+        CHANNELS.link,
+        CHANNELS.unlink,
+        CHANNELS.useServer,
+        CHANNELS.overview,
+        // RCP-0031
+        CHANNELS.devices,
+        CHANNELS.switchDevice,
+        CHANNELS.renameDevice,
+        CHANNELS.removeDevice,
+      ].sort(),
     );
   });
 
@@ -169,6 +185,10 @@ describe('RCP-0028 Brücke', () => {
       CHANNELS.unlink,
       CHANNELS.useServer,
       CHANNELS.overview,
+      CHANNELS.devices,
+      CHANNELS.switchDevice,
+      CHANNELS.renameDevice,
+      CHANNELS.removeDevice,
     ]) {
       expect(() => handlers.get(channel)!({}, 1)).toThrow('Aufruf nicht erlaubt');
     }

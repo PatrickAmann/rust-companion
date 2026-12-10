@@ -491,10 +491,11 @@ describe('RCP-0029 Probe-Daten', () => {
       await until(() => core.state().connection.connected, 'Probe verbunden');
       expect(core.state()).toMatchObject({
         account: { steamId: FAKE_STEAM_ID, status: 'active' },
-        servers: [{ name: FAKE_SERVER, devices: 1, accounts: 1, active: true }],
+        servers: [{ name: FAKE_SERVER, devices: 4, accounts: 1, active: true }],
       });
       expect(db.select().from(servers).all()).toHaveLength(1);
-      expect(db.select().from(devices).all()).toHaveLength(1);
+      // RCP-0031: die Probe koppelt vier Geräte
+      expect(db.select().from(devices).all()).toHaveLength(4);
       expect(await core.link(async () => `${fake.returnUrl}#code=falsch-000000000000000000`)).toMatchObject({
         ok: false,
         reason: 'invalid',

@@ -1,6 +1,6 @@
 // RCP-0028: Rauchtest der gebauten Desktop-App (apps/desktop/out) in einem versteckten Display.
 // Läuft nur unter Linux mit installiertem Electron und einem Xvfb; sonst übersprungen (kein Fenster auf dem Bildschirm).
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -18,6 +18,8 @@ import {
 // RC_TEST_DESKTOP_APP=<Exe der gepackten App>: testet diese statt `apps/desktop/out` (auch unter Windows, dort ohne Xvfb).
 const packagedApp = process.env.RC_TEST_DESKTOP_APP ? path.resolve(process.env.RC_TEST_DESKTOP_APP) : undefined;
 const needsDisplay = process.platform === 'linux';
+// RC_TEST_SHOTS=<ordner>: legt dort Bildschirmfotos der Ansichten ab (hell und dunkel), zum Ansehen von Hand
+const shotDir = process.env.RC_TEST_SHOTS ? path.resolve(process.env.RC_TEST_SHOTS) : undefined;
 const built = existsSync(path.join(desktopDir, 'out/main/index.js'));
 const enabled = packagedApp
   ? existsSync(packagedApp) && (!needsDisplay || hasHiddenDisplay())
@@ -75,7 +77,9 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     // Sandbox der Oberfläche: kein Node, nur die Brücke
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
-    ).toBe('undefined,undefined,info|link|onChanged|onTheme|overview|state|unlink|useServer');
+    ).toBe(
+      'undefined,undefined,devices|info|link|onChanged|onTheme|overview|removeDevice|renameDevice|state|switchDevice|unlink|useServer',
+    );
   }, 60_000);
 
   it('[AK Server] gekoppelte Server aus der Datenbank des Kerns; andere Bereiche zeigen den Platzhalter', async () => {
@@ -170,6 +174,99 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await cdp.eval('document.querySelectorAll("[data-testid=overview-team] b").length')).toBe(0);
       expect(team).toMatch(/Leader · [A-Z]+\d+ · tot/);
       expect(await text('[data-testid=overview-devices]')).toContain('Licht Base');
+
+      // RCP-0031: Geräte mit Zustand, Schalten, Umbenennen, Entfernen
+      const shot = async (name: string) => {
+        if (!shotDir) return;
+        mkdirSync(shotDir, { recursive: true });
+        writeFileSync(path.join(shotDir, `${name}-hell.png`), await cdp.screenshot());
+        await cdp.dark(true);
+        writeFileSync(path.join(shotDir, `${name}-dunkel.png`), await cdp.screenshot());
+        await cdp.dark(false);
+      };
+      const toggleOf = (scope: string, name: string) =>
+        `[...document.querySelectorAll(${JSON.stringify(scope)})].find((e) => e.innerText.includes(${JSON.stringify(name)}))?.querySelector("[data-testid=device-toggle]")`;
+      const line = '[data-testid=overview-devices] [data-testid=device]';
+      await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(line)}).length === 4`, 'vier Geräte');
+      await cdp.waitFor(`${toggleOf(line, 'Licht Base')}?.disabled === false`, 'Schalter bereit');
+      expect(await cdp.eval(`${toggleOf(line, 'Licht Base')}.getAttribute("aria-checked")`)).toBe('false');
+      const devicesText = await text('[data-testid=overview-devices]');
+      expect(devicesText).toMatch(/Haupt-TC\s+Upkeep reicht noch 7 h \d+ min/);
+      expect(devicesText).toMatch(/Tor alt\s+nicht erreichbar/);
+      expect(devicesText).not.toContain('kommen noch');
+      // das zerstörte Gerät lässt sich nicht schalten, die App bleibt bedienbar
+      expect(await cdp.eval(`${toggleOf(line, 'Tor alt')}.disabled`)).toBe(true);
+      // Schnellschalter in der Übersicht: schalten, danach zeigt er den gemeldeten Zustand
+      await cdp.eval(`${toggleOf(line, 'Licht Base')}.click()`);
+      await cdp.waitFor(
+        `${toggleOf(line, 'Licht Base')}?.getAttribute("aria-checked") === "true" && ${toggleOf(line, 'Licht Base')}.disabled === false`,
+        'Licht an',
+      );
+      await shot('uebersicht');
+
+      await cdp.eval('document.querySelector("[data-testid=overview-all-devices]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-devices]")', 'Ansicht Geräte');
+      const card = '[data-testid=device-card]';
+      await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(card)}).length === 4`, 'vier Karten');
+      expect(
+        await cdp.eval('document.querySelectorAll("[data-testid=view-devices] [data-testid=skeleton]").length'),
+      ).toBe(0);
+      expect(await text('[data-testid=devices-connection]')).toContain('verbunden');
+      expect(await text('[data-testid=devices-switch]')).toMatch(/Schalter\s+2/i);
+      expect(await text('[data-testid=devices-switch]')).toMatch(/Licht Base\s+Smart Switch · an/);
+      expect(await text('[data-testid=devices-switch]')).toMatch(/Tor alt\s+Smart Switch · nicht erreichbar/);
+      const alarm = await text('[data-testid=devices-alarm]');
+      expect(alarm).toMatch(/Alarm Kern\s+Smart Alarm · bereit/);
+      expect(alarm).toContain('Zuletzt ausgelöst: noch nie');
+      const storage = await text('[data-testid=devices-storage]');
+      expect(storage).toMatch(/Haupt-TC\s+Storage Monitor · Upkeep reicht noch 7 h \d+ min/);
+      // Gegenstände mit ID und Menge, gleiche zusammengezählt (Holz 1000 + 3200)
+      expect(storage).toMatch(/ID -151838493\s*4\.200/);
+      expect(storage).toMatch(/ID 317398316\s*38/);
+      expect(storage).toContain('5 von 24 Plätzen belegt');
+      expect(await cdp.eval('document.querySelector("[data-testid=devices-storage] .warn") !== null')).toBe(true);
+      expect(await text('[data-testid=cameras-soon]')).toContain('Kameras kommen noch');
+      await shot('geraete');
+
+      // ausschalten in der Ansicht „Geräte“
+      await cdp.eval(`${toggleOf(card, 'Licht Base')}.click()`);
+      await cdp.waitFor(
+        `${toggleOf(card, 'Licht Base')}?.getAttribute("aria-checked") === "false" && ${toggleOf(card, 'Licht Base')}.disabled === false`,
+        'Licht aus',
+      );
+      expect(await text('[data-testid=devices-switch]')).toMatch(/Licht Base\s+Smart Switch · aus/);
+      // Schalten eines zerstörten Geräts über die Brücke: verständlicher Fehler
+      expect(
+        await cdp.eval(
+          'window.rc.devices().then((d) => window.rc.switchDevice(d.relayId, "4714", true)).then((r) => r.text)',
+        ),
+      ).toContain('nicht erreichbar');
+
+      // umbenennen
+      await cdp.eval(`document.querySelector(${JSON.stringify(card)} + " [data-testid=device-rename]").click()`);
+      await cdp.waitFor('!!document.querySelector("[data-testid=device-name-input]")', 'Eingabefeld');
+      expect(await cdp.eval('document.querySelector("[data-testid=device-name-input]").value')).toBe('Licht Base');
+      await cdp.eval(`(() => {
+        const input = document.querySelector("[data-testid=device-name-input]");
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Licht <i>Dach</i>");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.querySelector("[data-testid=device-rename-save]")?.disabled === false', 'Speichern');
+      await cdp.eval('document.querySelector("[data-testid=device-rename-save]").click()');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=device-name]")?.innerText === "Licht <i>Dach</i>"',
+        'neuer Name',
+      );
+      expect(await cdp.eval('document.querySelectorAll("[data-testid=view-devices] i").length')).toBe(0);
+
+      // entfernen mit Rückfrage
+      const gone = `[...document.querySelectorAll(${JSON.stringify(card)})].find((e) => e.innerText.includes("Tor alt"))`;
+      await cdp.eval(`${gone}.querySelector("[data-testid=device-remove]").click()`);
+      await cdp.waitFor(`!!${gone}?.querySelector("[data-testid=device-remove-confirm]")`, 'Rückfrage Entfernen');
+      await shot('geraete-entfernen');
+      await cdp.eval(`${gone}.querySelector("[data-testid=device-remove-confirm]").click()`);
+      await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(card)}).length === 3`, 'Gerät entfernt');
+      expect(await text('[data-testid=view-devices]')).not.toContain('Tor alt');
 
       await cdp.eval('document.querySelector("nav button[data-view=settings]").click()');
       await cdp.waitFor('!!document.querySelector("[data-testid=account-name]")', 'Account in den Einstellungen');

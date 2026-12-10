@@ -15,6 +15,10 @@ const api: DesktopApi = {
   unlink: () => ipcRenderer.invoke(CHANNELS.unlink),
   useServer: (id) => ipcRenderer.invoke(CHANNELS.useServer, id),
   overview: () => ipcRenderer.invoke(CHANNELS.overview),
+  devices: () => ipcRenderer.invoke(CHANNELS.devices),
+  switchDevice: (relayId, entityId, on) => ipcRenderer.invoke(CHANNELS.switchDevice, relayId, entityId, on),
+  renameDevice: (relayId, entityId, name) => ipcRenderer.invoke(CHANNELS.renameDevice, relayId, entityId, name),
+  removeDevice: (relayId, entityId) => ipcRenderer.invoke(CHANNELS.removeDevice, relayId, entityId),
   onChanged: (cb) => subscribe(CHANNELS.changed, cb),
   onTheme: (cb) => subscribe<[boolean]>(CHANNELS.theme, cb),
 };

@@ -56,6 +56,14 @@ export interface DesktopApi {
   useServer(id: number): Promise<boolean>;
   /** Live-Daten des aktiven Servers; liest bei Bedarf neu */
   overview(): Promise<Overview>;
+  /** Geräte des aktiven Servers mit letztem Stand; fällige Abfragen laufen im Hintergrund (danach `onChanged`) */
+  devices(): Promise<DevicesState>;
+  /** Schaltet einen Smart Switch des aktiven Servers (`relayId` aus `DevicesState`) */
+  switchDevice(relayId: string, entityId: string, on: boolean): Promise<DeviceResult>;
+  /** Gibt dem Gerät einen eigenen Namen (höchstens 50 Zeichen) */
+  renameDevice(relayId: string, entityId: string, name: string): Promise<DeviceResult>;
+  /** Entfernt das Gerät aus der App (im Spiel bleibt es gekoppelt, bis es dort neu gekoppelt wird) */
+  removeDevice(relayId: string, entityId: string): Promise<DeviceResult>;
   /** Meldet, dass sich der Zustand geändert hat; gibt die Abmeldung zurück */
   onChanged(cb: () => void): () => void;
   /** Meldet einen Wechsel zwischen hell und dunkel; gibt die Abmeldung zurück */
@@ -69,6 +77,10 @@ export const CHANNELS = {
   unlink: 'rc:unlink',
   useServer: 'rc:use-server',
   overview: 'rc:overview',
+  devices: 'rc:devices',
+  switchDevice: 'rc:device-switch',
+  renameDevice: 'rc:device-rename',
+  removeDevice: 'rc:device-remove',
   changed: 'rc:changed',
   theme: 'rc:theme',
 } as const;
@@ -104,3 +116,50 @@ export interface TeamMemberSummary {
   /** Planquadrat; `null` ohne bekannte Position */
   grid: string | null;
 }
+
+export type DeviceKind = 'switch' | 'alarm' | 'storage' | 'other';
+
+/** Inhalt eines Storage Monitors */
+export interface StorageSummary {
+  /** Gleiche Gegenstände zusammengezählt, größte Menge zuerst; Namen kennt die App noch nicht, nur die ID */
+  items: { itemId: number; quantity: number; blueprint: boolean }[];
+  /** Belegte Plätze */
+  slots: number;
+  capacity: number;
+  /** Der Behälter ist ein Tool Cupboard (meldet Schutz) */
+  cupboard: boolean;
+  /** Ende des Upkeeps in ms seit Epoche; 0 ohne Schutz */
+  protectionExpiry: number;
+}
+
+/** Ein per Rust+ gekoppeltes Gerät des aktiven Servers */
+export interface DeviceSummary {
+  entityId: string;
+  /** Eigener Name, sonst der Name aus der Kopplung */
+  name: string;
+  pairedName: string;
+  /** `Smart Switch`, `Smart Alarm`, `Storage Monitor` oder `Gerät` */
+  type: string;
+  kind: DeviceKind;
+  /** `pending`: wird gerade zum ersten Mal gelesen; `unknown`: kein Stand; `unreachable`: Rust+ kennt das Gerät nicht mehr */
+  state: 'pending' | 'unknown' | 'ok' | 'unreachable';
+  /** Schalter: an; Alarm: ausgelöst; sonst und ohne Stand `null`. Bei `unreachable` der letzte bekannte Wert. */
+  on: boolean | null;
+  /** Zeitpunkt des Stands (ms seit Epoche) */
+  at: number | null;
+  /** Smart Alarm: letzte Auslösung (ms seit Epoche), `null`: noch nie */
+  lastTriggered: number | null;
+  storage: StorageSummary | null;
+  /** Wird gerade geschaltet */
+  busy: boolean;
+}
+
+export interface DevicesState {
+  /** Name des aktiven Servers; `null` ohne aktiven Server */
+  server: string | null;
+  relayId: string | null;
+  connection: { connected: boolean; text: string };
+  devices: DeviceSummary[];
+}
+
+export type DeviceResult = { ok: true; text?: string } | { ok: false; text: string };

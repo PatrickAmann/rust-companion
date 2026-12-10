@@ -165,6 +165,10 @@ if (!app.requestSingleInstanceLock()) {
       unlink: () => desktop.unlink(),
       useServer: (id) => desktop.useServer(id),
       overview: () => desktop.overview(),
+      devices: () => desktop.devices(),
+      switchDevice: (relayId, entityId, on) => desktop.switchDevice(relayId, entityId, on),
+      renameDevice: (relayId, entityId, name) => desktop.renameDevice(relayId, entityId, name),
+      removeDevice: (relayId, entityId) => desktop.removeDevice(relayId, entityId),
       trusted: (event) => !!mainWindow && (event as { sender?: unknown }).sender === mainWindow.webContents,
     });
     desktop.start();

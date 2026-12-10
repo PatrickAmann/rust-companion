@@ -5,6 +5,7 @@ import type { Db } from '@rust-companion/core/db/index.js';
 import { accounts, serverPlayers } from '@rust-companion/core/db/schema.js';
 import type { Log } from '@rust-companion/core/log.js';
 import {
+  printable,
   RustPlusError,
   type PushNotification,
   type RustPlusAuth,
@@ -12,7 +13,8 @@ import {
   type RustPlusRelay,
 } from '@rust-companion/core/rustplus/ports.js';
 import { createServerLink } from '@rust-companion/core/servers.js';
-import type { AccountSummary, AppState, LinkResult, Overview } from '../shared/api.js';
+import type { AccountSummary, AppState, DeviceResult, DevicesState, LinkResult, Overview } from '../shared/api.js';
+import { createDevices, type DesktopDevices } from './devices.js';
 import { createOverview } from './overview.js';
 import { listServers } from './servers.js';
 
@@ -34,6 +36,11 @@ export interface DesktopCore {
   useServer(id: number): boolean;
   /** Live-Daten des aktiven Servers (siehe `overview.ts`) */
   overview(): Promise<Overview>;
+  /** Geräte des aktiven Servers mit Zustand (siehe `devices.ts`) */
+  devices(): DevicesState;
+  switchDevice(relayId: string, entityId: string, on: boolean): Promise<DeviceResult>;
+  renameDevice(relayId: string, entityId: string, name: string): DeviceResult;
+  removeDevice(relayId: string, entityId: string): DeviceResult;
   /** Prüft den Ablauf der Kopplung; der Hauptprozess ruft es regelmäßig auf */
   tick(): void;
 }
@@ -65,10 +72,16 @@ export function createDesktopCore(opts: {
     log,
     memberName: () => account()?.steamName,
     formatDuration: (ms) => `${Math.max(0, Math.floor(ms / 60_000))} min`,
-    onConnected: onChange,
+    onConnected: () => {
+      devices.connected();
+      onChange();
+    },
+    onBroadcast: (b) => devices.broadcast(b),
   });
 
   const overview = createOverview({ db, servers, now, log });
+  // erst nach `servers` (braucht die Verbindung); dessen Rückrufe kommen frühestens nach dem Verbinden
+  const devices: DesktopDevices = createDevices({ db, servers, now, log, onChange });
 
   function onPush(owner: Account, entry: { stopped: boolean }, p: PushNotification): void {
     if (entry.stopped) return;
@@ -77,9 +90,15 @@ export function createDesktopCore(opts: {
     const pushIds = [...row.pushIds, p.id].slice(-PUSH_ID_LIMIT);
     db.update(accounts).set({ pushIds }).where(eq(accounts.fingerprint, LOCAL_OWNER)).run();
     log('rustplus', `Push ${p.channel} für ${owner.steamId}`);
+    if (p.channel === 'alarm') {
+      // wie im Bot: der Titel des Alarm-Pushs ist der Name des Smart Alarms aus der Kopplung
+      if (typeof p.body.id === 'string') devices.alarmed(p.body.id, printable(p.title, 100), now());
+      return;
+    }
     if (p.channel !== 'pairing') return;
     const pairing = servers.store(owner, p.body);
     if (!pairing) return;
+    if (pairing.kind === 'device') devices.paired();
     log(
       'rustplus',
       pairing.kind === 'server'
@@ -245,6 +264,10 @@ export function createDesktopCore(opts: {
       return true;
     },
     overview: () => overview.read(),
+    devices: () => devices.read(),
+    switchDevice: (relayId, entityId, on) => devices.setSwitch(relayId, entityId, on),
+    renameDevice: (relayId, entityId, name) => devices.rename(relayId, entityId, name),
+    removeDevice: (relayId, entityId) => devices.remove(relayId, entityId),
     useServer(id) {
       const index = listServers(db).findIndex((s) => s.id === id);
       if (index < 0) return false;

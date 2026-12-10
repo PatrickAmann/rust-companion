@@ -1,4 +1,19 @@
-import { CHANNELS, type AppInfo, type AppState, type LinkResult, type Overview } from '../shared/api.js';
+import {
+  CHANNELS,
+  type AppInfo,
+  type AppState,
+  type DeviceResult,
+  type DevicesState,
+  type LinkResult,
+  type Overview,
+} from '../shared/api.js';
+
+/** Höchstlänge eines Namens, den die Brücke annimmt (Zeichen vor dem Kürzen; der Kern der App prüft genauer) */
+const NAME_INPUT_MAX = 200;
+const BAD_INPUT: DeviceResult = { ok: false, text: 'Ungültige Eingabe.' };
+/** Relay-ID wie in der Datenbank und Entity-ID als Ziffernfolge */
+const isRelayId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200;
+const isEntityId = (v: unknown): v is string => typeof v === 'string' && /^\d{1,20}$/.test(v);
 
 /** Der Teil von `ipcMain`, den die Brücke braucht */
 export interface IpcLike {
@@ -12,6 +27,10 @@ export interface BridgeDeps {
   unlink: () => Promise<boolean>;
   useServer: (id: number) => boolean;
   overview: () => Promise<Overview>;
+  devices: () => DevicesState;
+  switchDevice: (relayId: string, entityId: string, on: boolean) => Promise<DeviceResult>;
+  renameDevice: (relayId: string, entityId: string, name: string) => DeviceResult;
+  removeDevice: (relayId: string, entityId: string) => DeviceResult;
   /** Nur Aufrufe aus dem eigenen Fenster werden beantwortet */
   trusted: (event: unknown) => boolean;
 }
@@ -29,6 +48,29 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
   ipc.handle(CHANNELS.link, guard(deps.link));
   ipc.handle(CHANNELS.unlink, guard(deps.unlink));
   ipc.handle(CHANNELS.overview, guard(deps.overview));
+  ipc.handle(CHANNELS.devices, guard(deps.devices));
+  ipc.handle(
+    CHANNELS.switchDevice,
+    guard((relayId, entityId, on) =>
+      isRelayId(relayId) && isEntityId(entityId) && typeof on === 'boolean'
+        ? deps.switchDevice(relayId, entityId, on)
+        : BAD_INPUT,
+    ),
+  );
+  ipc.handle(
+    CHANNELS.renameDevice,
+    guard((relayId, entityId, name) =>
+      isRelayId(relayId) && isEntityId(entityId) && typeof name === 'string' && name.length <= NAME_INPUT_MAX
+        ? deps.renameDevice(relayId, entityId, name)
+        : BAD_INPUT,
+    ),
+  );
+  ipc.handle(
+    CHANNELS.removeDevice,
+    guard((relayId, entityId) =>
+      isRelayId(relayId) && isEntityId(entityId) ? deps.removeDevice(relayId, entityId) : BAD_INPUT,
+    ),
+  );
   ipc.handle(
     CHANNELS.useServer,
     guard((id) => (typeof id === 'number' && Number.isInteger(id) ? deps.useServer(id) : false)),
