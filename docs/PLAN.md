@@ -149,7 +149,7 @@ Zielbild: `docs/mockups/04-desktop-app.html`. Die App **ergänzt** den Bot und e
 - **Weg App ↔ Server: eigene API des Companion-Servers** (HTTPS/WSS hinter einem Reverse-Proxy auf dem Host, Anmeldung der Apps mit eigenem Token). Verworfen: Abgleich über Piscord (Gerätekopplung plus neue Piscord-Funktion) und versteckte Befehle per DM, weil beides Piscord voraussetzt.
 - **Team-Marker liegen im Companion-Server** (seine SQLite). Verworfen: Ablage in Piscord.
 - **Stack: Tauri mit Node-Sidecar, portabel.** Oberfläche als Web-Frontend in Tauri (WebView2, in Windows 10/11 vorhanden), Karte mit Leaflet (`CRS.Simple`). Rust+, Battlemetrics, A2S und Datenhaltung laufen im gemeinsamen TS-Kern als Node-Prozess neben der App. Auslieferung als Ordner bzw. ZIP ohne Installation und ohne Adminrechte, Daten neben der Exe. Kein automatisches Update; die App weist auf ein neues GitHub-Release hin. Verworfen: Electron.
-- **Monorepo hier:** pnpm-Workspace mit `packages/core` (heutiger Kern aus `src/`, über Ports getrennt: `ChatPort`, `ServerLink`, Battlemetrics-Port), `apps/bot` und `apps/desktop`. Erster Schritt ist das Herauslösen des Kerns, ohne Verhaltensänderung am Bot.
+- **Monorepo hier:** pnpm-Workspace mit `packages/core` (heutiger Kern aus `src/`, über Ports getrennt: `ChatPort`, `ServerLink`, Battlemetrics-Port), `apps/bot` und `apps/desktop`. Erster Schritt war das Herauslösen des Kerns, ohne Verhaltensänderung am Bot (erledigt 2026-12-10, RCP-0027; `apps/desktop` gibt es noch nicht).
 - **Aktiven Server automatisch erkennen, abschaltbar:** über `Connecting: <ip>:<port>` bzw. `serverAddress` in `output_log.txt`, zugeordnet zu den gekoppelten Servern.
 - **Nur Windows.** Gebaut in GitHub Actions auf einem Windows-Runner.
 
