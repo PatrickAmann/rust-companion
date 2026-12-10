@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,alarms|cancelTimer|createTimer|deleteMapItem|devices|events|info|link|map|mapImage|markAlarmsRead|minimap|onChanged|onNavigate|onSpeak|onTheme|overview|probe|reloadMap|removeDevice|renameDevice|resetMinimap|saveMapItem|setMapLayers|setMinimap|setSettings|setWipe|settings|state|switchDevice|testNotification|unlink|useServer',
+      'undefined,undefined,alarms|cancelTimer|createTimer|deleteMapItem|devices|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|onChanged|onNavigate|onSpeak|onTheme|overview|probe|reloadMap|removeDevice|renameDevice|resetMinimap|resetStats|saveMapItem|setMapLayers|setMapPaths|setMinimap|setSettings|setWipe|settings|state|stats|switchDevice|testNotification|unlink|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -117,12 +117,26 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     );
     expect(await cdp.eval('document.querySelector("[data-testid=server-chip]").innerText')).toContain('Weekly');
 
-    await cdp.eval('document.querySelector("nav button[data-view=stats]").click()');
+    await cdp.eval('document.querySelector("nav button[data-view=tracker]").click()');
     await cdp.waitFor('!!document.querySelector("[data-testid=view-placeholder]")', 'Platzhalter');
     expect(await cdp.eval('document.querySelector("[data-testid=view-placeholder]").innerText')).toContain(
       'Kommt noch',
     );
-    expect(await cdp.eval('document.querySelector("h1").innerText')).toBe('Session-Statistik');
+    expect(await cdp.eval('document.querySelector("h1").innerText')).toBe('Spieler & Tracker');
+
+    // RCP-0035: Statistik ohne Verbindung und ohne Daten
+    await cdp.eval('document.querySelector("nav button[data-view=stats]").click()');
+    await cdp.waitFor(
+      'document.querySelector("[data-testid=stats-coverage]")?.innerText.includes("Noch nichts erfasst")',
+      'leere Statistik',
+    );
+    expect(await cdp.eval('document.querySelector("[data-testid=stats-connection]").innerText')).toContain(
+      'erfasst gerade nicht',
+    );
+    expect(await cdp.eval('document.querySelector("[data-testid=stats-reset]").disabled')).toBe(true);
+    expect(await cdp.eval('document.querySelectorAll("[data-testid=view-stats] [data-testid=skeleton]").length')).toBe(
+      0,
+    );
 
     // RCP-0033: Karte ohne Verbindung und ohne gemerktes Bild
     await cdp.eval('document.querySelector("nav button[data-view=map]").click()');
@@ -668,10 +682,10 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.key('Escape', 27);
       await cdp.waitFor('!document.querySelector("[data-testid=map-measure]")', 'Messung beendet');
 
-      // Todesort aus dem Ereignisprotokoll
-      expect(await count('[data-testid=map-death]')).toBe(0);
+      // Todesort (RCP-0035: aus der Statistik) als Fleck der Heatmap; der Schädel steht erst von nahem darauf
+      expect(await count('[data-testid=map-heat] circle')).toBe(0);
       expect(await cdp.eval('window.rc.probe("death")')).toBe(true);
-      await cdp.waitFor('document.querySelectorAll("[data-testid=map-death]").length === 1', 'Todesort');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-heat] circle").length === 1', 'Todesort');
 
       // Ebene ausblenden: sofort und gemerkt
       await cdp.eval('document.querySelector("[data-testid=map-layer-team]").click()');
@@ -741,6 +755,180 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8')).not.toMatch(
         /Farmgebiet|Hauptbasis|Gezogen|Airlock/,
       );
+    },
+    90_000,
+  );
+
+  // RCP-0035: Session-Statistik, Wege und Todes-Heatmap gegen die Probe-Daten
+  it.skipIf(!!packagedApp)(
+    '[RCP-0035 Statistik] Tabelle, Zeiträume, Grafik, Zurücksetzen; Wege und Heatmap auf Karte und Minimap',
+    async () => {
+      const dataDir = tmp();
+      const app = await paired(dataDir);
+      const { cdp } = app;
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const names = (sel: string) =>
+        cdp.eval<string[]>(`[...document.querySelectorAll(${JSON.stringify(sel)})].map((e) => e.innerText.trim())`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+
+      await click('nav button[data-view=stats]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-stats]")', 'Ansicht Statistik');
+      // die Serverinfo (Wipe) muss da sein, bevor die Vorgeschichte eingespeist werden kann
+      await cdp.waitFor('window.rc.overview().then((o) => !!o.info && !!o.team)', 'Serverinfo');
+      // gestellte Vorgeschichte: drei Sitzungen in den letzten zwei Tagen
+      await cdp.waitFor('window.rc.probe("stats")', 'Vorgeschichte eingespeist');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=stats-row]").length === 3', 'drei Mitglieder');
+      expect(await text('[data-testid=stats-connection]')).toContain('erfasst gerade');
+      expect(await text('[data-testid=stats-coverage]')).toMatch(/Erfasst seit .* Abdeckung \d+ % \(6 h 3\d min von/);
+      // Namen als Text, der eigene Account markiert
+      const rows = await names('[data-testid=stats-row]');
+      expect(rows.join('\n')).toContain('Dresh <b>Fumble</b>');
+      expect(await count('[data-testid=view-stats] b b')).toBe(0);
+      const cells = (name: string) =>
+        cdp.eval<string[]>(`(() => {
+          const row = [...document.querySelectorAll("[data-testid=stats-row]")].find((r) => r.innerText.includes(${JSON.stringify(name)}));
+          return [...row.querySelectorAll("td")].map((td) => td.innerText.trim().replace(/\s+/g, " "));
+        })()`);
+      const me = await cells('Probe-Spieler');
+      expect(me[0]).toContain('du');
+      expect(me[1]).toMatch(/^6 h 3\d min$/);
+      expect(me[2]).toMatch(/^1\d\d,\d km$/);
+      expect(me[4]).toBe('0');
+      expect(me[5]).toMatch(/^2 d \d+ h$/);
+      const dresh = await cells('Dresh');
+      expect(dresh[4]).toBe('4');
+      expect(dresh[5]).toBe('–');
+      const kalle = await cells('Kalle');
+      expect(kalle[1]).toMatch(/^3 h 25 min$/);
+      expect(Number(kalle[3]!.replace(' %', ''))).toBeGreaterThan(20);
+      expect(await text('[data-testid=stats-tile-deaths]')).toContain('4');
+      expect(await count('[data-testid=stats-deaths] tbody tr')).toBe(4);
+      // Grafik: je Mitglied eine Zeile, je Tag ein Abschnitt (vorgestern, gestern, heute)
+      expect(await count('[data-testid=stats-chart-row]')).toBe(3);
+      expect(await cdp.eval('document.querySelector("[data-testid=stats-chart]").dataset.unit')).toBe('day');
+      expect(await count('[data-testid=stats-chart-row]:first-child .hit')).toBeGreaterThanOrEqual(2);
+      expect(await count('[data-testid=stats-chart-row] .bar')).toBeGreaterThanOrEqual(5);
+      await shots(cdp, 'statistik');
+
+      // sortieren: Klick auf „Tode“ stellt Dresh nach vorn, noch ein Klick ans Ende
+      await click('[data-testid=stats-sort-deaths]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=stats-row]").innerText.includes("Dresh")',
+        'nach Toden sortiert',
+      );
+      await click('[data-testid=stats-sort-deaths]');
+      await cdp.waitFor(
+        '[...document.querySelectorAll("[data-testid=stats-row]")].at(-1).innerText.includes("Dresh")',
+        'aufsteigend sortiert',
+      );
+      await click('[data-testid=stats-sort-name]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=stats-row]").innerText.includes("Dresh")',
+        'nach Namen sortiert',
+      );
+
+      // Zeitraum: letzte 24 h (zwei Sitzungen) je Stunde
+      await click('[data-testid=stats-range-day]');
+      await cdp.waitFor('document.querySelector("[data-testid=stats-chart]")?.dataset.unit === "hour"', 'je Stunde');
+      expect((await cells('Probe-Spieler'))[1]).toMatch(/^4 h 3\d min$/);
+      expect((await cells('Dresh'))[4]).toBe('3');
+      expect(await text('[data-testid=stats-coverage]')).toMatch(/Abdeckung (1\d|20) % \(4 h 3\d min von 2[34] h/);
+      await shots(cdp, 'statistik-24h');
+      await click('[data-testid=stats-range-today]');
+      await cdp.waitFor('document.querySelector("[data-testid=stats-range-today]").classList.contains("on")', 'heute');
+      await click('[data-testid=stats-range-wipe]');
+      await cdp.waitFor('document.querySelector("[data-testid=stats-chart]")?.dataset.unit === "day"', 'ganzer Wipe');
+
+      // Karte: Todesorte samt Heatmap sind an, die Wege erst nach dem Einschalten geladen
+      await click('[data-testid=stats-to-map]');
+      await cdp.waitFor('document.querySelector("[data-testid=map-image]")?.dataset.loaded === "true"', 'Kartenbild');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-heat] circle").length >= 3', 'Heatmap');
+      // bei ganzer Karte nur die Heatmap; die Schädel stehen erst ab näherem Zoom darauf
+      expect(await count('[data-testid=map-death]')).toBe(0);
+      await shots(cdp, 'karte-heatmap');
+      for (let i = 0; i < 3; i++) await click('[data-testid=map-zoom-in]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-death]").length >= 1', 'Schädel von nahem');
+      await shots(cdp, 'karte-heatmap-nah');
+      await click('[data-testid=map-fit]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-death]").length === 0', 'ganze Karte');
+      expect(await count('[data-testid=map-path]')).toBe(0);
+      // der Zeitraum steht schon da (er gilt auch für die Todesorte), die Mitglieder erst mit der Ebene „Wege“
+      expect(await count('[data-testid=map-paths-options]')).toBe(1);
+      expect(await count('[data-testid=map-paths-member]')).toBe(0);
+      await click('[data-testid=map-layer-paths]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-path]").length === 3', 'Wege des ganzen Wipes');
+      expect(await names('[data-testid=map-paths-options] .layer .nm')).toEqual([
+        'Probe-Spieler',
+        'Dresh <b>Fumble</b>',
+        'Kalle',
+      ]);
+      // für die Anzeige ausgedünnt: wenige Knoten, kurze Pfade
+      expect(await count('[data-testid=map-paths] path')).toBe(6);
+      expect(
+        await cdp.eval(
+          'Math.max(...[...document.querySelectorAll("[data-testid=map-path] path")].map((p) => p.getAttribute("d").length))',
+        ),
+      ).toBeLessThan(40_000);
+      await shots(cdp, 'karte-wege');
+      // ein Mitglied ausblenden, Zeitraum wählen: gemerkt im Hauptprozess
+      await cdp.eval('document.querySelectorAll("[data-testid=map-paths-member]")[1].click()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-path]").length === 2', 'Dresh ausgeblendet');
+      await click('[data-testid=map-paths-hours-1]');
+      await cdp.waitFor('window.rc.map().then((m) => m.paths.hours === 1 && m.paths.hidden.length === 1)', 'gemerkt');
+      // in der letzten Stunde war Kalle nicht mehr unterwegs
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-path]").length === 1', 'letzte Stunde');
+      // der Zeitraum gilt auch für die Todesorte: in der letzten Stunde starb Dresh einmal
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-heat] circle").length === 1', 'Tode der Stunde');
+      await click('[data-testid=map-paths-hours-0]');
+      await cdp.eval('document.querySelectorAll("[data-testid=map-paths-member]")[1].click()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-path]").length === 3', 'ganzer Wipe, alle');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-heat] circle").length >= 3', 'alle Tode');
+      // Ebene der Todesorte aus: Schädel und Heatmap verschwinden zusammen
+      await click('[data-testid=map-layer-deaths]');
+      await cdp.waitFor(
+        'document.querySelectorAll("[data-testid=map-death], [data-testid=map-heat]").length === 0',
+        'Todesorte aus',
+      );
+      await click('[data-testid=map-layer-deaths]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-heat]").length === 1', 'Todesorte an');
+      await shots(cdp, 'karte-wege-wipe');
+
+      // Minimap: dieselben Ebenen, eigene Schalter
+      await cdp.eval('window.rc.setMinimap({ open: true, layers: { paths: true } })');
+      const mini = await app.attach('view=minimap');
+      await mini.waitFor('document.querySelectorAll("[data-testid=map-path]").length === 3', 'Wege in der Minimap');
+      await mini.waitFor('document.querySelectorAll("[data-testid=map-heat] circle").length >= 3', 'Heatmap dort');
+      if (shotDir) writeFileSync(path.join(shotDir, 'minimap-wege.png'), await mini.screenshot());
+      await cdp.eval('window.rc.setMinimap({ layers: { paths: false } })');
+      await mini.waitFor('document.querySelectorAll("[data-testid=map-path]").length === 0', 'Wege dort aus');
+      expect(await count('[data-testid=map-path]')).toBe(3);
+      await cdp.eval('window.rc.setMinimap({ open: false })');
+
+      // die Brücke lehnt Unfug ab
+      expect(await cdp.eval('window.rc.resetStats(-1).then((r) => r.ok)')).toBe(false);
+      expect(await cdp.eval('window.rc.resetStats(999999).then((r) => r.ok)')).toBe(false);
+      expect(await cdp.eval('window.rc.mapTracks({ relayId: "x" }, {}).then((t) => t.tracks.length)')).toBe(0);
+      expect(await cdp.eval('window.rc.setMapPaths({ hours: 7, hidden: ["a"] }).then((p) => p.hours)')).toBe(0);
+
+      // Zurücksetzen mit Rückfrage: Tabelle, Wege und Todesorte sind weg, die Zählung beginnt neu
+      await click('nav button[data-view=stats]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=stats-row]").length === 3', 'Statistik wieder da');
+      await click('[data-testid=stats-reset]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=stats-reset-confirm]")', 'Rückfrage');
+      expect(await count('[data-testid=stats-row]')).toBe(3);
+      await click('[data-testid=stats-reset-confirm]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=notice]")?.innerText.includes("zurückgesetzt")',
+        'Meldung',
+      );
+      await cdp.waitFor('window.rc.stats().then((s) => s.deaths.length === 0)', 'Tode gelöscht');
+      const tracks = await cdp.eval<number>(
+        'window.rc.map().then((m) => window.rc.mapTracks({ relayId: m.relayId, wipe: m.map.wipe }, { paths: true, heat: true })).then((t) => t.heat.length + t.tracks.length)',
+      );
+      expect(tracks).toBe(0);
+      // SteamIDs der Teammitglieder stehen nicht im Log
+      expect(readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8')).not.toMatch(/7656119000000000[23]/);
     },
     90_000,
   );

@@ -2,8 +2,16 @@
 // Koordinaten des skalierten Bilds und bewegt sich mit ihm; gezeichnet wird nur, was im Fenster `win` liegt
 // (sichtbarer Ausschnitt plus Rand, in Stufen), damit auch große Karten bei starkem Zoom wenige Knoten haben.
 import { IconSkull } from '@tabler/icons-react';
-import { memo, type CSSProperties } from 'react';
-import type { MapDeath, MapLayers as LayerFlags, MapRustMarker, MapTeamMember } from '../../shared/api.js';
+import { memo, useMemo, type CSSProperties } from 'react';
+import {
+  MEMBER_COLORS,
+  type MapDeath,
+  type MapHeatCell,
+  type MapLayers as LayerFlags,
+  type MapRustMarker,
+  type MapTeamMember,
+  type MapTrack,
+} from '../../shared/api.js';
 import { columnName, gridCell, gridCount, pixelsPerMeter, worldToPixel, type MapGeo } from '../../shared/mapgeo.js';
 import { ITEM_COLORS, itemCenter, type MapItemInput } from '../../shared/mapitems.js';
 import { STAMP } from '../ui.js';
@@ -15,6 +23,14 @@ const MINOR_PX_PER_M = 0.35;
 const CELL_LABEL_PX = 72;
 /** Beschriftungen ragen über ihren Bezugspunkt hinaus: so weit außerhalb des Fensters bleiben sie stehen */
 const LABEL_MARGIN = 240;
+/** Todes-Heatmap: Radius eines einzelnen Todes in Metern, wächst mit der Zahl der Tode in der Zelle */
+const HEAT_RADIUS_M = 80;
+/** Kleiner wird ein Fleck der Heatmap auf dem Bildschirm nicht (Pixel) */
+const HEAT_MIN_PX = 9;
+/** Ab diesem Zoom (Bildschirmpixel je Meter) steht auf jedem Todesort ein Schädel; darunter zeigt nur die Heatmap */
+const SKULL_PX_PER_M = 0.3;
+const NO_TRACKS: MapTrack[] = [];
+const NO_HEAT: MapHeatCell[] = [];
 
 export interface ShownItem extends MapItemInput {
   /** `null`: Entwurf, noch nicht gespeichert */
@@ -47,9 +63,38 @@ export const MapLayers = memo(function MapLayers(props: {
   items: ShownItem[];
   self: string | null;
   activeId: number | null | undefined;
+  /** Wege je Mitglied (nur bei eingeschalteter Ebene geladen) */
+  tracks?: MapTrack[];
+  /** Todesorte gerastert, für die Heatmap */
+  heat?: MapHeatCell[];
 }) {
   const { geo, s, layers, x0, y0, x1, y1 } = props;
+  const tracks = props.tracks ?? NO_TRACKS;
+  const heat = props.heat ?? NO_HEAT;
   const k = pixelsPerMeter(geo);
+  // Wege in Bildpixeln, ein Pfad je Mitglied: unabhängig vom Zoom, also nur bei neuen Daten neu gerechnet
+  const { width, height, oceanMargin, mapSize } = geo;
+  const paths = useMemo(() => {
+    const g = { width, height, oceanMargin, mapSize };
+    return tracks.map((t) => {
+      let d = '';
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const seg of t.segments) {
+        for (let i = 0; i + 1 < seg.length; i += 2) {
+          const p = worldToPixel(g, seg[i]!, seg[i + 1]!);
+          d += `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+          minX = Math.min(minX, p.x);
+          minY = Math.min(minY, p.y);
+          maxX = Math.max(maxX, p.x);
+          maxY = Math.max(maxY, p.y);
+        }
+      }
+      return { steamId: t.steamId, color: MEMBER_COLORS[t.color % MEMBER_COLORS.length]!, d, minX, minY, maxX, maxY };
+    });
+  }, [tracks, width, height, oceanMargin, mapSize]);
   /** Lage im skalierten Bild */
   const px = (x: number, y: number) => {
     const p = worldToPixel(geo, x, y);
@@ -90,6 +135,49 @@ export const MapLayers = memo(function MapLayers(props: {
               const y = origin.y + j * cellH;
               return <line key={`y${j}`} x1={Math.max(origin.x, x0)} y1={y} x2={Math.min(end.x, x1)} y2={y} />;
             })}
+          </g>
+        ) : null}
+        {layers.deaths && heat.length > 0 ? (
+          <g className="mapheat" transform={`scale(${s})`} data-testid="map-heat">
+            <defs>
+              <radialGradient id="mapheat-fill">
+                <stop offset="0" stopColor="#ff3b30" stopOpacity="0.85" />
+                <stop offset="0.5" stopColor="#ff3b30" stopOpacity="0.4" />
+                <stop offset="1" stopColor="#ff3b30" stopOpacity="0" />
+              </radialGradient>
+            </defs>
+            {heat.map((c, i) => {
+              // in Bildpixeln (die Gruppe skaliert); mehr Tode: größer und kräftiger
+              const p = worldToPixel(geo, c.x, c.y);
+              const weight = Math.min(c.n - 1, 4);
+              const r = Math.max(HEAT_RADIUS_M * (1 + 0.25 * weight) * k.x, HEAT_MIN_PX / s);
+              if (!near({ x: p.x * s, y: p.y * s }, r * s)) return null;
+              return (
+                <circle
+                  // gerundete Mittelpunkte zweier Zellen können gleich sein
+                  key={`${c.x}:${c.y}:${i}`}
+                  cx={p.x}
+                  cy={p.y}
+                  r={r}
+                  fill="url(#mapheat-fill)"
+                  opacity={0.6 + 0.1 * weight}
+                  data-n={c.n}
+                />
+              );
+            })}
+          </g>
+        ) : null}
+        {layers.paths && paths.length > 0 ? (
+          <g className="mappaths" transform={`scale(${s})`} data-testid="map-paths">
+            {paths.map((t) =>
+              // nur Wege, die den Ausschnitt berühren
+              t.maxX * s < x0 || t.minX * s > x1 || t.maxY * s < y0 || t.minY * s > y1 ? null : (
+                <g key={t.steamId} data-testid="map-path" data-member={t.steamId}>
+                  <path className="halo" d={t.d} />
+                  <path d={t.d} stroke={t.color} />
+                </g>
+              ),
+            )}
           </g>
         ) : null}
         {layers.markers
@@ -193,7 +281,7 @@ export const MapLayers = memo(function MapLayers(props: {
             );
           })
         : null}
-      {layers.deaths
+      {layers.deaths && zoom >= SKULL_PX_PER_M
         ? props.deaths.map((d) => {
             const p = px(d.x, d.y);
             if (!near(p)) return null;

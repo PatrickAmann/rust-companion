@@ -533,8 +533,6 @@ export function createActivity(opts: {
             steamId: c.steamId,
             name: c.name,
             ...(c.grid !== undefined && { grid: c.grid }),
-            // Ort des Todes für die Ebene „Todesorte“ der Karte (RCP-0033)
-            ...(c.x !== undefined && c.y !== undefined && { x: c.x, y: c.y }),
           },
         });
       }

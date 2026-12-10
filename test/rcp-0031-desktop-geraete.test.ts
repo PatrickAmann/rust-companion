@@ -610,6 +610,8 @@ describe('RCP-0031 Brücke', () => {
         map: {} as never,
         // RCP-0034: die Aufrufe selbst prüft rcp-0034
         minimap: {} as never,
+        // RCP-0035: die Aufrufe selbst prüft rcp-0035
+        stats: {} as never,
         trusted: () => true,
       },
     );

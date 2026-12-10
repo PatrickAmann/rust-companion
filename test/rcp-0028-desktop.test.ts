@@ -138,6 +138,8 @@ describe('RCP-0028 Brücke', () => {
         map: {} as never,
         // RCP-0034: die Aufrufe selbst prüft rcp-0034
         minimap: {} as never,
+        // RCP-0035: die Aufrufe selbst prüft rcp-0035
+        stats: {} as never,
         trusted: () => trusted,
       },
     );
@@ -179,6 +181,11 @@ describe('RCP-0028 Brücke', () => {
         CHANNELS.minimap,
         CHANNELS.setMinimap,
         CHANNELS.resetMinimap,
+        // RCP-0035
+        CHANNELS.stats,
+        CHANNELS.resetStats,
+        CHANNELS.mapTracks,
+        CHANNELS.setMapPaths,
       ].sort(),
     );
   });

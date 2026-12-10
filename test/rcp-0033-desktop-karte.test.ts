@@ -673,33 +673,24 @@ describe('RCP-0033 Kartenbild und Stand', () => {
     expect(s.link.count('getMap')).toBe(2);
   });
 
-  it('[AK Todesorte] Tode mit Ort aus dem Ereignisprotokoll, nur dieser Server und seit dem Wipe', async () => {
+  it('[AK Todesorte] ohne angeschlossene Statistik zeigt die Karte keine Todesorte (RCP-0035: nicht mehr aus dem Protokoll)', async () => {
     const s = setupMap();
-    const row = (relayId: string, at: number, data: Record<string, unknown>) => ({
-      relayId,
-      at,
-      kind: 'team',
-      text: 't',
-      data,
-    });
     s.db
       .insert(eventLog)
-      .values([
-        row('relay-1', T0 - DAY, { type: 'death', name: 'Alice', x: 500, y: 600 }),
-        // vor dem Wipe, ohne Ort, anderer Server, andere Art, außerhalb der Karte
-        row('relay-1', T0 - 9 * DAY, { type: 'death', name: 'Alt', x: 1, y: 1 }),
-        row('relay-1', T0 - DAY, { type: 'death', name: 'Ohne Ort', grid: null }),
-        row('relay-2', T0 - DAY, { type: 'death', name: 'Fremd', x: 1, y: 1 }),
-        row('relay-1', T0 - DAY, { type: 'online', name: 'Alice', x: 1, y: 1 }),
-        row('relay-1', T0 - DAY, { type: 'death', name: 'Draußen', x: -50, y: 1 }),
-      ])
+      .values({
+        relayId: 'relay-1',
+        at: T0 - DAY,
+        kind: 'team',
+        text: 't',
+        data: { type: 'death', name: 'Alice', x: 500, y: 600 },
+      })
       .run();
-    expect((await s.loaded()).deaths).toEqual([
-      { id: 1, name: 'Alice', at: T0 - DAY, x: 500, y: 600, grid: gridLabel(500, 600, 3750) },
-    ]);
+    const state = await s.loaded();
+    expect(state.deaths).toEqual([]);
+    expect(state.paths).toEqual({ hours: 0, hidden: [] });
   });
 
-  it('[AK Todesorte] ein Tod trägt den Ort ins Ereignis: die letzte Position vor dem Tod bzw. die des Toten', () => {
+  it('[AK Todesorte] ein Tod nennt im Protokoll das Planquadrat: das des Toten bzw. die letzte Position davor', () => {
     const [a, b] = parseTeam(
       {
         members: [
@@ -710,20 +701,15 @@ describe('RCP-0033 Kartenbild und Stand', () => {
       3750,
     )!;
     expect([a!.x, a!.y]).toEqual([100, 200]);
-    // tot gemeldet mit neuer Position: dort; schon wieder am Leben (deathTime gestiegen): der vorige Stand
-    const dead = { ...a!, alive: false, x: 150, y: 250 };
-    const respawned = { ...b!, deathAt: 5000, spawnAt: 6000, x: 3000, y: 3000 };
+    const dead = { ...a!, alive: false, x: 1500, y: 2500, grid: gridLabel(1500, 2500, 3750)! };
+    const respawned = { ...b!, deathAt: 5000, spawnAt: 6000, x: 3000, y: 3000, grid: gridLabel(3000, 3000, 3750)! };
     const changes = diffTeam([a!, b!], [dead, respawned]).filter((c) => c.type === 'death');
     expect(changes).toMatchObject([
-      { name: 'Alice', x: 150, y: 250 },
-      { name: 'Bob', x: 300, y: 400 },
+      { name: 'Alice', grid: gridLabel(1500, 2500, 3750) },
+      { name: 'Bob', grid: gridLabel(300, 400, 3750) },
     ]);
-    // ohne Position (0/0) bleibt der Ort weg
-    const unknown = parseTeam({ members: [{ steamId: '1', name: 'Alice', isAlive: false }] }, 3750)!;
-    expect(unknown[0]).toMatchObject({ x: null, y: null });
-    const lost = diffTeam([{ ...a!, x: null, y: null, grid: null }], unknown).find((c) => c.type === 'death')!;
-    expect(lost.name).toBe('Alice');
-    expect('x' in lost).toBe(false);
+    // der Ort selbst steht nicht mehr im Ereignis (die Karte nimmt ihn aus der Statistik)
+    expect('x' in changes[0]!).toBe(false);
   });
 
   it('[AK Ebenen] einzeln schaltbar und gemerkt; unbekannte Ebenen und falsche Typen fallen weg', async () => {

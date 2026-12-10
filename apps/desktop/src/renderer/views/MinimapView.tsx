@@ -128,7 +128,8 @@ export function MinimapView(props: { goMap: () => void }) {
               <button type="button" className="link inline" onClick={props.goMap}>
                 dort
               </button>{' '}
-              getrennt ein. Eigene Marker und Zonen sind in beiden Fenstern dieselben.
+              getrennt ein. Eigene Marker und Zonen sind in beiden Fenstern dieselben, ebenso Zeitraum und Auswahl der
+              Wege.
             </span>
           </div>
         </div>

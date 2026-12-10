@@ -24,7 +24,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import type { MapInfo, MapLayers as LayerFlags, MapState, MapViewport } from '../../shared/api.js';
+import type { MapInfo, MapLayers as LayerFlags, MapState, MapTracks, MapViewport } from '../../shared/api.js';
 import {
   clampToMap,
   distance,
@@ -142,6 +142,8 @@ export const MapCanvas = forwardRef<
     follow?: boolean;
     /** Liest den Stand neu und liefert ihn */
     reload: () => Promise<MapState | undefined>;
+    /** Wege und Todes-Heatmap, wenn die Ebenen an sind (siehe `useTracks`) */
+    tracks?: MapTracks;
   }
 >(function MapCanvas(props, ref) {
   const { state, layers, compact, reload } = props;
@@ -700,6 +702,8 @@ export const MapCanvas = forwardRef<
             items={shown}
             self={state.self}
             activeId={editing ? editing.id : undefined}
+            tracks={props.tracks?.tracks}
+            heat={props.tracks?.heat}
           />
         </div>
       ) : null}

@@ -1,11 +1,9 @@
 // Karte des aktiven Servers: Kartenbild aus `getMap` (je Server und Wipe einmal geladen, im Datenordner gemerkt),
-// Monumente, Team aus der Übersicht, Todesorte aus dem Ereignisprotokoll, Marker aus `getMapMarkers`, eigene Einträge.
+// Monumente, Team aus der Übersicht, Todesorte aus der Session-Statistik, Marker aus `getMapMarkers`, eigene Einträge.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
-import { eventLog } from '@rust-companion/core/db/schema.js';
 import type { Log } from '@rust-companion/core/log.js';
 import { printable } from '@rust-companion/core/rustplus/ports.js';
 import type { ServerLink } from '@rust-companion/core/servers.js';
@@ -17,11 +15,12 @@ import {
   type MapImage,
   type MapItemResult,
   type MapLayers,
+  type MapPathOptions,
   type MapRustMarker,
   type MapState,
   type Overview,
 } from '../shared/api.js';
-import { gridLabel, insideMap, validGeo, type MapGeo } from '../shared/mapgeo.js';
+import { gridLabel, validGeo, type MapGeo } from '../shared/mapgeo.js';
 import { monumentName } from '../shared/monuments.js';
 import { plainLink, type LinkState } from './link.js';
 import { createMapItems, type ItemScope } from './mapitems.js';
@@ -38,13 +37,14 @@ const META_MAX_BYTES = 1_000_000;
 const SIDE_MAX = 20_000;
 const MONUMENTS_MAX = 500;
 const MARKERS_MAX = 300;
-const DEATHS_MAX = 100;
 const LAYERS_KEY = 'desktopMapLayers';
 
 export const DEFAULT_LAYERS: MapLayers = {
   grid: true,
   monuments: true,
   team: true,
+  // aus: die Wege werden nur geladen, wenn die Ebene an ist
+  paths: false,
   deaths: true,
   markers: true,
   own: true,
@@ -278,6 +278,14 @@ export function createMap(opts: {
   cache?: MapCache;
   onChange: () => void;
   link?: LinkState;
+  /**
+   * Todesorte und Einstellungen der Wege aus der Session-Statistik (RCP-0035). Ohne Angabe (Tests einzelner
+   * Module) zeigt die Karte keine Todesorte.
+   */
+  stats?: {
+    mapDeaths(relayId: string, wipe: string, mapSize: number): MapDeath[];
+    pathOptions(): MapPathOptions;
+  };
 }): DesktopMap {
   const { db, servers, now, log, store, cache, onChange } = opts;
   const link = opts.link ?? plainLink(servers);
@@ -350,39 +358,6 @@ export function createMap(opts: {
       .finally(() => (markersRunning = false));
   }
 
-  function deaths(meta: MapMeta, since: number): MapDeath[] {
-    const rows = db
-      .select()
-      .from(eventLog)
-      .where(
-        and(
-          eq(eventLog.relayId, meta.relayId),
-          eq(eventLog.kind, 'team'),
-          gte(eventLog.at, since),
-          sql`json_extract(${eventLog.data}, '$.type') = 'death'`,
-          sql`json_extract(${eventLog.data}, '$.x') is not null`,
-        ),
-      )
-      .orderBy(desc(eventLog.id))
-      .limit(DEATHS_MAX)
-      .all();
-    const out: MapDeath[] = [];
-    for (const r of rows) {
-      const x = Number(r.data.x);
-      const y = Number(r.data.y);
-      if (!insideMap(x, y, meta.mapSize)) continue;
-      out.push({
-        id: r.id,
-        name: printable(String(r.data.name ?? ''), 60),
-        at: r.at,
-        x,
-        y,
-        grid: gridLabel(x, y, meta.mapSize) ?? null,
-      });
-    }
-    return out;
-  }
-
   const scopeOf = (m: MapMeta): ItemScope => ({ relayId: m.relayId, wipe: m.wipe, mapSize: m.mapSize });
   /** Die Karte, die gerade gilt: Bild des aktiven Servers, das zum bekannten Wipe passt */
   function shown(): StoredMap | undefined {
@@ -449,6 +424,7 @@ export function createMap(opts: {
         connection,
         self: opts.self() ?? null,
         layers: layers(),
+        paths: opts.stats?.pathOptions() ?? { hours: 0, hidden: [] },
         team: [],
         deaths: [],
         markers: [],
@@ -538,15 +514,9 @@ export function createMap(opts: {
             )
           : [],
         markers: live && markers?.relayId === relayId ? markers.list : [],
-        deaths: deaths(meta, ov.info && known?.relayId === relayId ? ov.info.wipeAt : wipeStart(meta.wipe)),
+        deaths: opts.stats?.mapDeaths(relayId, meta.wipe, meta.mapSize) ?? [],
         items: items.list(scopeOf(meta)),
       };
     },
   };
-}
-
-/** Wipe-Zeitpunkt (ms) aus der Kennung des Wipes */
-function wipeStart(wipe: string): number {
-  const seconds = Number(wipe.split(':')[2]);
-  return Number.isFinite(seconds) ? seconds * 1000 : 0;
 }

@@ -11,8 +11,11 @@ import { useRef, useState } from 'react';
 import {
   LAYER_NAMES,
   MAP_LAYERS,
+  MEMBER_COLORS,
+  PATH_HOURS,
   type MapInfo,
   type MapLayer,
+  type MapPathOptions,
   type MapState,
   type MapViewport,
 } from '../../shared/api.js';
@@ -20,17 +23,22 @@ import { gridCount } from '../../shared/mapgeo.js';
 import { ITEM_COLORS, ITEMS_MAX, KIND_NAMES } from '../../shared/mapitems.js';
 import { MapCanvas, type MapCanvasHandle } from '../map/MapCanvas.js';
 import { useMap } from '../map/useMap.js';
+import { useTracks } from '../map/useTracks.js';
 import { Notice, Skel, STAMP, type Notice as NoticeData } from '../ui.js';
 
 /** Ausschnitt der zuletzt gezeigten Karte: ein Wechsel der Ansicht soll ihn nicht verlieren */
 let remembered: { id: string; view: MapViewport } | undefined;
+
+const HOURS_NAMES: Record<MapPathOptions['hours'], string> = { 1: '1 h', 6: '6 h', 24: '24 h', 0: 'Wipe' };
 
 export function layerNote(layer: MapLayer, data: MapState & { map: MapInfo }): string {
   const n = gridCount(data.map.mapSize);
   if (layer === 'grid') return `${n} × ${n}`;
   if (layer === 'monuments') return String(data.map.monuments.length);
   if (layer === 'team') return data.connection.connected ? `${data.team.length} · live` : 'keine Verbindung';
-  if (layer === 'deaths') return String(data.deaths.length);
+  if (layer === 'paths') return data.layers.paths ? HOURS_NAMES[data.paths.hours] : 'aus';
+  if (layer === 'deaths')
+    return `${data.deaths.length}${data.deaths.length >= 100 ? '+' : ''} · ${HOURS_NAMES[data.paths.hours]}`;
   if (layer === 'markers') return data.connection.connected ? String(data.markers.length) : 'keine Verbindung';
   return `${data.items.length} von ${ITEMS_MAX}`;
 }
@@ -41,6 +49,13 @@ export function MapView(props: { name: string | undefined; goServers: () => void
   const canvas = useRef<MapCanvasHandle>(null);
   const [notice, setNotice] = useState<NoticeData>();
   const [reloading, setReloading] = useState(false);
+  const tracks = useTracks(
+    data?.relayId,
+    data?.map?.wipe,
+    data?.layers.paths ?? false,
+    data?.layers.deaths ?? false,
+    JSON.stringify(data?.paths ?? null),
+  );
 
   if (data && data.server === null) {
     return (
@@ -77,6 +92,12 @@ export function MapView(props: { name: string | undefined; goServers: () => void
         setReloading(false);
         void handle.reload();
       });
+  };
+  const setPaths = (patch: Partial<MapPathOptions>) => {
+    window.rc.setMapPaths(patch).then(
+      () => handle.reload(),
+      () => undefined,
+    );
   };
   const toggle = (layer: MapLayer, on: boolean) => {
     window.rc.setMapLayers({ [layer]: on }).then(
@@ -135,6 +156,7 @@ export function MapView(props: { name: string | undefined; goServers: () => void
             initialView={remembered?.id === map.id ? remembered.view : null}
             onView={(view) => (remembered = { id: map.id, view })}
             reload={handle.reload}
+            tracks={tracks}
           />
         ) : (
           <div className="mapbox empty" data-testid="map-empty" data-status={data?.status ?? 'loading'}>
@@ -172,11 +194,66 @@ export function MapView(props: { name: string | undefined; goServers: () => void
                 </span>
               </label>
             ))}
+            {data && (data.layers.paths || data.layers.deaths) ? (
+              <div className="pathopts" data-testid="map-paths-options">
+                <div className="m">Zeitraum für Wege und Todesorte</div>
+                <div className="chips" role="group" aria-label="Zeitraum für Wege und Todesorte">
+                  {PATH_HOURS.map((h) => (
+                    <button
+                      type="button"
+                      key={h}
+                      className={`chip${data.paths.hours === h ? ' on' : ''}`}
+                      aria-pressed={data.paths.hours === h}
+                      data-testid={`map-paths-hours-${h}`}
+                      onClick={() => setPaths({ hours: h })}
+                    >
+                      {h === 0 ? 'Ganzer Wipe' : `Letzte ${h} h`}
+                    </button>
+                  ))}
+                </div>
+                {!data.layers.paths ? null : !tracks ? (
+                  <div data-testid="skeleton">
+                    <Skel w="lg" />
+                  </div>
+                ) : tracks.members.length === 0 ? (
+                  <div className="m">Noch keine Wege erfasst. Die App zeichnet nur auf, solange sie läuft.</div>
+                ) : (
+                  tracks.members.map((m) => {
+                    const hidden = data.paths.hidden.includes(m.steamId);
+                    return (
+                      <label className="layer" key={m.steamId}>
+                        <input
+                          type="checkbox"
+                          checked={!hidden}
+                          data-testid="map-paths-member"
+                          onChange={(e) =>
+                            setPaths({
+                              hidden: e.target.checked
+                                ? data.paths.hidden.filter((id) => id !== m.steamId)
+                                : [...data.paths.hidden, m.steamId],
+                            })
+                          }
+                        />
+                        <i className="pathdot" style={{ background: MEMBER_COLORS[m.color] }} aria-hidden="true" />
+                        <span className="nm">{m.name}</span>
+                        <span className="m">
+                          {hidden
+                            ? ''
+                            : tracks.tracks.some((t) => t.steamId === m.steamId)
+                              ? ''
+                              : 'kein Weg im Zeitraum'}
+                        </span>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+            ) : null}
             <div className="mapinfo">
               <IconInfoCircle size={14} stroke={1.75} aria-hidden="true" />
               <span>
-                Cargo, Heli, Chinook und Automaten liefert Rust+ seit August 2026 nicht mehr. Die Karte zeigt nur, was
-                noch ankommt.
+                Schädel stehen erst ab näherem Zoom auf den Todesorten, weiter weg zeigt nur die Heatmap. Cargo, Heli,
+                Chinook und Automaten liefert Rust+ seit August 2026 nicht mehr. Die Karte zeigt nur, was noch ankommt.
               </span>
             </div>
           </div>

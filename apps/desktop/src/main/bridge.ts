@@ -1,6 +1,7 @@
 import type { ActivityApi } from './activity.js';
 import type { DesktopMap } from './map.js';
 import type { Minimap } from './minimap.js';
+import type { DesktopStats } from './stats.js';
 import {
   CHANNELS,
   type AppInfo,
@@ -45,6 +46,7 @@ export interface BridgeDeps {
   activity: ActivityApi;
   map: DesktopMap;
   minimap: Pick<Minimap, 'state' | 'set' | 'reset'>;
+  stats: Pick<DesktopStats, 'read' | 'reset' | 'tracks' | 'setPathOptions'>;
   /** Nur im Probe-Modus vorhanden: Auslöser für den Rauchtest */
   probe?: (name: string, arg: unknown) => unknown;
   /** Nur Aufrufe aus den eigenen Fenstern (Hauptfenster, Minimap) werden beantwortet */
@@ -183,6 +185,29 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
   ipc.handle(
     CHANNELS.resetMinimap,
     guard(() => minimap.reset()),
+  );
+  const stats = deps.stats;
+  // unbekannte Wipes und Zeiträume fallen in `read` auf den Standard zurück
+  ipc.handle(
+    CHANNELS.stats,
+    guard((query) => stats.read(query)),
+  );
+  ipc.handle(
+    CHANNELS.resetStats,
+    guard((wipeId) => (isItemId(wipeId) ? stats.reset(wipeId) : BAD_INPUT)),
+  );
+  ipc.handle(
+    CHANNELS.mapTracks,
+    guard((ctx, want) => {
+      if (!isMapContext(ctx)) return { members: [], tracks: [], heat: [] };
+      const w = want && typeof want === 'object' ? (want as Record<string, unknown>) : {};
+      return stats.tracks({ relayId: ctx.relayId, wipe: ctx.wipe }, { paths: w.paths === true, heat: w.heat === true });
+    }),
+  );
+  // unbekannte Felder und falsche Werte verwirft `setPathOptions`
+  ipc.handle(
+    CHANNELS.setMapPaths,
+    guard((patch) => stats.setPathOptions(patch)),
   );
   const probe = deps.probe;
   if (probe) {

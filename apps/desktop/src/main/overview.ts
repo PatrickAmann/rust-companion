@@ -79,6 +79,8 @@ export function createOverview(opts: {
   time(): Promise<string>;
   /** Stammt die Serverinfo aus der bestehenden Verbindung? (Nach einem Wipe meldet erst die neue Verbindung ihn.) */
   infoCurrent(): boolean;
+  /** Serverinfo des Servers, wenn sie aus der bestehenden Verbindung stammt (ohne Abfrage) */
+  currentInfo(relayId: string): Info | undefined;
   /** Letzter Team-Stand des Servers, wenn er nicht älter als `maxAge` ist */
   team(relayId: string, maxAge: number): TeamMemberSummary[] | undefined;
 } {
@@ -152,6 +154,10 @@ export function createOverview(opts: {
   return {
     time: () => gameTime.command(),
     infoCurrent: () => !!info?.value && info.conn !== undefined && info.conn === servers.connectionId(),
+    currentInfo: (relayId) =>
+      key === relayId && info?.value && info.conn !== undefined && info.conn === servers.connectionId()
+        ? info.value
+        : undefined,
     team: (relayId, maxAge) => (key === relayId && team?.value && now() - team.at <= maxAge ? team.value : undefined),
     broadcast(b) {
       const raw = (b.teamChanged as { teamInfo?: unknown } | undefined)?.teamInfo;

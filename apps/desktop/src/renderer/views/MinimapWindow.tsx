@@ -5,6 +5,7 @@ import type { MapViewport } from '../../shared/api.js';
 import { MapCanvas } from '../map/MapCanvas.js';
 import { useMap } from '../map/useMap.js';
 import { useMinimap } from '../map/useMinimap.js';
+import { useTracks } from '../map/useTracks.js';
 
 export function MinimapWindow() {
   const handle = useMap();
@@ -21,6 +22,14 @@ export function MinimapWindow() {
   const onView = useCallback((view: MapViewport) => setMini({ view }), [setMini]);
   const me = data?.team.find((m) => m.steamId === data.self);
   const follow = mini.data?.follow ?? false;
+  // Wege und Heatmap nur bei eingeschalteter Ebene; Zeitraum und Auswahl sind die der Karte im Hauptfenster
+  const tracks = useTracks(
+    data?.relayId,
+    map?.wipe,
+    mini.data?.layers.paths ?? false,
+    mini.data?.layers.deaths ?? false,
+    JSON.stringify(data?.paths ?? null),
+  );
 
   return (
     <div className="miniwin" data-testid="minimap-window">
@@ -36,6 +45,7 @@ export function MinimapWindow() {
           onView={onView}
           follow={follow}
           reload={handle.reload}
+          tracks={tracks}
         />
       ) : (
         <div className="mapbox empty" data-testid="map-empty" data-status={data?.status ?? 'loading'}>

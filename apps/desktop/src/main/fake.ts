@@ -15,7 +15,8 @@ import { probeMapImage } from './probe-image.js';
 export const FAKE_CODE = 'probe-code-0123456789-abcdef';
 export const FAKE_STEAM_ID = '76561190000000001';
 export const FAKE_SERVER = 'Probe-Server | Solo/Duo | Monthly';
-const DAY_MS = 24 * 3_600_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 /** Probe-Karte: 800 × 800 Pixel mit 100 Pixeln Meer ringsum für 3750 m Spielwelt */
 export const FAKE_MAP = { width: 800, height: 800, oceanMargin: 100, mapSize: 3750 };
 /**
@@ -69,6 +70,12 @@ export interface FakePorts {
     team(): boolean;
     /** Der Probe-Spieler stirbt bzw. respawnt (Broadcast `teamChanged`) */
     death(): boolean;
+    /**
+     * Gestellte Vorgeschichte für die Session-Statistik (RCP-0035): Team-Stände im Abstand von 15 s über drei
+     * Sitzungen der letzten zwei Tage. Der Probe-Spieler läuft eine Runde über die Karte, Dresh pendelt und stirbt
+     * dreimal, Kalle steht lange still. Der letzte Stand ist der von jetzt; das Probe-Team steht danach genau so.
+     */
+    session(): { at: number; team: unknown }[];
     /** Nachricht im Teamchat (Broadcast `teamMessage`) */
     chat(text: string): boolean;
     /** Von der App in den Teamchat gesendete Texte */
@@ -138,23 +145,128 @@ export async function createFakePorts(
   /** Probe-Team: Kalle ist anfangs offline */
   let kalleOnline = false;
   let selfAlive = true;
+  const seconds = (ms: number) => Math.floor(ms / 1000);
+  const started = now();
+  /** `spawnTime` und `deathTime` des Probe-Teams (Sekunden seit Epoche) */
+  const times = {
+    self: { spawn: seconds(started - 2 * HOUR_MS), death: 0 },
+    dresh: { spawn: seconds(started - 3 * HOUR_MS), death: seconds(started - 5 * 60_000) },
+    kalle: { spawn: seconds(started - 26 * HOUR_MS), death: 0 },
+  };
   /** Probe-Bild erst rechnen, wenn es gebraucht wird */
   let mapImage: Uint8Array | undefined;
+  const BASE = { x: 1800, y: 2300 };
+  const DRESH = { x: 2100, y: 2200 };
+  const KALLE = { x: 900, y: 1200 };
+  const person = (
+    steamId: string,
+    name: string,
+    p: { x: number; y: number },
+    isOnline: boolean,
+    isAlive: boolean,
+    t: { spawn: number; death: number },
+  ) => ({ steamId, name, x: p.x, y: p.y, isOnline, isAlive, spawnTime: t.spawn, deathTime: t.death });
   const teamInfo = () => ({
     leaderSteamId: '76561190000000002',
     members: [
-      { steamId: FAKE_STEAM_ID, name: 'Probe-Spieler', x: 1800, y: 2300, isOnline: true, isAlive: selfAlive },
-      { steamId: '76561190000000002', name: 'Dresh <b>Fumble</b>', x: 2100, y: 2200, isOnline: true, isAlive: false },
-      {
-        steamId: '76561190000000003',
-        name: 'Kalle',
-        x: kalleOnline ? 900 : 0,
-        y: kalleOnline ? 1200 : 0,
-        isOnline: kalleOnline,
-        isAlive: true,
-      },
+      person(FAKE_STEAM_ID, 'Probe-Spieler', BASE, true, selfAlive, times.self),
+      person('76561190000000002', 'Dresh <b>Fumble</b>', DRESH, true, false, times.dresh),
+      person('76561190000000003', 'Kalle', kalleOnline ? KALLE : { x: 0, y: 0 }, kalleOnline, true, times.kalle),
     ],
   });
+
+  /** Punkt nach `meters` auf dem geschlossenen Weg durch `route` */
+  const along = (route: { x: number; y: number }[], meters: number) => {
+    const legs = route.map((a, i) => {
+      const b = route[(i + 1) % route.length]!;
+      return { a, b, len: Math.hypot(b.x - a.x, b.y - a.y) };
+    });
+    const total = legs.reduce((sum, l) => sum + l.len, 0);
+    let rest = ((meters % total) + total) % total;
+    for (const l of legs) {
+      if (rest <= l.len) {
+        const k = l.len === 0 ? 0 : rest / l.len;
+        return { x: l.a.x + (l.b.x - l.a.x) * k, y: l.a.y + (l.b.y - l.a.y) * k };
+      }
+      rest -= l.len;
+    }
+    return route[0]!;
+  };
+  function session(): { at: number; team: unknown }[] {
+    const end = now();
+    const STEP = 15_000;
+    const MIN = 60_000;
+    // Runde des Probe-Spielers: Basis, Outpost, Hafen, Airfield, Basis (rund 3,8 km)
+    const lap = [BASE, { x: 1700, y: 1500 }, { x: 900, y: 1400 }, { x: 900, y: 2600 }];
+    const lapLength = 800 + 806 + 1200 + 949;
+    // Dresh pendelt zwischen Basis und Launch Site (hin und zurück 425 s)
+    const swing = [DRESH, { x: 2900, y: 2800 }];
+    const square = [KALLE, { x: 1100, y: 1200 }, { x: 1100, y: 1400 }, { x: 900, y: 1400 }];
+    const selfTimes = { spawn: seconds(end - 50 * HOUR_MS), death: 0 };
+    const dresh = { spawn: seconds(end - 50 * HOUR_MS), death: 0 };
+    const out: { at: number; team: unknown }[] = [];
+    /** Sitzungen: Beginn und Dauer vor jetzt, Tode von Dresh (Minuten nach Beginn), Kalle online von/bis */
+    const sessions = [
+      { from: 46 * 60, minutes: 120, deaths: [50], kalle: null },
+      { from: 22 * 60, minutes: 180, deaths: [70, 140], kalle: [0, 180] },
+      { from: 90, minutes: 90, deaths: [85], kalle: [0, 25] },
+    ];
+    for (const s of sessions) {
+      const start = end - s.from * MIN;
+      // der Probe-Spieler läuft ganze Runden und steht die letzten 10 min an der Basis
+      const walk = (s.minutes - 10) * MIN;
+      const laps = Math.max(1, Math.floor(((walk / 1000) * 5) / lapLength));
+      /** Beginn von Dreshs laufendem Leben und ob er gerade tot ist (30 s nach einem Tod) */
+      let phase = start;
+      let deadUntil = 0;
+      let deathAt: { x: number; y: number } | undefined;
+      const pending = [...s.deaths];
+      for (let at = start; at <= end && at <= start + s.minutes * MIN; at += STEP) {
+        const t = at - start;
+        const me = t >= walk ? BASE : along(lap, (t / walk) * laps * lapLength);
+        if (pending.length > 0 && t >= pending[0]! * MIN) {
+          pending.shift();
+          deathAt = along(swing, ((at - phase) / 425_000) * 2000);
+          dresh.death = seconds(at);
+          deadUntil = at + 30_000;
+        }
+        // nach dem letzten Tod der Vorgeschichte bleibt Dresh tot (wie im Probe-Team)
+        const last = s === sessions[2] && pending.length === 0 && deathAt !== undefined;
+        const isDead = deathAt !== undefined && (last || at < deadUntil);
+        if (deathAt && !isDead) {
+          // Respawn an der Basis
+          deathAt = undefined;
+          dresh.spawn = seconds(at);
+          phase = at;
+        }
+        const him = isDead ? deathAt! : along(swing, ((at - phase) / 425_000) * 2000);
+        const kalleOn = !!s.kalle && t >= s.kalle[0]! * MIN && t < s.kalle[1]! * MIN;
+        // Kalle steht die erste Stunde still und läuft danach ein Viereck ab
+        const kalle = !kalleOn
+          ? { x: 0, y: 0 }
+          : t < 60 * MIN && s.minutes > 90
+            ? KALLE
+            : along(square, (t / 1000) * 4);
+        out.push({
+          at,
+          team: {
+            leaderSteamId: '76561190000000002',
+            members: [
+              person(FAKE_STEAM_ID, 'Probe-Spieler', me, true, true, selfTimes),
+              person('76561190000000002', 'Dresh <b>Fumble</b>', him, true, !isDead, { ...dresh }),
+              person('76561190000000003', 'Kalle', kalle, kalleOn, true, times.kalle),
+            ],
+          },
+        });
+      }
+    }
+    // das Probe-Team steht ab jetzt so wie im letzten Stand
+    selfAlive = true;
+    kalleOnline = false;
+    times.self = selfTimes;
+    times.dresh = { ...dresh };
+    return out;
+  }
   /** Bestehende Verbindung des Probe-Relays */
   let live: { broadcast(b: Record<string, unknown>): void } | undefined;
   const sent: string[] = [];
@@ -287,9 +399,12 @@ export async function createFakePorts(
     death() {
       if (!live) return false;
       selfAlive = !selfAlive;
+      if (selfAlive) times.self.spawn = seconds(now());
+      else times.self.death = seconds(now());
       live.broadcast({ teamChanged: { playerId: FAKE_STEAM_ID, teamInfo: teamInfo() } });
       return true;
     },
+    session,
     chat(text) {
       if (!live) return false;
       live.broadcast({

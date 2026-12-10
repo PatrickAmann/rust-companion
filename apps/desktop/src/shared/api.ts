@@ -105,6 +105,14 @@ export interface DesktopApi {
   setMinimap(patch: MinimapPatch): Promise<MinimapState>;
   /** Holt das Fenster der Minimap in Standardgröße auf den Hauptbildschirm zurück */
   resetMinimap(): Promise<MinimapState>;
+  /** Session-Statistik des aktiven Servers (siehe `StatsState`); ohne Angabe der laufende Wipe, ganzer Zeitraum */
+  stats(query?: StatsQuery): Promise<StatsState>;
+  /** Löscht die Statistik eines Wipes (ID aus `StatsState.wipes`) samt Wegen und Todesorten */
+  resetStats(wipeId: number): Promise<ActionResult>;
+  /** Wege und Todes-Heatmap zur gezeigten Karte, für die Anzeige ausgedünnt; nur abrufen, wenn die Ebene an ist */
+  mapTracks(ctx: MapContext, want: { paths: boolean; heat: boolean }): Promise<MapTracks>;
+  /** Zeitraum und ausgeblendete Mitglieder der Ebene „Wege“ (gilt für Karte und Minimap) */
+  setMapPaths(patch: Partial<MapPathOptions>): Promise<MapPathOptions>;
   /** Nur im Probe-Modus (`AppInfo.fake`): löst Probe-Ereignisse aus bzw. liest gezählte Benachrichtigungen */
   probe(name: string, arg?: unknown): Promise<unknown>;
   /** Die App soll eine Ansicht öffnen (Klick auf eine Benachrichtigung) */
@@ -146,6 +154,10 @@ export const CHANNELS = {
   minimap: 'rc:minimap',
   setMinimap: 'rc:minimap-set',
   resetMinimap: 'rc:minimap-reset',
+  stats: 'rc:stats',
+  resetStats: 'rc:stats-reset',
+  mapTracks: 'rc:map-tracks',
+  setMapPaths: 'rc:map-paths',
   probe: 'rc:probe',
   navigate: 'rc:navigate',
   speak: 'rc:speak',
@@ -329,7 +341,7 @@ export interface NotifySettings {
   teamChat: boolean;
 }
 
-export const MAP_LAYERS = ['grid', 'monuments', 'team', 'deaths', 'markers', 'own'] as const;
+export const MAP_LAYERS = ['grid', 'monuments', 'team', 'paths', 'deaths', 'markers', 'own'] as const;
 export type MapLayer = (typeof MAP_LAYERS)[number];
 /** Sichtbare Ebenen der Karte */
 export type MapLayers = Record<MapLayer, boolean>;
@@ -337,7 +349,8 @@ export const LAYER_NAMES: Record<MapLayer, string> = {
   grid: 'Raster',
   monuments: 'Monumente',
   team: 'Team',
-  deaths: 'Todesorte',
+  paths: 'Wege',
+  deaths: 'Todesorte & Heatmap',
   markers: 'Marker von Rust+',
   own: 'Eigene Marker & Zonen',
 };
@@ -385,7 +398,7 @@ export interface MapTeamMember {
   grid: string | null;
 }
 
-/** Ein Tod aus dem Ereignisprotokoll mit Ort (seit dem Wipe) */
+/** Ein Tod mit Ort in diesem Wipe und im Zeitraum der Ebenen (aus der Session-Statistik) */
 export interface MapDeath {
   id: number;
   name: string;
@@ -431,6 +444,146 @@ export interface MapState {
   items: MapItem[];
   /** Ebenen der Karte im Hauptfenster */
   layers: MapLayers;
+  /** Einstellungen der Ebene „Wege“ */
+  paths: MapPathOptions;
+}
+
+/** Zeitraum der Ebenen „Wege“ und „Todesorte & Heatmap“ in Stunden; 0: ganzer Wipe */
+export const PATH_HOURS = [1, 6, 24, 0] as const;
+export type PathHours = (typeof PATH_HOURS)[number];
+
+export interface MapPathOptions {
+  hours: PathHours;
+  /** SteamIDs der Mitglieder, deren Weg ausgeblendet ist */
+  hidden: string[];
+}
+
+/** Farben der Teammitglieder (Wege auf der Karte, Legende): feste Reihenfolge, je Mitglied gleichbleibend */
+export const MEMBER_COLORS = [
+  '#338ced',
+  '#e76624',
+  '#00a888',
+  '#d28e05',
+  '#e24d8b',
+  '#0aac23',
+  '#9887ef',
+  '#eb6263',
+] as const;
+
+export interface MapTrackMember {
+  steamId: string;
+  name: string;
+  /** Stelle in `MEMBER_COLORS` */
+  color: number;
+}
+
+export interface MapTrack extends MapTrackMember {
+  /** Linienzüge als `[x, y, x, y, …]` in Spielkoordinaten (Meter), für die Anzeige ausgedünnt */
+  segments: number[][];
+}
+
+/** Tode in einer Rasterzelle (Mittel der Orte) */
+export interface MapHeatCell {
+  x: number;
+  y: number;
+  n: number;
+}
+
+export interface MapTracks {
+  /** Mitglieder mit erfassten Wegpunkten in diesem Wipe (auch ausgeblendete) */
+  members: MapTrackMember[];
+  /** Wege der nicht ausgeblendeten Mitglieder im gewählten Zeitraum; leer, wenn nicht angefragt */
+  tracks: MapTrack[];
+  /** Todesorte im gewählten Zeitraum, gerastert; leer, wenn nicht angefragt */
+  heat: MapHeatCell[];
+}
+
+export const STATS_RANGES = ['wipe', 'today', 'day'] as const;
+/** `wipe`: ganzer Wipe; `today`: seit Mitternacht; `day`: letzte 24 h (jeweils auf volle Stunden) */
+export type StatsRange = (typeof STATS_RANGES)[number];
+
+export interface StatsQuery {
+  /** Wipe aus `StatsState.wipes`; ohne Angabe der laufende bzw. jüngste */
+  wipeId?: number | null;
+  range?: StatsRange;
+}
+
+export interface StatsWipe {
+  id: number;
+  /** Wipe-Zeitpunkt laut Server (ms seit Epoche); 0, wenn unbekannt */
+  wipeAt: number;
+  /** Erster und letzter erfasster Team-Stand */
+  firstAt: number;
+  lastAt: number;
+  /** Der jüngste Wipe dieses Servers */
+  latest: boolean;
+}
+
+export interface StatsMember {
+  steamId: string;
+  name: string;
+  /** Stelle in `MEMBER_COLORS` (wie auf der Karte) */
+  color: number;
+  /** Der gekoppelte Account */
+  self: boolean;
+  /** Im letzten Team-Stand online; `null`: gerade nicht erfasst (keine Verbindung, nicht mehr im Team) */
+  online: boolean | null;
+  /** Zeit, in der die App dieses Mitglied erfasst hat */
+  seenMs: number;
+  onlineMs: number;
+  /** Online, am Leben und länger als 3 min praktisch nicht bewegt */
+  afkMs: number;
+  meters: number;
+  deaths: number;
+  /** Laufendes Leben seit dem letzten Spawn; `null`: tot, unbekannt oder gerade nicht erfasst */
+  lifeNow: number | null;
+  /** Längstes Leben (beendete im Zeitraum und das laufende); `null`: keines bekannt */
+  lifeLongest: number | null;
+  /** Mittel der im Zeitraum beendeten Leben; `null`: keines bekannt */
+  lifeAvg: number | null;
+}
+
+export interface StatsDeath {
+  id: number;
+  at: number;
+  name: string;
+  grid: string | null;
+  lifeMs: number | null;
+}
+
+export interface StatsState {
+  /** Name des aktiven Servers; `null` ohne aktiven Server */
+  server: string | null;
+  relayId: string | null;
+  connection: { connected: boolean; text: string };
+  /** Die App erfasst gerade (frischer Team-Stand des aktiven Servers) */
+  recording: boolean;
+  /**
+   * Der jüngste Wipe ist in diesem Lauf der App durch einen Team-Stand bestätigt. `false`: letzter bekannter Wipe;
+   * ob der Server inzwischen gewipt hat, zeigt erst die Verbindung.
+   */
+  confirmed: boolean;
+  /** Wipes dieses Servers mit Daten, der jüngste zuerst */
+  wipes: StatsWipe[];
+  /** Der gezeigte Wipe; `null`: noch nichts erfasst */
+  wipe: StatsWipe | null;
+  range: StatsRange;
+  /** Beginn des Zeitraums (ms seit Epoche, volle Stunde); `null`: ganzer Wipe */
+  from: number | null;
+  /** Erfasste Zeit im Zeitraum und dessen Länge (`null`: bei früheren Wipes unbekannt) */
+  coverage: { observedMs: number; spanMs: number | null };
+  members: StatsMember[];
+  /** Jüngste Tode im Zeitraum (höchstens 8) */
+  deaths: StatsDeath[];
+  /** „Online über die Zeit“: je Tag (ganzer Wipe) oder je Stunde */
+  chart: {
+    unit: 'day' | 'hour';
+    /** Beginn jedes Abschnitts (ms seit Epoche) */
+    starts: number[];
+    /** Erfasste Zeit der App je Abschnitt (ms) */
+    observed: number[];
+    series: { steamId: string; online: number[] }[];
+  };
 }
 
 /** Ausschnitt der Karte: Mitte in Spielkoordinaten (Meter) und Zoom in Bildschirmpixeln je Meter */

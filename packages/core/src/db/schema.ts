@@ -162,3 +162,91 @@ export const mapItems = sqliteTable(
   },
   (t) => [index('map_items_relay_idx').on(t.relayId, t.wipe)],
 );
+
+/**
+ * Session-Statistik (RCP-0035, Desktop-App; der Bot nutzt sie nicht): ein Eintrag je Server und Wipe
+ * (`wipe` = Seed, Kartengröße und Wipe-Zeitpunkt wie bei `map_items`).
+ */
+export const statsWipes = sqliteTable(
+  'stats_wipes',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    relayId: text('relay_id').notNull(),
+    wipe: text('wipe').notNull(),
+    /** Wipe-Zeitpunkt laut Server (ms seit Epoche); 0, wenn unbekannt */
+    wipeAt: integer('wipe_at').notNull(),
+    mapSize: integer('map_size').notNull(),
+    /** Erster und letzter erfasster Team-Stand (ms seit Epoche) */
+    firstAt: integer('first_at').notNull(),
+    lastAt: integer('last_at').notNull(),
+  },
+  (t) => [unique('stats_wipes_key').on(t.relayId, t.wipe)],
+);
+
+/**
+ * Teammitglied in einem Wipe (Schlüssel ist die SteamID). Der Eintrag mit leerer SteamID steht für die App selbst:
+ * seine Stunden-Einträge sagen, wann die App Team-Stände erfasst hat (Abdeckung).
+ */
+export const statsMembers = sqliteTable(
+  'stats_members',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    wipeId: integer('wipe_id').notNull(),
+    steamId: text('steam_id').notNull(),
+    name: text('name').notNull(),
+    firstAt: integer('first_at').notNull(),
+    lastAt: integer('last_at').notNull(),
+    /** `deathTime` und `spawnTime` aus dem letzten Team-Stand (ms seit Epoche; 0: unbekannt) */
+    lastDeathAt: integer('last_death_at').notNull().default(0),
+    lastSpawnAt: integer('last_spawn_at').notNull().default(0),
+    alive: integer('alive', { mode: 'boolean' }).notNull().default(false),
+    online: integer('online', { mode: 'boolean' }).notNull().default(false),
+  },
+  (t) => [unique('stats_members_key').on(t.wipeId, t.steamId)],
+);
+
+/** Summen je Mitglied und Stunde (`hour` = ms seit Epoche / 3 600 000, abgerundet) */
+export const statsBuckets = sqliteTable(
+  'stats_buckets',
+  {
+    memberId: integer('member_id').notNull(),
+    hour: integer('hour').notNull(),
+    /** Erfasste Zeit: das Mitglied stand in zwei aufeinanderfolgenden Team-Ständen */
+    seenMs: integer('seen_ms').notNull().default(0),
+    onlineMs: integer('online_ms').notNull().default(0),
+    afkMs: integer('afk_ms').notNull().default(0),
+    meters: real('meters').notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.memberId, t.hour] })],
+);
+
+/** Wegpunkte je Mitglied, ausgedünnt (Spielkoordinaten in ganzen Metern); `brk`: beginnt einen neuen Linienzug */
+export const statsTrack = sqliteTable(
+  'stats_track',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    memberId: integer('member_id').notNull(),
+    /** ms seit Epoche */
+    at: integer('at').notNull(),
+    x: integer('x').notNull(),
+    y: integer('y').notNull(),
+    brk: integer('brk', { mode: 'boolean' }).notNull().default(false),
+  },
+  (t) => [index('stats_track_member_idx').on(t.memberId, t.at)],
+);
+
+/** Tode je Mitglied; `at` ist `deathTime` des Servers, sonst der Zeitpunkt der Beobachtung */
+export const statsDeaths = sqliteTable(
+  'stats_deaths',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    memberId: integer('member_id').notNull(),
+    at: integer('at').notNull(),
+    /** Ort in Spielkoordinaten; `null`, wenn unbekannt */
+    x: real('x'),
+    y: real('y'),
+    /** Dauer des beendeten Lebens (Spawn bis Tod); `null`, wenn unbekannt */
+    lifeMs: integer('life_ms'),
+  },
+  (t) => [unique('stats_deaths_key').on(t.memberId, t.at)],
+);

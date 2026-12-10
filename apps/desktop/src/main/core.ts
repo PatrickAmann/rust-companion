@@ -17,11 +17,12 @@ import type { AccountSummary, AppState, DeviceResult, DevicesState, LinkResult, 
 import { createActivity, type Activity, type ActivityApi } from './activity.js';
 import { createDevices, type DesktopDevices } from './devices.js';
 import { linkState } from './link.js';
-import { createMap, type DesktopMap, type MapCache } from './map.js';
+import { createMap, wipeKey, type DesktopMap, type MapCache } from './map.js';
 import type { Notifier } from './notify.js';
-import { createOverview } from './overview.js';
+import { createOverview, parseTeam } from './overview.js';
 import { createStore } from './settings.js';
 import { listServers } from './servers.js';
+import { createStats, type DesktopStats } from './stats.js';
 
 /** Besitzer aller Kopplungen der App (Spalte `accounts.fingerprint`; im Bot steht dort das Piscord-Mitglied) */
 export const LOCAL_OWNER = 'desktop';
@@ -50,6 +51,10 @@ export interface DesktopCore {
   activity: ActivityApi;
   /** Karte des aktiven Servers mit eigenen Markern und Zonen (siehe `map.ts`) */
   map: DesktopMap;
+  /** Session-Statistik, Wege und Todesorte (siehe `stats.ts`) */
+  stats: DesktopStats;
+  /** Speist gestellte Team-Stände in die Statistik des aktiven Servers ein (Probe-Modus); `false` ohne bekannten Wipe */
+  feedStats(samples: { at: number; team: unknown }[]): boolean;
   /** Legt einen Timer beliebiger Dauer für den aktiven Server an (Probe-Modus) */
   startTimer(name: string, ms: number): DeviceResult;
   /** Prüft den Ablauf der Kopplung; der Hauptprozess ruft es regelmäßig auf */
@@ -118,7 +123,30 @@ export function createDesktopCore(opts: {
     now,
     log,
     link,
-    onTeam: (relayId, connectionId, team) => activity.team(relayId, connectionId, team),
+    onTeam: (relayId, connectionId, team) => {
+      // getrennt: scheitert das Protokoll, erfasst die Statistik den Stand trotzdem (und umgekehrt)
+      try {
+        activity.team(relayId, connectionId, team);
+      } catch (e) {
+        log('app', `Team-Ereignisse fehlgeschlagen: ${String(e)}`);
+      }
+      stats.team(relayId, team);
+    },
+  });
+  const wipeOf = (relayId: string) => {
+    const info = overview.currentInfo(relayId);
+    return info && info.mapSize > 0 ? { key: wipeKey(info), wipeAt: info.wipeAt, mapSize: info.mapSize } : undefined;
+  };
+  const stats: DesktopStats = createStats({
+    db,
+    servers,
+    now,
+    log,
+    link,
+    wipe: wipeOf,
+    self: () => account()?.steamId,
+    store: createStore(db),
+    onChange,
   });
   const devices: DesktopDevices = createDevices({
     db,
@@ -153,6 +181,7 @@ export function createDesktopCore(opts: {
     store: createStore(db),
     cache: opts.mapCache,
     onChange,
+    stats,
   });
 
   function onPush(owner: Account, entry: { stopped: boolean }, p: PushNotification): void {
@@ -300,6 +329,7 @@ export function createDesktopCore(opts: {
     },
     async stop() {
       stopped = true;
+      stats.stop();
       activity.stop();
       servers.stop();
       await stopListen();
@@ -355,6 +385,19 @@ export function createDesktopCore(opts: {
     },
     activity: activity.api,
     map,
+    stats,
+    feedStats(samples) {
+      const active = servers.active();
+      const wipe = active && wipeOf(active.relayId);
+      if (!active || !wipe) return false;
+      for (const s of samples) {
+        const team = parseTeam(s.team, wipe.mapSize);
+        if (team) stats.sample(active.relayId, wipe, team, s.at);
+      }
+      stats.flush();
+      onChange();
+      return true;
+    },
     startTimer: (name, ms) => activity.startTimer(name, ms, null),
     watch() {
       if (stopped) return;

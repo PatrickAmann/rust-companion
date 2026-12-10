@@ -311,6 +311,7 @@ if (!app.requestSingleInstanceLock()) {
       removeDevice: (relayId, entityId) => desktop.removeDevice(relayId, entityId),
       activity: desktop.activity,
       map: desktop.map,
+      stats: desktop.stats,
       minimap: {
         state: () => mini.state(),
         set: (patch) => {
@@ -325,6 +326,8 @@ if (!app.requestSingleInstanceLock()) {
               if (name === 'alarm') return ports.probe.alarm();
               if (name === 'team') return ports.probe.team();
               if (name === 'death') return ports.probe.death();
+              // eine gestellte Vorgeschichte (Wege, Tode, Standzeiten) für Statistik und Karte
+              if (name === 'stats') return desktop.feedStats(ports.probe.session());
               if (name === 'chat') return typeof arg === 'string' && ports.probe.chat(arg.slice(0, 200));
               if (name === 'timer') {
                 return typeof arg === 'number' && desktop.startTimer('Probe-Timer', Math.max(100, arg)).ok;
