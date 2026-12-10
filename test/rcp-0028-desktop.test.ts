@@ -130,6 +130,8 @@ describe('RCP-0028 Brücke', () => {
         switchDevice: async () => ({ ok: true }),
         renameDevice: () => ({ ok: true }),
         removeDevice: () => ({ ok: true }),
+        // RCP-0032: die Aufrufe selbst prüft rcp-0032
+        activity: {} as never,
         trusted: () => trusted,
       },
     );
@@ -150,6 +152,16 @@ describe('RCP-0028 Brücke', () => {
         CHANNELS.switchDevice,
         CHANNELS.renameDevice,
         CHANNELS.removeDevice,
+        // RCP-0032 (ohne `rc:probe`: nur im Probe-Modus)
+        CHANNELS.alarms,
+        CHANNELS.events,
+        CHANNELS.markAlarmsRead,
+        CHANNELS.createTimer,
+        CHANNELS.cancelTimer,
+        CHANNELS.setWipe,
+        CHANNELS.settings,
+        CHANNELS.setSettings,
+        CHANNELS.testNotification,
       ].sort(),
     );
   });

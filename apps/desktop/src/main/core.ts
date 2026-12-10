@@ -14,7 +14,10 @@ import {
 } from '@rust-companion/core/rustplus/ports.js';
 import { createServerLink } from '@rust-companion/core/servers.js';
 import type { AccountSummary, AppState, DeviceResult, DevicesState, LinkResult, Overview } from '../shared/api.js';
+import { createActivity, type Activity, type ActivityApi } from './activity.js';
 import { createDevices, type DesktopDevices } from './devices.js';
+import { linkState } from './link.js';
+import type { Notifier } from './notify.js';
 import { createOverview } from './overview.js';
 import { listServers } from './servers.js';
 
@@ -41,8 +44,18 @@ export interface DesktopCore {
   switchDevice(relayId: string, entityId: string, on: boolean): Promise<DeviceResult>;
   renameDevice(relayId: string, entityId: string, name: string): DeviceResult;
   removeDevice(relayId: string, entityId: string): DeviceResult;
+  /** Alarme, Ereignisse, Timer, Benachrichtigungen (siehe `activity.ts`) */
+  activity: ActivityApi;
+  /** Legt einen Timer beliebiger Dauer für den aktiven Server an (Probe-Modus) */
+  startTimer(name: string, ms: number): DeviceResult;
   /** Prüft den Ablauf der Kopplung; der Hauptprozess ruft es regelmäßig auf */
   tick(): void;
+  /**
+   * Beobachtet den aktiven Server im Hintergrund (Team, Geräte, Verbindung), damit dem Protokoll nichts entgeht;
+   * der Hauptprozess ruft es alle 5 s auf. Die Module fragen dabei nicht häufiger als ihre eigenen Takte
+   * (Team 15 s, Zeit 30 s, Info und Geräte 60 s).
+   */
+  watch(): void;
 }
 
 export function createDesktopCore(opts: {
@@ -54,6 +67,10 @@ export function createDesktopCore(opts: {
   now?: () => number;
   /** Der Zustand hat sich geändert (Oberfläche neu laden) */
   onChange: () => void;
+  /** Benachrichtigungen des Betriebssystems; ohne Angabe werden keine gezeigt */
+  notifier?: Notifier;
+  /** Sprachausgabe (die Oberfläche spricht) */
+  speak?: (text: string) => void;
 }): DesktopCore {
   const { db, auth, push, relay, log, onChange } = opts;
   const now = opts.now ?? Date.now;
@@ -73,15 +90,50 @@ export function createDesktopCore(opts: {
     memberName: () => account()?.steamName,
     formatDuration: (ms) => `${Math.max(0, Math.floor(ms / 60_000))} min`,
     onConnected: () => {
+      confirmed = servers.connectionId();
       devices.connected();
+      activity.connected();
       onChange();
     },
-    onBroadcast: (b) => devices.broadcast(b),
+    onBroadcast: (b) => {
+      devices.broadcast(b);
+      overview.broadcast(b);
+      activity.broadcast(b);
+    },
   });
 
-  const overview = createOverview({ db, servers, now, log });
-  // erst nach `servers` (braucht die Verbindung); dessen Rückrufe kommen frühestens nach dem Verbinden
-  const devices: DesktopDevices = createDevices({ db, servers, now, log, onChange });
+  /** Verbindung, für die `onConnected` kam (der Spielserver hat auf `getInfo` geantwortet) */
+  let confirmed: number | undefined;
+  const link = linkState(servers, () => confirmed);
+  // erst nach `servers` (brauchen die Verbindung); dessen Rückrufe kommen frühestens nach dem Verbinden
+  const overview = createOverview({
+    db,
+    servers,
+    now,
+    log,
+    link,
+    onTeam: (relayId, connectionId, team) => activity.team(relayId, connectionId, team),
+  });
+  const devices: DesktopDevices = createDevices({
+    db,
+    servers,
+    now,
+    log,
+    onChange,
+    link,
+    onSignal: (s) => activity.device(s),
+  });
+  const activity: Activity = createActivity({
+    db,
+    servers,
+    now,
+    log,
+    onChange,
+    notifier: opts.notifier ?? { show: () => {} },
+    speak: opts.speak ?? (() => {}),
+    time: () => overview.time(),
+    lastTeam: (relayId, maxAge) => overview.team(relayId, maxAge),
+  });
 
   function onPush(owner: Account, entry: { stopped: boolean }, p: PushNotification): void {
     if (entry.stopped) return;
@@ -92,7 +144,10 @@ export function createDesktopCore(opts: {
     log('rustplus', `Push ${p.channel} für ${owner.steamId}`);
     if (p.channel === 'alarm') {
       // wie im Bot: der Titel des Alarm-Pushs ist der Name des Smart Alarms aus der Kopplung
-      if (typeof p.body.id === 'string') devices.alarmed(p.body.id, printable(p.title, 100), now());
+      if (typeof p.body.id === 'string') {
+        devices.alarmed(p.body.id, printable(p.title, 100), now());
+        activity.pushAlarm(p.body.id, p.title, p.message);
+      }
       return;
     }
     if (p.channel !== 'pairing') return;
@@ -221,19 +276,21 @@ export function createDesktopCore(opts: {
       const row = account();
       if (row && row.status === 'active' && row.expiresAt > now()) startListen(row);
       servers.reselect();
+      activity.start();
     },
     async stop() {
       stopped = true;
+      activity.stop();
       servers.stop();
       await stopListen();
     },
     state() {
       const row = account();
-      const connected = servers.connected();
+      const connected = link.connected();
       return {
         account: row ? summary(row) : null,
         servers: listServers(db),
-        connection: { connected, text: connected ? 'verbunden' : servers.reason() },
+        connection: { connected, text: link.text() },
         linking,
       };
     },
@@ -276,8 +333,17 @@ export function createDesktopCore(opts: {
       onChange();
       return !!name;
     },
+    activity: activity.api,
+    startTimer: (name, ms) => activity.startTimer(name, ms, null),
+    watch() {
+      if (stopped) return;
+      activity.watch();
+      // nur bei bestätigter Verbindung: steht bloß der WebSocket zum Relay, fragt die App nichts
+      if (!servers.active() || !link.connected()) return;
+      overview.read().catch(failed('Beobachten'));
+      devices.read();
+    },
     tick() {
-      overview.tick();
       const row = account();
       if (!row || row.status !== 'active' || row.expiresAt > now()) return;
       const same = and(

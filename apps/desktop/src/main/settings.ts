@@ -1,0 +1,73 @@
+// Dauerhafte Einstellungen und kleine Merker der App in `rust_state` des Kerns (Schlüssel mit Präfix `desktop`).
+import { eq } from 'drizzle-orm';
+import type { Db } from '@rust-companion/core/db/index.js';
+import { rustState } from '@rust-companion/core/db/schema.js';
+import type { NotifySettings } from '../shared/api.js';
+
+export const DEFAULT_SETTINGS: NotifySettings = {
+  death: true,
+  teamOnline: false,
+  upkeep: true,
+  timer: true,
+  speech: false,
+  silent: false,
+  // aus: läuft der Bot im selben Team, würden sonst zwei antworten
+  teamChat: false,
+};
+
+const SETTINGS_KEY = 'desktopSettings';
+
+export interface Store {
+  /** JSON-Wert unter dem Schlüssel; `fallback` bei fehlendem oder unlesbarem Eintrag */
+  read<T>(key: string, fallback: T): T;
+  write(key: string, value: unknown): void;
+}
+
+export function createStore(db: Db): Store {
+  return {
+    read(key, fallback) {
+      const raw = db.select().from(rustState).where(eq(rustState.key, key)).get()?.value;
+      if (raw === undefined) return fallback;
+      try {
+        return JSON.parse(raw) as typeof fallback;
+      } catch {
+        return fallback;
+      }
+    },
+    write(key, value) {
+      const text = JSON.stringify(value);
+      db.insert(rustState)
+        .values({ key, value: text })
+        .onConflictDoUpdate({ target: rustState.key, set: { value: text } })
+        .run();
+    },
+  };
+}
+
+export interface Settings {
+  get(): NotifySettings;
+  /** Übernimmt nur bekannte Schalter mit Wahrheitswert; liefert den neuen Stand */
+  set(patch: unknown): NotifySettings;
+}
+
+export function createSettings(store: Store): Settings {
+  const keys = Object.keys(DEFAULT_SETTINGS) as (keyof NotifySettings)[];
+  const clean = (raw: unknown): Partial<NotifySettings> => {
+    const out: Partial<NotifySettings> = {};
+    if (!raw || typeof raw !== 'object') return out;
+    for (const k of keys) {
+      const v = (raw as Record<string, unknown>)[k];
+      if (typeof v === 'boolean') out[k] = v;
+    }
+    return out;
+  };
+  const get = (): NotifySettings => ({ ...DEFAULT_SETTINGS, ...clean(store.read<unknown>(SETTINGS_KEY, {})) });
+  return {
+    get,
+    set(patch) {
+      const next = { ...get(), ...clean(patch) };
+      store.write(SETTINGS_KEY, next);
+      return next;
+    },
+  };
+}

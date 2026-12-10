@@ -44,7 +44,15 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
   async function launch(dataDir?: string, env?: Record<string, string>) {
     const app = await start(dataDir, env);
     apps.push(app);
-    await app.cdp.waitFor('!!document.querySelector("[data-testid=view-servers]")', 'Ansicht Server');
+    await app.cdp
+      .waitFor('!!document.querySelector("[data-testid=view-servers]")', 'Ansicht Server')
+      .catch(async (e: unknown) => {
+        // zum Eingrenzen: was das Fenster zeigt und was die App ausgegeben hat
+        const page = await app.cdp
+          .eval<string>('location.href + " " + document.documentElement.outerHTML.slice(0, 600)')
+          .catch(String);
+        throw new Error(`${e instanceof Error ? e.message : String(e)}\n${page}\n${app.output().slice(-1500)}`);
+      });
     return app;
   }
   const tmp = () => {
@@ -78,8 +86,10 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,devices|info|link|onChanged|onTheme|overview|removeDevice|renameDevice|state|switchDevice|unlink|useServer',
+      'undefined,undefined,alarms|cancelTimer|createTimer|devices|events|info|link|markAlarmsRead|onChanged|onNavigate|onSpeak|onTheme|overview|probe|removeDevice|renameDevice|setSettings|setWipe|settings|state|switchDevice|testNotification|unlink|useServer',
     );
+    // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
+    expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
   }, 60_000);
 
   it('[AK Server] gekoppelte Server aus der Datenbank des Kerns; andere Bereiche zeigen den Platzhalter', async () => {
@@ -268,8 +278,170 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(card)}).length === 3`, 'Gerät entfernt');
       expect(await text('[data-testid=view-devices]')).not.toContain('Tor alt');
 
+      // RCP-0032: Alarm, Timer, Ereignisse, Benachrichtigungen
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const probeState = () =>
+        cdp.eval<{ shown: { title: string; body: string }[]; spoken: string[]; sent: string[] }>(
+          'window.rc.probe("state")',
+        );
+      const setInput = (testid: string, value: string) =>
+        cdp.eval(`(() => {
+          const input = document.querySelector("[data-testid=${testid}]");
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        })()`);
+      await cdp.eval('document.querySelector("nav button[data-view=overview]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=overview-event]")', 'Ereignisse in der Übersicht');
+      // das Schalten von vorhin steht im Protokoll
+      expect(await text('[data-testid=overview-events]')).toContain('Licht Base eingeschaltet (App)');
+      expect(await text('[data-testid=overview-timers]')).toContain('Kein Timer läuft.');
+      expect(await count('[data-testid=alarm-bar]')).toBe(0);
+      expect(await count('[data-testid=nav-count]')).toBe(0);
+
+      // Alarm kommt (Push und Broadcast): Leiste, Zähler, Ereignis, gezählte Benachrichtigung
+      expect(await cdp.eval('window.rc.probe("alarm")')).toBe(true);
+      await cdp.waitFor('!!document.querySelector("[data-testid=alarm-bar]")', 'Alarm-Leiste');
+      const bar = await text('[data-testid=alarm-bar]');
+      expect(bar).toContain('Raid-Alarm „Alarm Kern“');
+      expect(bar).toContain('Team online: Probe-Spieler, Dresh <b>Fumble</b>');
+      await cdp.waitFor('document.querySelector("[data-testid=nav-count]")?.innerText === "1"', 'Zähler 1');
+      expect(await text('[data-testid=overview-events]')).toContain('Raid-Alarm „Alarm Kern“');
+      const alarmNotes = (await probeState()).shown.filter((n) => n.title === 'Raid-Alarm „Alarm Kern“');
+      expect(alarmNotes).toEqual([
+        {
+          title: 'Raid-Alarm „Alarm Kern“',
+          body: 'Your base is under attack! · Probe-Server | Solo/Duo | Monthly',
+          silent: false,
+        },
+      ]);
+      // Schnell-Anlegen in der Übersicht
+      await cdp.eval('document.querySelector("[data-testid=overview-timers] .chip").click()');
+      await cdp.waitFor(
+        'document.querySelectorAll("[data-testid=overview-timers] [data-testid=timer]").length === 1',
+        'Timer in der Übersicht',
+      );
+      expect(await text('[data-testid=overview-timers] [data-testid=timer-left]')).toMatch(/^[45]:\d\d$/);
+      await shot('uebersicht-alarm');
+
+      // Klick auf die Benachrichtigung öffnet „Alarme & Timer“; das setzt den Zähler zurück
+      await cdp.eval('window.rc.probe("click")');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-alarms]")', 'Ansicht Alarme & Timer');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=timeline-item]").length === 1', 'Zeitleiste');
+      const item = await text('[data-testid=timeline-item]');
+      expect(item).toContain('Raid-Alarm „Alarm Kern“');
+      expect(item).toMatch(/Team online\s+Probe-Spieler, Dresh <b>Fumble<\/b> \(2 von 3\)/);
+      expect(item).toContain('Your base is under attack!');
+      expect(await count('[data-testid=view-alarms] b')).toBe(0);
+      await cdp.waitFor('document.querySelectorAll("[data-testid=nav-count]").length === 0', 'Zähler zurückgesetzt');
+      expect(await cdp.eval('window.rc.alarms().then((a) => a.unread)')).toBe(0);
+
+      // Timer: läuft (Restzeit tickt in der Oberfläche), anlegen, abbrechen
+      const timerRow = '[data-testid=timers] [data-testid=timer]';
+      await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(timerRow)}).length === 1`, 'Timer in der Ansicht');
+      const left = await text(`${timerRow} [data-testid=timer-left]`);
+      await cdp.waitFor(
+        `document.querySelector(${JSON.stringify(`${timerRow} [data-testid=timer-left]`)}).innerText !== ${JSON.stringify(left)}`,
+        'Restzeit tickt',
+      );
+      await setInput('timer-name', 'Recycler <i>x</i>');
+      await setInput('timer-minutes', '2');
+      await cdp.eval('document.querySelector("[data-testid=timer-add]").click()');
+      await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(timerRow)}).length === 2`, 'zweiter Timer');
+      expect(await text('[data-testid=timers]')).toContain('Recycler <i>x</i>');
+      expect(await count('[data-testid=timers] i')).toBe(0);
+      const recycler = `[...document.querySelectorAll(${JSON.stringify(timerRow)})].find((e) => e.innerText.includes("Recycler"))`;
+      expect(await cdp.eval(`${recycler}.querySelector("[data-testid=timer-left]").innerText`)).toMatch(/^[12]:\d\d$/);
+      await cdp.eval(`${recycler}.querySelector("[data-testid=timer-cancel]").click()`);
+      await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(timerRow)}).length === 1`, 'Timer abgebrochen');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=eventlog]").innerText.includes("Timer „Recycler <i>x</i>“ abgebrochen")',
+        'Abbruch im Protokoll',
+      );
+      // ein sehr kurzer Timer läuft ab: Ereignis und Benachrichtigung
+      expect(await cdp.eval('window.rc.probe("timer", 1200)')).toBe(true);
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=eventlog]").innerText.includes("Timer „Probe-Timer“ ist abgelaufen")',
+        'Ablauf im Protokoll',
+      );
+      expect(await count(timerRow)).toBe(1);
+      expect((await probeState()).shown.map((n) => n.title)).toContain('Timer „Probe-Timer“ ist abgelaufen');
+
+      // Team-Änderung der Probe und Filter nach Art
+      expect(await cdp.eval('window.rc.probe("team")')).toBe(true);
+      await cdp.eval('document.querySelector("[data-testid=eventlog] [data-filter=team]").click()');
+      await cdp.waitFor(
+        '[...document.querySelectorAll("[data-testid=event]")].length > 0 && [...document.querySelectorAll("[data-testid=event]")].every((e) => e.dataset.kind === "team")',
+        'Filter Team',
+      );
+      expect(await text('[data-testid=eventlog]')).toContain('Kalle ist online');
+      await cdp.eval('document.querySelector("[data-testid=eventlog] [data-filter=alarm]").click()');
+      await cdp.waitFor(
+        'document.querySelectorAll("[data-testid=event]").length === 1 && document.querySelector("[data-testid=event]").dataset.kind === "alarm"',
+        'Filter Alarme',
+      );
+      await cdp.eval('document.querySelector("[data-testid=eventlog] [data-filter=all]").click()');
+
+      // Wipe-Countdown: Zeitpunkt eintragen
+      expect(await text('[data-testid=wipe]')).toContain('Kein Zeitpunkt eingetragen');
+      await cdp.eval('document.querySelector("[data-testid=wipe-edit]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=wipe-input]")', 'Eingabe Wipe');
+      const inTenDays = await cdp.eval<string>(`(() => {
+        const d = new Date(Date.now() + 10 * 86400000);
+        const p = (n) => String(n).padStart(2, "0");
+        return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" + p(d.getHours()) + ":" + p(d.getMinutes());
+      })()`);
+      await setInput('wipe-input', inTenDays);
+      await cdp.waitFor('document.querySelector("[data-testid=wipe-save]")?.disabled === false', 'Wipe speichern');
+      await cdp.eval('document.querySelector("[data-testid=wipe-save]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=wipe-left]")', 'Wipe-Countdown');
+      expect(await text('[data-testid=wipe-left]')).toMatch(/^Wipe in (9 d 23 h|10 d)$/);
+      await shot('alarme');
+
+      // Übersicht: „Ereignisse“ zeigt höchstens 8 Zeilen und wächst nicht mit neuen Ereignissen
+      await cdp.eval('document.querySelector("nav button[data-view=overview]").click()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=overview-event]").length === 8', 'acht Ereignisse');
+      for (const ms of [150, 160]) expect(await cdp.eval(`window.rc.probe("timer", ${ms})`)).toBe(true);
+      await cdp.waitFor(
+        '[...document.querySelectorAll("[data-testid=overview-event]")].filter((e) => e.innerText.includes("Probe-Timer“ ist abgelaufen")).length >= 2',
+        'neue Ereignisse oben',
+      );
+      expect(await count('[data-testid=overview-event]')).toBe(8);
+
       await cdp.eval('document.querySelector("nav button[data-view=settings]").click()');
       await cdp.waitFor('!!document.querySelector("[data-testid=account-name]")', 'Account in den Einstellungen');
+      // Benachrichtigungen: Schalter sind dauerhaft, Test-Benachrichtigung wird im Probe-Modus gezählt
+      await cdp.waitFor('!!document.querySelector("[data-testid=setting-speech]")', 'Einstellungen Benachrichtigungen');
+      expect(
+        await cdp.eval('document.querySelector("[data-testid=setting-speech]").getAttribute("aria-checked")'),
+      ).toBe('false');
+      expect(
+        await cdp.eval('document.querySelector("[data-testid=setting-teamChat]").getAttribute("aria-checked")'),
+      ).toBe('false');
+      await cdp.eval('document.querySelector("[data-testid=setting-speech]").click()');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=setting-speech]").getAttribute("aria-checked") === "true"',
+        'Sprachausgabe an',
+      );
+      expect(await cdp.eval('window.rc.settings().then((s) => s.speech + "," + s.teamChat + "," + s.silent)')).toBe(
+        'true,false,false',
+      );
+      await cdp.eval('document.querySelector("[data-testid=notify-test]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=notify-note]")', 'Test gesendet');
+      const afterTest = await probeState();
+      expect(afterTest.shown.at(-1)).toMatchObject({ title: 'Test-Benachrichtigung', silent: false });
+      expect(afterTest.spoken).toEqual(['Raid-Alarm Test']);
+      // Befehle im Teamchat: aus = keine Antwort; eingeschaltet beantwortet die App `!timer`
+      await cdp.eval('window.rc.probe("chat", "!timer Ofen 3")');
+      await cdp.eval('document.querySelector("[data-testid=setting-teamChat]").click()');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=setting-teamChat]").getAttribute("aria-checked") === "true"',
+        'Teamchat-Befehle an',
+      );
+      expect((await probeState()).sent).toEqual([]);
+      await cdp.eval('window.rc.probe("chat", "!timer Ofen 3")');
+      await cdp.waitFor('window.rc.probe("state").then((s) => s.sent.length === 1)', 'Antwort im Teamchat');
+      expect((await probeState()).sent).toEqual(['Timer „Ofen“ läuft: 3 min']);
+      await shot('einstellungen');
       expect(await text('[data-testid=account-name]')).toBe('Probe-Spieler');
       expect(await text('[data-testid=view-settings]')).toContain('Probe-Daten');
 
@@ -277,6 +449,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const state = await cdp.eval<string>('window.rc.state().then((s) => JSON.stringify(s))');
       const log = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
       expect(state + log).not.toContain('probe-token');
+      // weder Inhalte des Teamchats noch der Text des Alarm-Pushs stehen im Log
+      expect(log).not.toMatch(/Ofen|under attack/);
       expect(log).toContain('gekoppelt');
 
       await cdp.eval('document.querySelector("[data-testid=unlink]").click()');

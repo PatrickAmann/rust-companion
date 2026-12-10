@@ -8,6 +8,7 @@ import { printable } from '@rust-companion/core/rustplus/ports.js';
 import type { ServerLink } from '@rust-companion/core/servers.js';
 import { gridLabel } from '@rust-companion/core/team.js';
 import type { Overview, TeamMemberSummary } from '../shared/api.js';
+import { plainLink, type LinkState } from './link.js';
 
 /** Höchstalter der Daten, bevor `read` neu fragt (wie die Takte des Bots) */
 export const INFO_MS = 60_000;
@@ -51,16 +52,33 @@ export function parseTeam(raw: unknown, mapSize: number | undefined): TeamMember
       alive: m.isAlive === true,
       leader: steamId !== '0' && steamId === leader,
       grid: known ? (gridLabel(x, y, mapSize) ?? null) : null,
+      deathAt: num(m.deathTime) * 1000,
+      spawnAt: num(m.spawnTime) * 1000,
     };
   });
 }
 
-export function createOverview(opts: { db: Db; servers: ServerLink; now: () => number; log: Log }): {
+export function createOverview(opts: {
+  db: Db;
+  servers: ServerLink;
+  now: () => number;
+  log: Log;
+  /** Jeder neue Team-Stand (Abfrage oder Broadcast `teamChanged`) mit Server und Verbindung, zu denen er gehört */
+  onTeam?: (relayId: string, connectionId: number, team: TeamMemberSummary[]) => void;
+  /** Bestätigte Verbindung (siehe `link.ts`); ohne Angabe der Stand des Kerns */
+  link?: LinkState;
+}): {
+  /** Liest fällige Werte neu (Info 60 s, Team 15 s, Zeit 30 s): die einzige Stelle, die `getTeamInfo` regelmäßig fragt */
   read(): Promise<Overview>;
-  /** Nimmt eine Zeitprobe für „bis Tag/Nacht“, auch wenn die Übersicht nicht offen ist */
-  tick(): void;
+  /** Broadcast der Verbindung zum aktiven Server (nur `teamChanged`) */
+  broadcast(b: Record<string, unknown>): void;
+  /** Antwort auf `!time` (eine eigene Abfrage) */
+  time(): Promise<string>;
+  /** Letzter Team-Stand des Servers, wenn er nicht älter als `maxAge` ist */
+  team(relayId: string, maxAge: number): TeamMemberSummary[] | undefined;
 } {
-  const { db, servers, now, log } = opts;
+  const { db, servers, now, log, onTeam } = opts;
+  const link = opts.link ?? plainLink(servers);
   const gameTime = createGameTime({ db, servers, now, log });
   /** Stand je Verbindung: ein Wechsel des Servers oder eine neue Verbindung beginnt von vorn */
   let key: string | undefined;
@@ -68,20 +86,41 @@ export function createOverview(opts: { db: Db; servers: ServerLink; now: () => n
   let team: { at: number; value: TeamMemberSummary[] | null } | undefined;
   let time: { at: number; value: string | null } | undefined;
   let running: Promise<void> | undefined;
+  /** Zeitpunkt des letzten Versuchs je Abfrage: auch eine gescheiterte Abfrage wird erst nach ihrem Takt wiederholt */
+  let asked: { info?: number; team?: number; time?: number } = {};
+
+  function setTeam(relayId: string, raw: unknown): void {
+    const value = parseTeam(raw, info?.value?.mapSize);
+    team = { at: now(), value };
+    const connectionId = servers.connectionId();
+    if (value && connectionId !== undefined && servers.active()?.relayId === relayId) {
+      try {
+        onTeam?.(relayId, connectionId, value);
+      } catch (e) {
+        log('app', `Team-Ereignisse fehlgeschlagen: ${String(e)}`);
+      }
+    }
+  }
 
   async function refresh(relayId: string): Promise<void> {
-    const t = now();
-    const stale = (entry: { at: number } | undefined, maxAge: number) => !entry || t - entry.at >= maxAge;
+    const tries = asked;
+    /** fällig? Dann gilt der Versuch ab jetzt */
+    const due = (what: 'info' | 'team' | 'time', maxAge: number) => {
+      const last = tries[what];
+      if (last !== undefined && now() - last < maxAge) return false;
+      tries[what] = now();
+      return true;
+    };
     const same = () => key === relayId;
     const jobs: Promise<void>[] = [];
-    if (stale(info, INFO_MS)) {
+    if (due('info', INFO_MS)) {
       jobs.push(
         servers.request({ getInfo: {} }).then((res) => {
           if (same()) info = { at: now(), value: parseInfo(res.info) };
         }),
       );
     }
-    if (stale(time, TIME_MS)) {
+    if (due('time', TIME_MS)) {
       jobs.push(
         gameTime.command().then((text) => {
           // `command` meldet Fehler als Text „Keine Zeit: …“
@@ -91,10 +130,10 @@ export function createOverview(opts: { db: Db; servers: ServerLink; now: () => n
     }
     await Promise.all(jobs.map((j) => j.catch((e: unknown) => log('app', `Übersicht: ${String(e)}`))));
     // nach der Serverinfo, denn das Planquadrat braucht die Kartengröße
-    if (same() && stale(team, TEAM_MS)) {
+    if (same() && due('team', TEAM_MS)) {
       await servers.request({ getTeamInfo: {} }).then(
         (res) => {
-          if (same()) team = { at: now(), value: parseTeam(res.teamInfo, info?.value?.mapSize) };
+          if (same()) setTeam(relayId, res.teamInfo);
         },
         (e: unknown) => log('app', `Übersicht: ${String(e)}`),
       );
@@ -102,20 +141,27 @@ export function createOverview(opts: { db: Db; servers: ServerLink; now: () => n
   }
 
   return {
-    tick() {
-      if (servers.connected()) void gameTime.tick();
+    time: () => gameTime.command(),
+    team: (relayId, maxAge) => (key === relayId && team?.value && now() - team.at <= maxAge ? team.value : undefined),
+    broadcast(b) {
+      const raw = (b.teamChanged as { teamInfo?: unknown } | undefined)?.teamInfo;
+      const active = servers.active();
+      // nur für den Server, dessen Stand die Übersicht gerade führt
+      if (raw && active && key === active.relayId && link.connected()) setTeam(active.relayId, raw);
     },
     async read() {
       const active = servers.active();
-      const connected = servers.connected();
-      const connection = { connected, text: connected ? 'verbunden' : servers.reason() };
+      const connected = link.connected();
+      const connection = { connected, text: link.text() };
       if (!active) {
         key = info = team = time = undefined;
+        asked = {};
         return { server: null, connection, at: null, info: null, time: null, team: null, devices: [] };
       }
       if (key !== active.relayId) {
         key = active.relayId;
         info = team = time = undefined;
+        asked = {};
       }
       if (connected) {
         // gleichzeitige Aufrufe teilen sich eine Abfrage

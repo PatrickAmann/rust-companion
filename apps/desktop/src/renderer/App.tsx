@@ -13,7 +13,9 @@ import {
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { AppInfo, AppState } from '../shared/api.js';
+import { useAlarms } from './alarms.js';
 import { DATE, type Actions, type Notice } from './ui.js';
+import { AlarmsView } from './views/AlarmsView.js';
 import { DevicesView } from './views/DevicesView.js';
 import { OverviewView } from './views/OverviewView.js';
 import { Placeholder } from './views/Placeholder.js';
@@ -43,8 +45,8 @@ const ACTIVE_NAV: NavItem[] = [
 const SETTINGS_NAV: NavItem = { id: 'settings', label: 'Einstellungen', icon: IconSettings };
 const ALL_NAV = [SERVER_NAV, ...ACTIVE_NAV, SETTINGS_NAV];
 
-function NavButton(props: { item: NavItem; current: ViewId; onSelect: (id: ViewId) => void }) {
-  const { item, current, onSelect } = props;
+function NavButton(props: { item: NavItem; current: ViewId; onSelect: (id: ViewId) => void; count?: number }) {
+  const { item, current, onSelect, count } = props;
   const Glyph = item.icon;
   return (
     <button
@@ -56,6 +58,11 @@ function NavButton(props: { item: NavItem; current: ViewId; onSelect: (id: ViewI
     >
       <Glyph size={18} stroke={1.75} aria-hidden="true" />
       <span className="lbl">{item.label}</span>
+      {count ? (
+        <span className="cnt" data-testid="nav-count" aria-label={`${count} ungelesen`}>
+          {count > 99 ? '99+' : count}
+        </span>
+      ) : null}
     </button>
   );
 }
@@ -68,6 +75,28 @@ export function App() {
   const [notice, setNotice] = useState<Notice>();
   /** Server, dessen Übersicht geöffnet wurde, bis der Zustand ihn als aktiv meldet */
   const [target, setTarget] = useState<number>();
+  const alarms = useAlarms();
+
+  useEffect(() => {
+    // Klick auf eine Benachrichtigung
+    const offNavigate = window.rc.onNavigate((id) => {
+      if (ALL_NAV.some((n) => n.id === id)) setView(id as ViewId);
+    });
+    // Sprachausgabe des Systems; fehlt sie (oder eine Stimme), bleibt es still
+    const offSpeak = window.rc.onSpeak((text) => {
+      try {
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = 'de-DE';
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        // keine Sprachausgabe verfügbar
+      }
+    });
+    return () => {
+      offNavigate();
+      offSpeak();
+    };
+  }, []);
 
   const reload = useCallback(() => {
     window.rc
@@ -151,7 +180,13 @@ export function App() {
           <NavButton item={SERVER_NAV} current={view} onSelect={select} />
           <div className="grp">Aktiver Server</div>
           {ACTIVE_NAV.map((item) => (
-            <NavButton key={item.id} item={item} current={view} onSelect={select} />
+            <NavButton
+              key={item.id}
+              item={item}
+              current={view}
+              onSelect={select}
+              count={item.id === 'alarms' && view !== 'alarms' ? alarms.data?.unread : undefined}
+            />
           ))}
           <div className="foot">
             <NavButton item={SETTINGS_NAV} current={view} onSelect={select} />
@@ -171,13 +206,24 @@ export function App() {
               serverId={shown?.id}
               relayId={shown?.relayId}
               name={shown?.name}
+              alarms={alarms.data}
+              reloadAlarms={alarms.reload}
               goServers={() => select('servers')}
               goDevices={() => select('devices')}
+              goAlarms={() => select('alarms')}
             />
           ) : view === 'devices' ? (
             <DevicesView
               key={shown?.id ?? 0}
               relayId={shown?.relayId}
+              name={shown?.name}
+              goServers={() => select('servers')}
+            />
+          ) : view === 'alarms' ? (
+            <AlarmsView
+              key={shown?.id ?? 0}
+              state={alarms.data}
+              reload={alarms.reload}
               name={shown?.name}
               goServers={() => select('servers')}
             />

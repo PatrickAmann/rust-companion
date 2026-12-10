@@ -36,6 +36,17 @@ export interface FakePorts {
   push: RustPlusPush;
   relay: RustPlusRelay;
   returnUrl: string;
+  /** Auslöser für Probe-Ereignisse (Rauchtest, Entwicklung) */
+  probe: {
+    /** Alarm-Push des Probe-Servers; `false`, solange niemand zuhört */
+    alarm(): boolean;
+    /** Kalle kommt online bzw. geht wieder (Broadcast `teamChanged`) */
+    team(): boolean;
+    /** Nachricht im Teamchat (Broadcast `teamMessage`) */
+    chat(text: string): boolean;
+    /** Von der App in den Teamchat gesendete Texte */
+    sent(): string[];
+  };
   stop(): void;
 }
 
@@ -71,21 +82,49 @@ export async function createFakePorts(opts: { now?: () => number; pushDelayMs?: 
     message: 'Tap to pair',
     body: { id: 'probe-relay-1', name: FAKE_SERVER, ...body },
   });
+  let listener: ((p: PushNotification) => void) | undefined;
+  let alarms = 0;
   const push: RustPlusPush = {
     register: async () => ({ probe: true }),
     unregister: async () => {},
     async listen(_creds, _opts, onPush) {
+      listener = onPush;
       // wie Pairings im Spiel kurz nach der Kopplung: ein Server und seine Geräte
       const timer = setTimeout(() => {
         onPush(pairing('probe-push-1', { type: 'server', playerId: FAKE_STEAM_ID, playerToken: '12345' }));
         FAKE_DEVICES.forEach((d, i) => onPush(pairing(`probe-push-${i + 2}`, { type: 'entity', ...d })));
       }, opts.pushDelayMs ?? 600);
-      return { stop: async () => clearTimeout(timer) };
+      return {
+        stop: async () => {
+          clearTimeout(timer);
+          if (listener === onPush) listener = undefined;
+        },
+      };
     },
   };
 
   /** Zustand des Schalters; bleibt über Verbindungen hinweg */
   let light = false;
+  /** Probe-Team: Kalle ist anfangs offline */
+  let kalleOnline = false;
+  const teamInfo = () => ({
+    leaderSteamId: '76561190000000002',
+    members: [
+      { steamId: FAKE_STEAM_ID, name: 'Probe-Spieler', x: 1800, y: 2300, isOnline: true, isAlive: true },
+      { steamId: '76561190000000002', name: 'Dresh <b>Fumble</b>', x: 2100, y: 2200, isOnline: true, isAlive: false },
+      {
+        steamId: '76561190000000003',
+        name: 'Kalle',
+        x: kalleOnline ? 900 : 0,
+        y: kalleOnline ? 1200 : 0,
+        isOnline: kalleOnline,
+        isAlive: true,
+      },
+    ],
+  });
+  /** Bestehende Verbindung des Probe-Relays */
+  let live: { broadcast(b: Record<string, unknown>): void } | undefined;
+  const sent: string[] = [];
   /** Upkeep des Probe-TC: 7 h 40 min ab Start */
   const upkeepUntil = Math.floor((now() + (7 * 60 + 40) * 60_000) / 1000);
   const entity = (id: number): Record<string, unknown> => {
@@ -115,7 +154,11 @@ export async function createFakePorts(opts: { now?: () => number; pushDelayMs?: 
   const relay: RustPlusRelay = {
     connect(_opts, events) {
       let closed = false;
-      const timer = setTimeout(() => events.status('connected'), 50);
+      const self = { broadcast: (b: Record<string, unknown>) => void (closed || events.broadcast(b)) };
+      const timer = setTimeout(() => {
+        live = self;
+        events.status('connected');
+      }, 50);
       return {
         async request(body) {
           if (closed) throw new RustPlusError('UNAVAILABLE', 'geschlossen');
@@ -135,24 +178,10 @@ export async function createFakePorts(opts: { now?: () => number; pushDelayMs?: 
           if ('getTime' in body) {
             return { time: { dayLengthMinutes: 60, timeScale: 1, sunrise: 7, sunset: 20, time: 14.37 } };
           }
-          if ('getTeamInfo' in body) {
-            return {
-              teamInfo: {
-                leaderSteamId: '76561190000000002',
-                members: [
-                  { steamId: FAKE_STEAM_ID, name: 'Probe-Spieler', x: 1800, y: 2300, isOnline: true, isAlive: true },
-                  {
-                    steamId: '76561190000000002',
-                    name: 'Dresh <b>Fumble</b>',
-                    x: 2100,
-                    y: 2200,
-                    isOnline: true,
-                    isAlive: false,
-                  },
-                  { steamId: '76561190000000003', name: 'Kalle', x: 0, y: 0, isOnline: false, isAlive: false },
-                ],
-              },
-            };
+          if ('getTeamInfo' in body) return { teamInfo: teamInfo() };
+          if ('sendTeamMessage' in body) {
+            sent.push(String((body.sendTeamMessage as { message?: unknown }).message ?? ''));
+            return { success: {} };
           }
           if ('getEntityInfo' in body) return { entityInfo: entity(Number(body.entityId)) };
           if ('setEntityValue' in body) {
@@ -170,10 +199,40 @@ export async function createFakePorts(opts: { now?: () => number; pushDelayMs?: 
         close() {
           closed = true;
           clearTimeout(timer);
+          if (live === self) live = undefined;
         },
       };
     },
   };
 
-  return { auth, push, relay, returnUrl: `${base}/return`, stop: () => server.close() };
+  const probe: FakePorts['probe'] = {
+    alarm() {
+      if (!listener) return false;
+      listener({
+        id: `probe-alarm-${++alarms}`,
+        channel: 'alarm',
+        title: 'Alarm Kern',
+        message: 'Your base is under attack!',
+        body: { id: 'probe-relay-1', name: FAKE_SERVER, type: 'alarm' },
+      });
+      // wie im Spiel: der Smart Alarm meldet sich auch über die Verbindung
+      live?.broadcast({ entityChanged: { entityId: 4712, payload: { value: true } } });
+      return true;
+    },
+    team() {
+      if (!live) return false;
+      kalleOnline = !kalleOnline;
+      live.broadcast({ teamChanged: { playerId: FAKE_STEAM_ID, teamInfo: teamInfo() } });
+      return true;
+    },
+    chat(text) {
+      if (!live) return false;
+      live.broadcast({
+        teamMessage: { message: { steamId: '76561190000000002', name: 'Dresh', message: text, time: 0 } },
+      });
+      return true;
+    },
+    sent: () => [...sent],
+  };
+  return { auth, push, relay, returnUrl: `${base}/return`, probe, stop: () => server.close() };
 }

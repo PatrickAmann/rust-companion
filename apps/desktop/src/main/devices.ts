@@ -6,6 +6,8 @@ import { devices as deviceTable } from '@rust-companion/core/db/schema.js';
 import type { Log } from '@rust-companion/core/log.js';
 import { printable } from '@rust-companion/core/rustplus/ports.js';
 import type { ServerLink } from '@rust-companion/core/servers.js';
+import { plainLink, type LinkState } from './link.js';
+import { createStore } from './settings.js';
 import type { DeviceKind, DeviceResult, DevicesState, DeviceSummary, StorageSummary } from '../shared/api.js';
 
 /** Höchstens eine Abfrage je Gerät in dieser Zeit (wie der Geräte-Takt des Bots) */
@@ -16,8 +18,32 @@ export const ALIAS_MAX = 50;
 /** Höchstzahl verschiedener Gegenstände je Storage Monitor in der Antwort */
 const ITEM_LIMIT = 100;
 const POLL_MS = 100;
+/** Upkeep unter diesem Wert wird einmal je Unterschreitung gemeldet */
+export const UPKEEP_WARN_MS = 24 * 3_600_000;
+/** Erst ab diesem Wert gilt die Unterschreitung als beendet (sonst warnt ein Pendeln um 24 h immer wieder) */
+export const UPKEEP_CLEAR_MS = 25 * 3_600_000;
+/** So lange nach dem Schalten in der App gilt ein gemeldeter Wechsel als „über die App“ */
+const INTENT_MS = 20_000;
+/** Geräte mit gemeldeter Upkeep-Warnung (`<relayId>:<entityId>`), damit ein Neustart sie nicht wiederholt */
+const UPKEEP_KEY = 'desktopUpkeepLow';
+
+/** Was das Ereignisprotokoll von den Geräten erfährt; `name` ist der angezeigte Name */
+export type DeviceSignal = { relayId: string; entityId: string; name: string } & (
+  | { type: 'switch'; on: boolean; byApp: boolean }
+  | { type: 'unreachable' }
+  | { type: 'reachable' }
+  /** `left`: verbleibender Upkeep in ms, 0 = verfällt */
+  | { type: 'upkeep'; left: number }
+  /** Smart Alarm ausgelöst (Broadcast) */
+  | { type: 'alarm' }
+);
 
 type Row = typeof deviceTable.$inferSelect;
+type SignalBody = DeviceSignal extends infer S
+  ? S extends unknown
+    ? Omit<S, 'relayId' | 'entityId' | 'name'>
+    : never
+  : never;
 
 interface Stand {
   value: boolean;
@@ -33,6 +59,8 @@ interface Entry {
   /** Mindestens eine Abfrage ist beantwortet oder gescheitert */
   tried: boolean;
   unreachable: boolean;
+  /** „nicht erreichbar“ wurde gemeldet (nur nach einem bekannten Stand) */
+  lost?: boolean;
 }
 
 const KINDS: Record<string, DeviceKind> = {
@@ -74,6 +102,11 @@ export function parseEntity(payload: unknown): Stand {
   };
 }
 
+/**
+ * Rust+ kennt das Gerät nicht mehr: `AppError` `not_found` (siehe `rustplus/relay.ts`: `Relay-Fehler: {"error":"…"}`).
+ * Andere Fehler des Servers (z. B. ein Raten-Limit) sagen nichts über das Gerät.
+ */
+const isGone = (e: unknown) => /Relay-Fehler: .*"not_found"/.test(String(e instanceof Error ? e.message : e));
 const isRelayError = (e: unknown) => String(e instanceof Error ? e.message : e).includes('Relay-Fehler');
 
 export interface DesktopDevices {
@@ -99,8 +132,16 @@ export function createDevices(opts: {
   log: Log;
   /** Ein Stand hat sich geändert (Oberfläche neu laden) */
   onChange: () => void;
+  /** Meldungen für das Ereignisprotokoll (RCP-0032) */
+  onSignal?: (s: DeviceSignal) => void;
+  /** Bestätigte Verbindung (siehe `link.ts`); ohne Angabe der Stand des Kerns */
+  link?: LinkState;
 }): DesktopDevices {
   const { db, servers, now, log, onChange } = opts;
+  const link = opts.link ?? plainLink(servers);
+  const store = createStore(db);
+  /** In der App gewünschter Zustand je Gerät, kurz nach dem Schalten */
+  const intents = new Map<string, { on: boolean; at: number }>();
   const entries = new Map<string, Entry>();
   /** Geräte, die gerade geschaltet werden */
   const busy = new Set<string>();
@@ -128,6 +169,58 @@ export function createDevices(opts: {
     return e;
   };
 
+  const label = (row: Row) => printable(row.alias ?? row.name, 60) || row.type;
+  const signal = (row: Row, s: SignalBody) => {
+    try {
+      opts.onSignal?.({ relayId: row.relayId, entityId: row.entityId, name: label(row), ...s } as DeviceSignal);
+    } catch (e) {
+      log('devices', `Ereignis fehlgeschlagen: ${String(e)}`);
+    }
+  };
+
+  /** Einmal je Unterschreitung: gemerkt in `rust_state`, zurückgesetzt, sobald der Upkeep wieder reicht */
+  function checkUpkeep(row: Row, storage: StorageSummary): void {
+    if (!storage.cupboard) return;
+    const key = keyOf(row.relayId, row.entityId);
+    const left = storage.protectionExpiry === 0 ? 0 : Math.max(0, storage.protectionExpiry - now());
+    const warned = store.read<string[]>(UPKEEP_KEY, []);
+    const was = warned.includes(key);
+    if (!was && left < UPKEEP_WARN_MS) {
+      store.write(UPKEEP_KEY, [...warned, key]);
+      signal(row, { type: 'upkeep', left });
+    } else if (was && left >= UPKEEP_CLEAR_MS) {
+      store.write(
+        UPKEEP_KEY,
+        warned.filter((k) => k !== key),
+      );
+    }
+  }
+
+  /** Übernimmt einen neuen Stand und meldet, was sich gegenüber dem vorigen geändert hat */
+  function accept(row: Row, entry: Entry, stand: Stand): void {
+    const before = entry.stand;
+    const wasLost = entry.lost === true;
+    Object.assign(entry, { stand, at: now(), unreachable: false, tried: true, lost: false });
+    if (wasLost) signal(row, { type: 'reachable' });
+    if (row.type === 'Smart Switch' && before && before.value !== stand.value) {
+      const key = keyOf(row.relayId, row.entityId);
+      const intent = intents.get(key);
+      const byApp = intent !== undefined && intent.on === stand.value && now() - intent.at <= INTENT_MS;
+      if (byApp) intents.delete(key);
+      signal(row, { type: 'switch', on: stand.value, byApp });
+    }
+    if (row.type === 'Storage Monitor') checkUpkeep(row, stand.storage);
+  }
+
+  function markUnreachable(row: Row, entry: Entry): void {
+    entry.tried = true;
+    if (entry.stand && !entry.unreachable && !entry.lost) {
+      entry.lost = true;
+      signal(row, { type: 'unreachable' });
+    }
+    entry.unreachable = true;
+  }
+
   /** Wechsel des Servers verwirft jeden Stand; eine neue Verbindung macht alle Geräte fällig */
   function sync(): { relayId: string; name: string; connectionId: number | undefined } | undefined {
     const active = servers.active();
@@ -136,7 +229,7 @@ export function createDevices(opts: {
       connection = undefined;
       entries.clear();
     }
-    const id = servers.connected() ? servers.connectionId() : undefined;
+    const id = link.connected() ? servers.connectionId() : undefined;
     if (id !== undefined && id !== connection) {
       connection = id;
       for (const e of entries.values()) e.askedAt = undefined;
@@ -146,7 +239,7 @@ export function createDevices(opts: {
 
   /** Gilt die Antwort noch (gleicher Server, gleiche Verbindung)? */
   const same = (relayId: string, connectionId: number) =>
-    servers.active()?.relayId === relayId && servers.connected() && servers.connectionId() === connectionId;
+    servers.active()?.relayId === relayId && link.connected() && servers.connectionId() === connectionId;
 
   /** Antwort oder Fehler; nach 8 s (Uhr der App) `Error` */
   function withDeadline<T>(promise: Promise<T>): Promise<T> {
@@ -180,15 +273,16 @@ export function createDevices(opts: {
       const res = await (deadline ? withDeadline(request) : request);
       stand = parseEntity((res.entityInfo as { payload?: unknown } | undefined)?.payload);
     } catch (e) {
-      if (isRelayError(e)) gone = true;
+      if (isGone(e)) gone = true;
       else log('devices', `getEntityInfo für ${entityId} fehlgeschlagen: ${String(e)}`);
     }
     // inzwischen anderer Server, neue Verbindung oder Gerät entfernt: Antwort verwerfen
-    if (relay !== relayId || !same(relayId, connectionId) || !rowOf(relayId, entityId)) return undefined;
+    const row = rowOf(relayId, entityId);
+    if (relay !== relayId || !same(relayId, connectionId) || !row) return undefined;
     const entry = entryOf(key);
     entry.tried = true;
-    if (stand) Object.assign(entry, { stand, at: now(), unreachable: false });
-    else if (gone) entry.unreachable = true;
+    if (stand) accept(row, entry, stand);
+    else if (gone) markUnreachable(row, entry);
     onChange();
     return stand;
   }
@@ -269,8 +363,8 @@ export function createDevices(opts: {
   return {
     read() {
       const active = sync();
-      const connected = servers.connected();
-      const reason = connected ? 'verbunden' : servers.reason();
+      const connected = link.connected();
+      const reason = link.text();
       const base = { connection: { connected, text: reason } };
       if (!active) return { ...base, server: null, relayId: null, devices: [] };
       refresh();
@@ -301,8 +395,9 @@ export function createDevices(opts: {
       if (row.type === 'Storage Monitor' && stand.storage.capacity === 0) return;
       if (row.type === 'Smart Alarm' && stand.value && entry.stand?.value !== true) {
         db.update(deviceTable).set({ lastTriggered: now() }).where(where(row.relayId, row.entityId)).run();
+        signal(row, { type: 'alarm' });
       }
-      Object.assign(entry, { stand, at: now(), unreachable: false, tried: true });
+      accept(row, entry, stand);
       onChange();
     },
     alarmed(relayId, name, at) {
@@ -316,26 +411,31 @@ export function createDevices(opts: {
       const row = target(relayId, entityId);
       if (!row) return unknown;
       if (row.type !== 'Smart Switch') return { ok: false, text: 'Nur Smart Switches lassen sich schalten.' };
-      const connectionId = servers.connected() ? servers.connectionId() : undefined;
-      if (connectionId === undefined) return { ok: false, text: `Nicht geschaltet: ${servers.reason()}` };
+      const connectionId = link.connected() ? servers.connectionId() : undefined;
+      if (connectionId === undefined) return { ok: false, text: `Nicht geschaltet: ${link.text()}` };
       const key = keyOf(relayId, entityId);
       if (busy.has(key)) return { ok: false, text: 'Das Gerät wird gerade geschaltet.' };
       busy.add(key);
+      intents.set(key, { on, at: now() });
       onChange();
       try {
         try {
           await withDeadline(servers.request({ entityId: Number(entityId), setEntityValue: { value: on } }));
         } catch (e) {
-          const gone = isRelayError(e);
-          if (gone && relay === relayId && same(relayId, connectionId) && rowOf(relayId, entityId)) {
-            Object.assign(entryOf(key), { unreachable: true, tried: true });
+          const gone = isGone(e);
+          intents.delete(key);
+          const current = rowOf(relayId, entityId);
+          if (gone && relay === relayId && same(relayId, connectionId) && current) {
+            markUnreachable(current, entryOf(key));
           }
           if (!gone) log('devices', `setEntityValue für ${entityId} fehlgeschlagen: ${String(e)}`);
           return {
             ok: false,
             text: gone
               ? 'Nicht geschaltet: Gerät nicht erreichbar (zerstört oder im Spiel entkoppelt?).'
-              : 'Nicht geschaltet: Der Server antwortet nicht.',
+              : isRelayError(e)
+                ? 'Nicht geschaltet: Der Server hat die Anfrage abgelehnt.'
+                : 'Nicht geschaltet: Der Server antwortet nicht.',
           };
         }
         // den tatsächlichen Zustand nachlesen, nicht den erhofften anzeigen
@@ -365,6 +465,14 @@ export function createDevices(opts: {
       if (!row) return unknown;
       db.delete(deviceTable).where(where(relayId, entityId)).run();
       entries.delete(keyOf(relayId, entityId));
+      intents.delete(keyOf(relayId, entityId));
+      const warned = store.read<string[]>(UPKEEP_KEY, []);
+      if (warned.includes(keyOf(relayId, entityId))) {
+        store.write(
+          UPKEEP_KEY,
+          warned.filter((k) => k !== keyOf(relayId, entityId)),
+        );
+      }
       log('devices', `Gerät ${entityId} entfernt`);
       onChange();
       return { ok: true };

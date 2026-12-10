@@ -321,7 +321,8 @@ describe('RCP-0031 Zustand', () => {
     s.relay.broadcast(1, { value: false });
     s.relay.broadcast(999, { value: true });
     expect(s.device(1)).toMatchObject({ on: false, at: T0 + 1000 });
-    expect(s.changes()).toBe(before + 1);
+    // neuer Stand und (RCP-0032) der Eintrag im Ereignisprotokoll
+    expect(s.changes()).toBe(before + 2);
     expect(s.relay.count('getEntityInfo')).toBe(3);
   });
 
@@ -604,6 +605,7 @@ describe('RCP-0031 Brücke', () => {
         switchDevice: async (...a) => record('switch')(...a),
         renameDevice: record('rename'),
         removeDevice: record('remove'),
+        activity: {} as never,
         trusted: () => true,
       },
     );

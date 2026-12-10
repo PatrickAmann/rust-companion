@@ -1,5 +1,5 @@
 // Neue Tabellen kommen mit den Specs, die sie brauchen. Danach `pnpm db:generate` und die Migration in drizzle/ einchecken.
-import { integer, primaryKey, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core';
 
 /** Gekoppelte Rust+-Accounts; enthält Geheimnisse (Token, Push-Zugangsdaten), nur im Datenordner. */
 export const accounts = sqliteTable('accounts', {
@@ -96,4 +96,35 @@ export const bmTracked = sqliteTable(
 export const rustState = sqliteTable('rust_state', {
   key: text('key').primaryKey(),
   value: text('value').notNull(),
+});
+
+/**
+ * Ereignisprotokoll je Server (RCP-0032, Desktop-App; der Bot nutzt es nicht): Alarme, Team, Geräte, Verbindung, Timer.
+ * `data` trägt die strukturierten Angaben zur Art (z. B. wer beim Alarm online war).
+ */
+export const eventLog = sqliteTable(
+  'event_log',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    relayId: text('relay_id').notNull(),
+    /** ms seit Epoche */
+    at: integer('at').notNull(),
+    kind: text('kind').notNull(),
+    text: text('text').notNull(),
+    data: text('data', { mode: 'json' }).$type<Record<string, unknown>>().notNull().default({}),
+  },
+  (t) => [index('event_log_relay_idx').on(t.relayId, t.id)],
+);
+
+/** Laufende eigene Timer (RCP-0032, Desktop-App); abgelaufene und abgebrochene Timer werden gelöscht. */
+export const timers = sqliteTable('timers', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  /** Server, der beim Anlegen aktiv war */
+  relayId: text('relay_id').notNull(),
+  name: text('name').notNull(),
+  /** ms seit Epoche */
+  createdAt: integer('created_at').notNull(),
+  endsAt: integer('ends_at').notNull(),
+  /** Wer ihn angelegt hat: `null` = in der App, sonst der Name aus dem Teamchat */
+  by: text('by'),
 });

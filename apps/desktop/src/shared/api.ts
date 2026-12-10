@@ -64,6 +64,27 @@ export interface DesktopApi {
   renameDevice(relayId: string, entityId: string, name: string): Promise<DeviceResult>;
   /** Entfernt das Gerät aus der App (im Spiel bleibt es gekoppelt, bis es dort neu gekoppelt wird) */
   removeDevice(relayId: string, entityId: string): Promise<DeviceResult>;
+  /** Timer, Wipe-Zeitpunkt, ungelesene Alarme und ein frischer Alarm (siehe `AlarmsState`) */
+  alarms(): Promise<AlarmsState>;
+  /** Ereignisprotokoll, neueste zuerst */
+  events(query?: EventQuery): Promise<EventPage>;
+  /** Setzt die Zahl ungelesener Alarme zurück */
+  markAlarmsRead(): Promise<void>;
+  /** Legt einen Timer für den aktiven Server an (1 bis 1440 Minuten) */
+  createTimer(name: string, minutes: number): Promise<ActionResult>;
+  cancelTimer(id: number): Promise<ActionResult>;
+  /** Trägt den nächsten Wipe des Servers ein (ms seit Epoche); `null` löscht den Eintrag */
+  setWipe(relayId: string, at: number | null): Promise<ActionResult>;
+  settings(): Promise<NotifySettings>;
+  /** Ändert einzelne Einstellungen und liefert den neuen Stand */
+  setSettings(patch: Partial<NotifySettings>): Promise<NotifySettings>;
+  testNotification(): Promise<ActionResult>;
+  /** Nur im Probe-Modus (`AppInfo.fake`): löst Probe-Ereignisse aus bzw. liest gezählte Benachrichtigungen */
+  probe(name: string, arg?: unknown): Promise<unknown>;
+  /** Die App soll eine Ansicht öffnen (Klick auf eine Benachrichtigung) */
+  onNavigate(cb: (view: string) => void): () => void;
+  /** Text für die Sprachausgabe */
+  onSpeak(cb: (text: string) => void): () => void;
   /** Meldet, dass sich der Zustand geändert hat; gibt die Abmeldung zurück */
   onChanged(cb: () => void): () => void;
   /** Meldet einen Wechsel zwischen hell und dunkel; gibt die Abmeldung zurück */
@@ -81,6 +102,18 @@ export const CHANNELS = {
   switchDevice: 'rc:device-switch',
   renameDevice: 'rc:device-rename',
   removeDevice: 'rc:device-remove',
+  alarms: 'rc:alarms',
+  events: 'rc:events',
+  markAlarmsRead: 'rc:alarms-read',
+  createTimer: 'rc:timer-create',
+  cancelTimer: 'rc:timer-cancel',
+  setWipe: 'rc:wipe-set',
+  settings: 'rc:settings',
+  setSettings: 'rc:settings-set',
+  testNotification: 'rc:notify-test',
+  probe: 'rc:probe',
+  navigate: 'rc:navigate',
+  speak: 'rc:speak',
   changed: 'rc:changed',
   theme: 'rc:theme',
 } as const;
@@ -115,6 +148,9 @@ export interface TeamMemberSummary {
   leader: boolean;
   /** Planquadrat; `null` ohne bekannte Position */
   grid: string | null;
+  /** Letzter Tod und letzter Spawn (ms seit Epoche); 0, wenn unbekannt */
+  deathAt: number;
+  spawnAt: number;
 }
 
 export type DeviceKind = 'switch' | 'alarm' | 'storage' | 'other';
@@ -163,3 +199,94 @@ export interface DevicesState {
 }
 
 export type DeviceResult = { ok: true; text?: string } | { ok: false; text: string };
+
+export type ActionResult = DeviceResult;
+
+export const EVENT_KINDS = ['alarm', 'team', 'device', 'connection', 'timer'] as const;
+export type EventKind = (typeof EVENT_KINDS)[number];
+
+/** Ein Eintrag des Ereignisprotokolls */
+export interface EventEntry {
+  id: number;
+  relayId: string;
+  /** Name des Servers, wenn es nicht der aktive ist; sonst `null` */
+  server: string | null;
+  /** ms seit Epoche */
+  at: number;
+  kind: EventKind;
+  /** Unterart, z. B. `death`, `online`, `switch`, `upkeep`, `lost`, `expired` */
+  type: string;
+  text: string;
+  /** Nur Alarme: Kontext für die Raid-Zeitleiste */
+  alarm: {
+    /** Text des Alarm-Pushs; leer, wenn nur der Broadcast ankam */
+    message: string;
+    /** Auslösungen kurz nacheinander */
+    count: number;
+    /** Letzte Auslösung (ms seit Epoche) */
+    last: number;
+    /** Wer vom Team online war; `null`: unbekannt */
+    teamOnline: string[] | null;
+    teamTotal: number | null;
+  } | null;
+}
+
+export interface EventQuery {
+  /** Nur diese Arten; ohne Angabe alle */
+  kinds?: EventKind[];
+  /** Nur Einträge mit kleinerer ID („mehr laden“) */
+  before?: number;
+  /** Höchstens so viele (1 bis 200, Standard 50) */
+  limit?: number;
+  /** `active` (Standard): nur der aktive Server; `all`: alle Server */
+  scope?: 'active' | 'all';
+}
+
+export interface EventPage {
+  /** Aktiver Server zum Zeitpunkt der Abfrage */
+  relayId: string | null;
+  events: EventEntry[];
+  /** Es gibt ältere Einträge */
+  more: boolean;
+}
+
+export interface TimerSummary {
+  id: number;
+  relayId: string;
+  name: string;
+  /** ms seit Epoche */
+  createdAt: number;
+  endsAt: number;
+  /** Name aus dem Teamchat; `null`: in der App angelegt */
+  by: string | null;
+}
+
+export interface AlarmsState {
+  relayId: string | null;
+  server: string | null;
+  /** Laufende Timer aller Server, der nächste zuerst */
+  timers: TimerSummary[];
+  /** Vom Nutzer eingetragener nächster Wipe des aktiven Servers (ms seit Epoche) */
+  wipeAt: number | null;
+  /** Ungelesene Alarme (alle Server) */
+  unread: number;
+  /** Jüngster ungelesener Alarm der letzten 10 Minuten */
+  alarm: EventEntry | null;
+}
+
+export interface NotifySettings {
+  /** Benachrichtigung beim Tod eines Teammitglieds */
+  death: boolean;
+  /** Benachrichtigung, wenn ein Teammitglied online oder offline geht */
+  teamOnline: boolean;
+  /** Benachrichtigung bei Upkeep unter 24 h */
+  upkeep: boolean;
+  /** Benachrichtigung bei abgelaufenem Timer */
+  timer: boolean;
+  /** Sprachausgabe bei Alarm und abgelaufenem Timer */
+  speech: boolean;
+  /** Benachrichtigungen ohne Ton */
+  silent: boolean;
+  /** `!time` und `!timer` im Teamchat des Spiels beantworten, Timer dort ansagen */
+  teamChat: boolean;
+}

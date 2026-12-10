@@ -148,7 +148,8 @@ describe('RCP-0030 Antworten lesen', () => {
       ],
     };
     const team = parseTeam(raw, 3750)!;
-    expect(team).toEqual([
+    // RCP-0032 ergänzt `deathAt`/`spawnAt`; hier zählen die Felder der Übersicht
+    expect(team).toMatchObject([
       {
         steamId: '1',
         name: 'Alice',
