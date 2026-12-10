@@ -12,6 +12,7 @@ import {
 } from '@rust-companion/core/rustplus/ports.js';
 import { encodeRays, samplePositions, SKY_SAMPLE, type RaySample } from './camera-rays.js';
 import { probeMapImage } from './probe-image.js';
+import type { ReleaseSource } from './update.js';
 
 export const FAKE_CODE = 'probe-code-0123456789-abcdef';
 export const FAKE_STEAM_ID = '76561190000000001';
@@ -105,6 +106,8 @@ export interface FakePorts {
   push: RustPlusPush;
   relay: RustPlusRelay;
   returnUrl: string;
+  /** Unechte Quelle des neuesten Release (RCP-0038): kein Netz; meldet `opts.release`, sonst nichts Neueres */
+  release: ReleaseSource;
   /** Auslöser für Probe-Ereignisse (Rauchtest, Entwicklung) */
   probe: {
     /** Alarm-Push des Probe-Servers; `false`, solange niemand zuhört */
@@ -125,12 +128,14 @@ export interface FakePorts {
     sent(): string[];
     /** Zählwerk der Probe-Kameras */
     cameras(): FakeCameraState;
+    /** Zahl der Abfragen an die unechte Release-Quelle */
+    releaseRequests(): number;
   };
   stop(): void;
 }
 
 export async function createFakePorts(
-  opts: { now?: () => number; pushDelayMs?: number; mapSize?: number } = {},
+  opts: { now?: () => number; pushDelayMs?: number; mapSize?: number; release?: string } = {},
 ): Promise<FakePorts> {
   const now = opts.now ?? Date.now;
   const world = fakeMap(opts.mapSize);
@@ -513,7 +518,9 @@ export async function createFakePorts(
     },
   };
 
+  let releaseRequests = 0;
   const probe: FakePorts['probe'] = {
+    releaseRequests: () => releaseRequests,
     alarm() {
       if (!listener) return false;
       listener({
@@ -552,5 +559,17 @@ export async function createFakePorts(
     sent: () => [...sent],
     cameras: () => ({ ...cam, pan: { ...cam.pan } }),
   };
-  return { auth, push, relay, returnUrl: `${base}/return`, probe, stop: () => server.close() };
+  const release: ReleaseSource = {
+    async latest() {
+      releaseRequests++;
+      const tag = opts.release || 'v0.0.0';
+      return {
+        tag,
+        prerelease: false,
+        draft: false,
+        assets: [`rust-companion-desktop-${tag.replace(/^v/, '')}-win-x64.zip`],
+      };
+    },
+  };
+  return { auth, push, relay, returnUrl: `${base}/return`, release, probe, stop: () => server.close() };
 }

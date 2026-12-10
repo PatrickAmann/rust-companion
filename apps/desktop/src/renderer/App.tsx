@@ -12,7 +12,7 @@ import {
   type Icon,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
-import type { AppInfo, AppState } from '../shared/api.js';
+import type { AppInfo, AppState, UpdateState } from '../shared/api.js';
 import { useAlarms } from './alarms.js';
 import { DATE, type Actions, type Notice } from './ui.js';
 import { AlarmsView } from './views/AlarmsView.js';
@@ -48,8 +48,15 @@ const ACTIVE_NAV: NavItem[] = [
 const SETTINGS_NAV: NavItem = { id: 'settings', label: 'Einstellungen', icon: IconSettings };
 const ALL_NAV = [SERVER_NAV, ...ACTIVE_NAV, SETTINGS_NAV];
 
-function NavButton(props: { item: NavItem; current: ViewId; onSelect: (id: ViewId) => void; count?: number }) {
-  const { item, current, onSelect, count } = props;
+function NavButton(props: {
+  item: NavItem;
+  current: ViewId;
+  onSelect: (id: ViewId) => void;
+  count?: number;
+  /** Kleiner Punkt mit diesem Hinweis (neue Version) */
+  dot?: string;
+}) {
+  const { item, current, onSelect, count, dot } = props;
   const Glyph = item.icon;
   return (
     <button
@@ -66,6 +73,7 @@ function NavButton(props: { item: NavItem; current: ViewId; onSelect: (id: ViewI
           {count > 99 ? '99+' : count}
         </span>
       ) : null}
+      {dot ? <span className="navdot" data-testid="nav-dot" role="img" aria-label={dot} title={dot} /> : null}
     </button>
   );
 }
@@ -79,6 +87,15 @@ export function App() {
   /** Server, dessen Übersicht geöffnet wurde, bis der Zustand ihn als aktiv meldet */
   const [target, setTarget] = useState<number>();
   const alarms = useAlarms();
+  const [update, setUpdate] = useState<UpdateState>();
+  const reloadUpdate = useCallback(() => {
+    window.rc.update().then(setUpdate, () => undefined);
+  }, []);
+  useEffect(() => {
+    reloadUpdate();
+    // ein neuer Hinweis meldet sich über `rc:changed`
+    return window.rc.onChanged(reloadUpdate);
+  }, [reloadUpdate]);
 
   useEffect(() => {
     // Klick auf eine Benachrichtigung
@@ -192,7 +209,12 @@ export function App() {
             />
           ))}
           <div className="foot">
-            <NavButton item={SETTINGS_NAV} current={view} onSelect={select} />
+            <NavButton
+              item={SETTINGS_NAV}
+              current={view}
+              onSelect={select}
+              dot={update?.available ? `Version ${update.available.version} ist verfügbar` : undefined}
+            />
             {info && (
               <div className="version" title={info.dataDir} data-testid="version">
                 Version {info.version}
@@ -247,7 +269,14 @@ export function App() {
               goMap={() => select('map')}
             />
           ) : view === 'settings' ? (
-            <SettingsView state={state} info={info} notice={notice} actions={actions} />
+            <SettingsView
+              state={state}
+              info={info}
+              update={update}
+              reloadUpdate={reloadUpdate}
+              notice={notice}
+              actions={actions}
+            />
           ) : (
             <Placeholder title={current.label} />
           )}

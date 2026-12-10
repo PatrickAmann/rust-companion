@@ -86,10 +86,25 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|alarms|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|createTimer|deleteMapItem|devices|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|onChanged|onNavigate|onSpeak|onTheme|openCamera|overview|probe|reloadMap|removeCamera|removeDevice|renameCamera|renameDevice|resetMinimap|resetStats|saveMapItem|setMapLayers|setMapPaths|setMinimap|setSettings|setWipe|settings|state|stats|switchDevice|testNotification|unlink|useServer',
+      'undefined,undefined,addCamera|alarms|autoServer|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|createTimer|deleteMapItem|devices|dismissUpdate|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|onChanged|onNavigate|onSpeak|onTheme|openCamera|openRelease|overview|probe|reloadMap|removeCamera|removeDevice|renameCamera|renameDevice|resetMinimap|resetStats|saveMapItem|setAutoServer|setMapLayers|setMapPaths|setMinimap|setSettings|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|unlink|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
+    // RCP-0037: die Erkennung ist aus, bis der Nutzer sie einschaltet
+    expect(await cdp.eval('window.rc.autoServer()')).toEqual({
+      enabled: false,
+      rustDir: '',
+      found: null,
+      status: 'off',
+    });
+    // RCP-0038: die Suche ist an, im Test aber ohne Quelle (kein Netz): kein Hinweis, kein Punkt, nichts zu öffnen
+    expect(await cdp.eval('window.rc.update()')).toEqual({ enabled: true, available: null });
+    expect(await cdp.eval('window.rc.openRelease()')).toBe(false);
+    expect(await cdp.eval('!!document.querySelector("[data-testid=nav-dot]")')).toBe(false);
+    // ohne Probe-Modus steht im Log der App keine Zeile zur Versionssuche
+    const startLog = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+    expect(startLog).not.toContain('neuer Version');
+    expect(startLog).not.toContain('Versionssuche');
   }, 60_000);
 
   it('[AK Server] gekoppelte Server aus der Datenbank des Kerns; andere Bereiche zeigen den Platzhalter', async () => {
@@ -750,6 +765,198 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       Object.getOwnPropertyDescriptor(proto, "value").set.call(el, ${JSON.stringify(value)});
       el.dispatchEvent(new Event("input", { bubbles: true }));
     })()`);
+
+  // RCP-0037: aktiven Server automatisch erkennen, gegen selbst geschriebene Dateien (erfundene Namen, 192.0.2.x)
+  it('[RCP-0037] Einstellung einschalten, neue Verbindung des Spiels macht den Server aktiv, „zuletzt gespielt“', async () => {
+    const dataDir = tmp();
+    const client = tmp();
+    const rust = path.join(client, 'Rust');
+    mkdirSync(rust);
+    const log = path.join(rust, 'output_log.txt');
+    const menuFile = path.join(client, 'menu_data.json');
+    writeFileSync(log, 'Start\n');
+    writeFileSync(
+      menuFile,
+      JSON.stringify({
+        SavedServers: [
+          {
+            Name: 'Erfundener Server | Monthly',
+            IP: '192.0.2.10',
+            Port: 28015,
+            LastConnected: Math.floor(Date.now() / 1000) - 3 * 86_400,
+          },
+          { Name: 'Zweiter Server', IP: '192.0.2.20', Port: 28015, LastConnected: Math.floor(Date.now() / 1000) - 600 },
+        ],
+      }),
+    );
+    const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
+    db.insert(servers)
+      .values([
+        { relayId: 'r-1', name: 'Erfundener Server | Monthly' },
+        { relayId: 'r-2', name: 'Zweiter Server' },
+      ])
+      .run();
+    db.insert(rustState).values({ key: 'activeServer', value: 'r-1' }).run();
+    db.$client.close();
+
+    // der Ordner mit `menu_data.json` liegt unter Windows fest im Benutzerordner; der Test zeigt auf seinen eigenen
+    const app = await launch(dataDir, { RC_DESKTOP_RUST_MENU: menuFile });
+    const { cdp } = app;
+    await cdp.waitFor('document.querySelectorAll("[data-testid=server]").length === 2', 'zwei Server');
+    // aus: kein „zuletzt gespielt“
+    expect(await cdp.eval('document.querySelectorAll("[data-testid=last-played]").length')).toBe(0);
+
+    await cdp.eval('document.querySelector("nav button[data-view=settings]").click()');
+    await cdp.waitFor('!!document.querySelector("[data-testid=setting-autoServer]")', 'Schalter der Erkennung');
+    expect(
+      await cdp.eval('document.querySelector("[data-testid=setting-autoServer]").getAttribute("aria-checked")'),
+    ).toBe('false');
+    // ein Satz dazu, was gelesen wird, steht schon vor dem Einschalten da
+    const panel = await cdp.eval<string>('document.querySelector("[data-testid=rustclient]").innerText');
+    expect(panel).toContain('output_log.txt');
+    expect(panel).toContain('menu_data.json');
+    expect(panel).toContain('Sie liest nur');
+    await cdp.eval('document.querySelector("[data-testid=rustclient]").scrollIntoView()');
+    await shots(cdp, 'einstellungen-erkennung-aus');
+
+    // ein falscher Ordner wird abgelehnt
+    await typeInto(cdp, '[data-testid=rust-dir]', path.join(client, 'fehlt'));
+    await cdp.eval('document.querySelector("[data-testid=rust-dir-save]").click()');
+    await cdp.waitFor('!!document.querySelector("[data-testid=rust-dir-note].warn")', 'Ablehnung');
+    expect(await cdp.eval('document.querySelector("[data-testid=rust-dir-note]").innerText')).toBe(
+      'Diesen Ordner gibt es nicht.',
+    );
+    await typeInto(cdp, '[data-testid=rust-dir]', rust);
+    await cdp.eval('document.querySelector("[data-testid=rust-dir-save]").click()');
+    await cdp.waitFor('!!document.querySelector("[data-testid=rust-dir-note].ok")', 'Ordner übernommen');
+
+    await cdp.eval('document.querySelector("[data-testid=setting-autoServer]").click()');
+    await cdp.waitFor(
+      'document.querySelector("[data-testid=auto-status]")?.innerText.includes("beobachtet")',
+      'Erkennung läuft',
+    );
+    expect(await cdp.eval('window.rc.autoServer()')).toEqual({
+      enabled: true,
+      rustDir: rust,
+      found: rust,
+      status: 'ok',
+    });
+    await shots(cdp, 'einstellungen-erkennung-an');
+    // das Log enthält noch keine Verbindung: der aktive Server bleibt
+    expect(await cdp.eval('document.querySelector("[data-testid=server-chip]").innerText')).toContain('Erfundener');
+
+    // das Spiel verbindet auf den zweiten Server (Zeilen davor mit erfundenen Angaben, die nirgends landen dürfen)
+    writeFileSync(log, 'Start\nErfundener Spieler 76561190000000099\nConnecting: 192.0.2.20:28015\n');
+    await cdp.waitFor(
+      'document.querySelector("[data-testid=server-chip]").innerText.includes("Zweiter Server")',
+      'automatisch erkannter Server',
+      20_000,
+    );
+    const events = await cdp.eval<{ events: { kind: string; type: string; text: string }[] }>('window.rc.events({})');
+    expect(events.events.map((e) => [e.kind, e.type, e.text])).toEqual([
+      ['connection', 'auto', 'Server automatisch erkannt: Zweiter Server'],
+    ]);
+
+    await cdp.eval('document.querySelector("nav button[data-view=servers]").click()');
+    await cdp.waitFor('document.querySelectorAll("[data-testid=last-played]").length === 2', 'zuletzt gespielt');
+    expect(
+      await cdp.eval('[...document.querySelectorAll("[data-testid=last-played]")].map((e) => e.innerText)'),
+    ).toEqual(['vor 3 Tagen', 'heute']);
+    expect(await cdp.eval('document.querySelector("[data-testid=server].active .name").innerText')).toBe(
+      'Zweiter Server',
+    );
+    await shots(cdp, 'server-zuletzt-gespielt');
+
+    // von Hand zurück: bleibt, auch über den nächsten Takt (10 s) hinaus
+    await cdp.eval('document.querySelectorAll("[data-testid=server]")[0].click()');
+    await cdp.waitFor(
+      'document.querySelector("[data-testid=server-chip]").innerText.includes("Erfundener")',
+      'von Hand gewählt',
+    );
+    await new Promise((r) => setTimeout(r, 11_000));
+    expect(await cdp.eval('window.rc.state().then((s) => s.servers.find((x) => x.active).relayId)')).toBe('r-1');
+
+    // nichts aus dem Log des Clients im Log der App oder in der Datenbank
+    const appLog = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+    expect(appLog).toContain('Server Zweiter Server aktiv (automatisch erkannt)');
+    for (const secret of ['192.0.2', '76561190000000099', 'Erfundener Spieler', 'Connecting']) {
+      expect(appLog).not.toContain(secret);
+    }
+    expect(await cdp.eval('window.rc.events({ scope: "all" }).then((p) => JSON.stringify(p))')).not.toContain(
+      '192.0.2',
+    );
+
+    // Nacharbeit: Neustart der App bei laufendem Spiel (frisches Log mit derselben Zeile) wendet sie nicht noch einmal an
+    await app.stop();
+    const again = await launch(dataDir, { RC_DESKTOP_RUST_MENU: menuFile });
+    await again.cdp.waitFor('window.rc.autoServer().then((a) => a.status === "ok")', 'Erkennung läuft wieder');
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(await again.cdp.eval('window.rc.state().then((s) => s.servers.find((x) => x.active).relayId)')).toBe('r-1');
+    expect(
+      await again.cdp.eval(
+        'window.rc.events({ scope: "all" }).then((p) => p.events.filter((e) => e.type === "auto").length)',
+      ),
+    ).toBe(1);
+  }, 90_000);
+
+  // RCP-0038: Hinweis auf eine neue Version, gegen die unechte Quelle des Probe-Modus (kein Netz)
+  it.skipIf(!!packagedApp)(
+    '[RCP-0038] gestelltes Release: Punkt an „Einstellungen“, Hinweis unter „Über“, Öffnen, Ausblenden, Abschalten',
+    async () => {
+      const dataDir = tmp();
+      const app = await launch(dataDir, { RC_DESKTOP_FAKE: '1', RC_DESKTOP_FAKE_RELEASE: 'v9.9.9' });
+      const { cdp } = app;
+      await cdp.waitFor('!!document.querySelector("[data-testid=nav-dot]")', 'Punkt an Einstellungen');
+      expect(await cdp.eval('document.querySelector("[data-testid=nav-dot]").getAttribute("aria-label")')).toBe(
+        'Version 9.9.9 ist verfügbar',
+      );
+      expect(await cdp.eval('document.querySelector("[data-testid=nav-dot]").closest("button").dataset.view')).toBe(
+        'settings',
+      );
+      await shots(cdp, 'update-punkt');
+      await cdp.eval('document.querySelector("nav button[data-view=settings]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=update-hint]")', 'Hinweis unter Über');
+      expect(await cdp.eval('document.querySelector("[data-testid=update-hint]").innerText')).toContain(
+        'Version 9.9.9 ist verfügbar.',
+      );
+      expect(
+        await cdp.eval('document.querySelector("[data-testid=setting-updateCheck]").getAttribute("aria-checked")'),
+      ).toBe('true');
+      await cdp.eval('document.querySelector("[data-testid=about]").scrollIntoView()');
+      await shots(cdp, 'einstellungen-update');
+
+      // Öffnen: die App baut die Adresse selbst; im Probe-Modus wird sie nur gemerkt, kein Browser
+      await cdp.eval('document.querySelector("[data-testid=update-open]").click()');
+      await cdp.waitFor('window.rc.probe("state").then((s) => s.opened.length === 1)', 'Release-Seite geöffnet');
+      const probe = await cdp.eval<{ opened: string[]; releaseRequests: number }>('window.rc.probe("state")');
+      expect(probe.opened).toEqual(['https://github.com/PatrickAmann/rust-companion/releases/tag/v9.9.9']);
+      // eine Abfrage je Start
+      expect(probe.releaseRequests).toBe(1);
+
+      // abschalten blendet den Hinweis aus, einschalten zeigt ihn wieder, ohne neue Abfrage
+      await cdp.eval('document.querySelector("[data-testid=setting-updateCheck]").click()');
+      await cdp.waitFor('!document.querySelector("[data-testid=update-hint]")', 'Hinweis weg (aus)');
+      expect(await cdp.eval('!!document.querySelector("[data-testid=nav-dot]")')).toBe(false);
+      await cdp.eval('document.querySelector("[data-testid=setting-updateCheck]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=update-hint]")', 'Hinweis wieder da');
+
+      // „für diese Version nicht mehr anzeigen“
+      await cdp.eval('document.querySelector("[data-testid=update-dismiss]").click()');
+      await cdp.waitFor('!document.querySelector("[data-testid=update-hint]")', 'Hinweis ausgeblendet');
+      expect(await cdp.eval('!!document.querySelector("[data-testid=nav-dot]")')).toBe(false);
+      expect(await cdp.eval('window.rc.openRelease()')).toBe(false);
+      expect(await cdp.eval('window.rc.probe("state").then((s) => s.releaseRequests)')).toBe(1);
+      await app.stop();
+
+      // Neustart: bleibt ausgeblendet, und innerhalb von 24 h keine zweite Abfrage
+      const again = await launch(dataDir, { RC_DESKTOP_FAKE: '1', RC_DESKTOP_FAKE_RELEASE: 'v9.9.9' });
+      await again.cdp.waitFor('window.rc.update().then((u) => u.enabled)', 'Stand der Suche');
+      expect(await again.cdp.eval('window.rc.update()')).toEqual({ enabled: true, available: null });
+      expect(await again.cdp.eval('window.rc.probe("state").then((s) => s.releaseRequests)')).toBe(0);
+      expect(await again.cdp.eval('!!document.querySelector("[data-testid=nav-dot]")')).toBe(false);
+    },
+    90_000,
+  );
 
   // RCP-0033: Karte gegen die Probe-Daten
   it.skipIf(!!packagedApp)(

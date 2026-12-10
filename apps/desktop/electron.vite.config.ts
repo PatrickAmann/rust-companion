@@ -11,7 +11,8 @@ const devCsp = (): Plugin => ({
   transformIndexHtml: (html) => html.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'"),
 });
 
-// Migrationen und Protobuf-Datei des Kerns liegen neben dem gebündelten Hauptprozess (out/main/drizzle, out/main/proto).
+// Migrationen und Protobuf-Datei des Kerns liegen neben dem gebündelten Hauptprozess (out/main/drizzle, out/main/proto),
+// ebenso das App-Icon für Fenster (Linux) und Benachrichtigungen (out/main/icon.png, RCP-0039).
 const coreFiles = (): Plugin => ({
   name: 'rc-core-files',
   closeBundle() {
@@ -22,6 +23,10 @@ const coreFiles = (): Plugin => ({
         { recursive: true },
       );
     }
+    cpSync(
+      path.resolve(import.meta.dirname, 'build/icon-256.png'),
+      path.resolve(import.meta.dirname, 'out/main/icon.png'),
+    );
   },
 });
 

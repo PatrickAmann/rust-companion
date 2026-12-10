@@ -1,6 +1,6 @@
 import { IconLinkPlus, IconRefresh } from '@tabler/icons-react';
 import type { AppState } from '../../shared/api.js';
-import { DATE, Notice, Skel, type Actions } from '../ui.js';
+import { DATE, daysAgo, Notice, Skel, type Actions } from '../ui.js';
 
 export function ServersView(props: {
   state: AppState | undefined;
@@ -76,6 +76,14 @@ export function ServersView(props: {
             <div className="kv">
               <span>Geräte</span>
               <span>{s.devices}</span>
+              {s.lastPlayed !== undefined ? (
+                <>
+                  <span>Zuletzt gespielt</span>
+                  <span data-testid="last-played" title={DATE.format(s.lastPlayed)}>
+                    {daysAgo(s.lastPlayed)}
+                  </span>
+                </>
+              ) : null}
               {s.active ? (
                 <>
                   <span>Verbindung</span>

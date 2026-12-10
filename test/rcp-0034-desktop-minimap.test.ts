@@ -390,6 +390,8 @@ describe('RCP-0034 Grenze Easy Anti-Cheat', () => {
       'minHeight: MINIMAP_MIN_HEIGHT,',
       'show: false,',
       "title: 'Minimap – rust-companion',",
+      // RCP-0039: das App-Icon (nur unter Linux eine Datei, sonst `undefined`)
+      'icon: windowIcon(),',
       'backgroundColor: background(),',
       'webPreferences: webPreferences(),',
     ]);

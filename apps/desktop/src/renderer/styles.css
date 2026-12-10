@@ -1995,3 +1995,36 @@ h2.withbtn {
 .camempty + .alertbar {
   margin: 12px 0 0;
 }
+
+/* Hinweis auf eine neue Version (RCP-0038): dezent, unter „Über“ und als Punkt an „Einstellungen“ */
+nav button .navdot {
+  margin-left: auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--rust);
+  flex: none;
+}
+.upd {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--bg-accent);
+  color: var(--text-accent);
+}
+.upd > span {
+  flex: 1 1 260px;
+}
+.upd .link {
+  color: inherit;
+  text-decoration: underline;
+}
+@media (max-width: 760px) {
+  nav .navdot {
+    display: none;
+  }
+}

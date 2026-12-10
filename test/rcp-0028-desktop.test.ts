@@ -145,6 +145,10 @@ describe('RCP-0028 Brücke', () => {
         stats: {} as never,
         // RCP-0036: die Aufrufe selbst prüft rcp-0036
         cameras: {} as never,
+        // RCP-0037, RCP-0038: die Aufrufe selbst prüfen rcp-0037 und rcp-0038
+        autoServer: {} as never,
+        update: {} as never,
+        openRelease: () => false,
         viewer: () => 'main',
         trusted: () => trusted,
       },
@@ -203,6 +207,14 @@ describe('RCP-0028 Brücke', () => {
         CHANNELS.closeCamera,
         CHANNELS.cameraFrame,
         CHANNELS.cameraInput,
+        // RCP-0037
+        CHANNELS.autoServer,
+        CHANNELS.setAutoServer,
+        // RCP-0038
+        CHANNELS.update,
+        CHANNELS.setUpdateCheck,
+        CHANNELS.dismissUpdate,
+        CHANNELS.openRelease,
       ].sort(),
     );
   });

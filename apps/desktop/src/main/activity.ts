@@ -64,6 +64,8 @@ export interface Activity {
   /** Broadcast der Verbindung zum aktiven Server (Befehle im Teamchat) */
   broadcast(b: Record<string, unknown>): void;
   connected(): void;
+  /** Die App hat diesen Server selbst zum aktiven gemacht (RCP-0037); steht im Protokoll des Servers */
+  serverDetected(relayId: string): void;
   /** Beobachtet die Verbindung (entprellt); der Hauptprozess ruft es regelmäßig auf */
   watch(): void;
   /** Legt einen Timer mit beliebiger Dauer an (Probe-Modus, Tests) */
@@ -542,6 +544,16 @@ export function createActivity(opts: {
       confirmedId = servers.connectionId();
       chat.subscribe();
       watch();
+    },
+    serverDetected(relayId) {
+      if (stopped) return;
+      // der Name kommt aus der eigenen Tabelle der gekoppelten Server, nicht aus den Dateien des Clients
+      record({
+        relayId,
+        kind: 'connection',
+        text: `Server automatisch erkannt: ${serverName(relayId)}`,
+        data: { type: 'auto' },
+      });
     },
     watch,
   };

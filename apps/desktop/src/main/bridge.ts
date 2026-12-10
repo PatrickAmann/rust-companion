@@ -1,8 +1,10 @@
 import type { ActivityApi } from './activity.js';
+import type { AutoServer } from './autoserver.js';
 import { CAMERA_NAME_MAX, isCameraId, type DesktopCameras } from './cameras.js';
 import type { DesktopMap } from './map.js';
 import type { Minimap } from './minimap.js';
 import type { DesktopStats } from './stats.js';
+import type { UpdateCheck } from './update.js';
 import {
   CHANNELS,
   type AppInfo,
@@ -52,6 +54,10 @@ export interface BridgeDeps {
     DesktopCameras,
     'read' | 'add' | 'rename' | 'remove' | 'move' | 'thumb' | 'open' | 'close' | 'frame' | 'input'
   >;
+  autoServer: Pick<AutoServer, 'state' | 'set'>;
+  update: Pick<UpdateCheck, 'state' | 'setEnabled' | 'dismiss'>;
+  /** Öffnet die Release-Seite der gemeldeten Version; nimmt bewusst keine Adresse entgegen */
+  openRelease: () => boolean;
   /** Kennung des eigenen Fensters, aus dem der Aufruf kommt (`main`, `minimap`); sonst `undefined` */
   viewer: (event: unknown) => string | undefined;
   /** Nur im Probe-Modus vorhanden: Auslöser für den Rauchtest */
@@ -280,6 +286,32 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
   ipc.handle(
     CHANNELS.cameraInput,
     viewing((viewer, dx, dy) => (isDelta(dx) && isDelta(dy) ? cams.input(viewer, dx, dy) : BAD_INPUT)),
+  );
+  // unbekannte Felder und falsche Typen verwirft `set`; einen eingetragenen Ordner prüft es selbst
+  ipc.handle(
+    CHANNELS.autoServer,
+    guard(() => deps.autoServer.state()),
+  );
+  ipc.handle(
+    CHANNELS.setAutoServer,
+    guard((patch) => deps.autoServer.set(patch)),
+  );
+  ipc.handle(
+    CHANNELS.update,
+    guard(() => deps.update.state()),
+  );
+  ipc.handle(
+    CHANNELS.setUpdateCheck,
+    guard((enabled) => deps.update.setEnabled(enabled)),
+  );
+  ipc.handle(
+    CHANNELS.dismissUpdate,
+    guard(() => deps.update.dismiss()),
+  );
+  // ohne Argumente: was die Oberfläche mitschickt, wird nicht gelesen
+  ipc.handle(
+    CHANNELS.openRelease,
+    guard(() => deps.openRelease()),
   );
   const probe = deps.probe;
   if (probe) {

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- App-Icon von rust-companion (RCP-0039): das „R“ der Titelleiste auf rostfarbenem Grund. Eigene Zeichnung, das „R“ ist ein Pfad (keine Schrift). -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#c4562a"/>
+  <path fill="#ffffff" fill-rule="evenodd" d="M79 60H133A40 40 0 0 1 145.5 138L177 196H145L117 140H107V196H79ZM107 86V114H131A14 14 0 0 0 131 86Z"/>
+</svg>

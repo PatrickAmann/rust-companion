@@ -20,6 +20,29 @@ export interface ServerSummary {
   /** Anzahl gekoppelter Accounts auf diesem Server */
   accounts: number;
   active: boolean;
+  /** „Zuletzt gespielt“ aus der Serverliste des Rust-Clients (ms seit Epoche); nur mit eingeschalteter Erkennung (RCP-0037) */
+  lastPlayed?: number;
+}
+
+/** Aktiven Server automatisch erkennen (RCP-0037) */
+export interface AutoServerState {
+  enabled: boolean;
+  /** Von Hand eingetragener Ordner des Rust-Clients; leer: die App sucht selbst */
+  rustDir: string;
+  /** Ordner, den die App gerade beobachtet; `null`: keiner gefunden oder ausgeschaltet */
+  found: string | null;
+  /** `no-folder`: Rust-Ordner fehlt, `no-log`: `output_log.txt` fehlt, `no-menu`: Serverliste des Clients fehlt */
+  status: 'off' | 'ok' | 'no-folder' | 'no-log' | 'no-menu';
+}
+
+export type AutoServerResult = { ok: true; state: AutoServerState } | { ok: false; text: string };
+
+/** Hinweis auf eine neue Version (RCP-0038) */
+export interface UpdateState {
+  /** „Nach neuer Version suchen“ */
+  enabled: boolean;
+  /** Neuere Version mit Desktop-ZIP, die nicht ausgeblendet ist */
+  available: { version: string } | null;
 }
 
 /** Der gekoppelte Rust+-Account, ohne Token */
@@ -134,6 +157,17 @@ export interface DesktopApi {
   cameraFrame(since: number): Promise<CameraLive>;
   /** Schwenkt die gezeigte Kamera (Mausbewegung in Einheiten von Rust+; rechts und oben positiv) */
   cameraInput(dx: number, dy: number): Promise<ActionResult>;
+  /** Automatische Erkennung des aktiven Servers: Einstellung und Stand */
+  autoServer(): Promise<AutoServerState>;
+  /** Schaltet die Erkennung bzw. trägt den Rust-Ordner ein (leer: selbst suchen); der Ordner wird geprüft */
+  setAutoServer(patch: { enabled?: boolean; rustDir?: string }): Promise<AutoServerResult>;
+  /** Hinweis auf eine neue Version */
+  update(): Promise<UpdateState>;
+  setUpdateCheck(enabled: boolean): Promise<UpdateState>;
+  /** „Für diese Version nicht mehr anzeigen“ */
+  dismissUpdate(): Promise<UpdateState>;
+  /** Öffnet die Release-Seite der gemeldeten Version im Browser; die Adresse baut der Hauptprozess selbst */
+  openRelease(): Promise<boolean>;
   /** Nur im Probe-Modus (`AppInfo.fake`): löst Probe-Ereignisse aus bzw. liest gezählte Benachrichtigungen */
   probe(name: string, arg?: unknown): Promise<unknown>;
   /** Die App soll eine Ansicht öffnen (Klick auf eine Benachrichtigung) */
@@ -189,6 +223,12 @@ export const CHANNELS = {
   closeCamera: 'rc:camera-close',
   cameraFrame: 'rc:camera-frame',
   cameraInput: 'rc:camera-input',
+  autoServer: 'rc:auto-server',
+  setAutoServer: 'rc:auto-server-set',
+  update: 'rc:update',
+  setUpdateCheck: 'rc:update-set',
+  dismissUpdate: 'rc:update-dismiss',
+  openRelease: 'rc:update-open',
   probe: 'rc:probe',
   navigate: 'rc:navigate',
   speak: 'rc:speak',

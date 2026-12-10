@@ -39,7 +39,7 @@
     "appId": "org.paddi.rust-companion",
     "productName": "rust-companion",
     "executableName": "rust-companion",
-    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "artifactName": "rust-companion-desktop-${version}-${os}-${arch}.${ext}",
     "directories": {
       "output": "release"
     },
@@ -57,12 +57,14 @@
     "win": {
       "target": [
         "zip"
-      ]
+      ],
+      "icon": "build/icon.ico"
     },
     "linux": {
       "target": [
         "dir"
-      ]
+      ],
+      "icon": "build/icon.png"
     }
   }
 }

@@ -15,15 +15,18 @@ import {
 import { createServerLink } from '@rust-companion/core/servers.js';
 import type { AccountSummary, AppState, DeviceResult, DevicesState, LinkResult, Overview } from '../shared/api.js';
 import { createActivity, type Activity, type ActivityApi } from './activity.js';
+import { createAutoServer, type AutoServer } from './autoserver.js';
 import { createCameras, type CameraRecord, type DesktopCameras, type ThumbCache } from './cameras.js';
 import { createDevices, type DesktopDevices } from './devices.js';
 import { linkState } from './link.js';
 import { createMap, wipeKey, type DesktopMap, type MapCache } from './map.js';
 import type { Notifier } from './notify.js';
 import { createOverview, parseTeam } from './overview.js';
+import type { ClientEnv, ClientFiles } from './rustclient.js';
 import { createStore } from './settings.js';
 import { listServers } from './servers.js';
 import { createStats, type DesktopStats } from './stats.js';
+import { createUpdateCheck, type ReleaseSource, type UpdateCheck } from './update.js';
 
 /** Besitzer aller Kopplungen der App (Spalte `accounts.fingerprint`; im Bot steht dort das Piscord-Mitglied) */
 export const LOCAL_OWNER = 'desktop';
@@ -56,6 +59,10 @@ export interface DesktopCore {
   stats: DesktopStats;
   /** Kameras des aktiven Servers: Liste, Live-Bild, Schwenken (siehe `cameras.ts`) */
   cameras: DesktopCameras;
+  /** Aktiven Server automatisch erkennen (siehe `autoserver.ts`); `tick()` ruft der Hauptprozess alle 10 s */
+  autoServer: AutoServer;
+  /** Hinweis auf eine neue Version (siehe `update.ts`) */
+  update: UpdateCheck;
   /** Speist gestellte Team-Stände in die Statistik des aktiven Servers ein (Probe-Modus); `false` ohne bekannten Wipe */
   feedStats(samples: { at: number; team: unknown }[]): boolean;
   /** Legt einen Timer beliebiger Dauer für den aktiven Server an (Probe-Modus) */
@@ -89,6 +96,10 @@ export function createDesktopCore(opts: {
   cameraThumbs?: ThumbCache;
   /** Aufzeichnung echter Kamera-Broadcasts (nur Entwicklung) */
   cameraRecord?: (entry: CameraRecord) => void;
+  /** Dateien des Rust-Clients (nur lesen) samt Umgebung; ohne Angabe gibt es keine automatische Erkennung */
+  client?: { files: ClientFiles; env: ClientEnv };
+  /** Version der App und Quelle des neuesten Release; ohne Quelle fragt die App nie */
+  updates?: { version: string; source: ReleaseSource | undefined };
 }): DesktopCore {
   const { db, auth, push, relay, log, onChange } = opts;
   const now = opts.now ?? Date.now;
@@ -203,6 +214,39 @@ export function createDesktopCore(opts: {
     cache: opts.mapCache,
     onChange,
     stats,
+  });
+
+  /** Macht den Server zum aktiven; `false`, wenn es ihn nicht gibt */
+  function activate(match: (s: { id: number; relayId: string }) => boolean, why: string): boolean {
+    const list = listServers(db);
+    const index = list.findIndex(match);
+    if (index < 0) return false;
+    if (!list[index]!.active) cameras.leaving(true);
+    const name = servers.use(index + 1);
+    if (name) log('app', `Server ${name} aktiv${why}`);
+    onChange();
+    return !!name;
+  }
+
+  const autoServer = createAutoServer({
+    store: createStore(db),
+    // ohne Zugang zu den Dateien des Clients findet die Erkennung nichts
+    files: opts.client?.files ?? { stat: async () => undefined, read: async () => undefined },
+    env: opts.client?.env ?? { platform: 'none', env: {}, home: '' },
+    now,
+    servers: () => listServers(db),
+    activate: (relayId) => !stopped && activate((s) => s.relayId === relayId, ' (automatisch erkannt)'),
+    onDetected: (relayId) => activity.serverDetected(relayId),
+    onChange,
+    log,
+  });
+  const update = createUpdateCheck({
+    store: createStore(db),
+    now,
+    version: opts.updates?.version ?? '',
+    source: opts.updates?.source,
+    log,
+    onChange,
   });
 
   function onPush(owner: Account, entry: { stopped: boolean }, p: PushNotification): void {
@@ -362,9 +406,13 @@ export function createDesktopCore(opts: {
     state() {
       const row = account();
       const connected = link.connected();
+      const played = autoServer.lastPlayed();
       return {
         account: row ? summary(row) : null,
-        servers: listServers(db),
+        servers: listServers(db).map((s) => {
+          const lastPlayed = played.get(s.relayId);
+          return lastPlayed === undefined ? s : { ...s, lastPlayed };
+        }),
         connection: { connected, text: link.text() },
         linking,
       };
@@ -401,15 +449,9 @@ export function createDesktopCore(opts: {
     switchDevice: (relayId, entityId, on) => devices.setSwitch(relayId, entityId, on),
     renameDevice: (relayId, entityId, name) => devices.rename(relayId, entityId, name),
     removeDevice: (relayId, entityId) => devices.remove(relayId, entityId),
-    useServer(id) {
-      const index = listServers(db).findIndex((s) => s.id === id);
-      if (index < 0) return false;
-      if (!listServers(db)[index]!.active) cameras.leaving(true);
-      const name = servers.use(index + 1);
-      if (name) log('app', `Server ${name} aktiv`);
-      onChange();
-      return !!name;
-    },
+    useServer: (id) => activate((s) => s.id === id, ''),
+    autoServer,
+    update,
     activity: activity.api,
     map,
     stats,

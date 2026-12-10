@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AppInfo, AppState, NotifySettings } from '../../shared/api.js';
+import type { AppInfo, AppState, AutoServerState, NotifySettings, UpdateState } from '../../shared/api.js';
 import { DATE, Notice, Skel, type Actions } from '../ui.js';
 
 const SWITCHES: { key: keyof NotifySettings; label: string; hint?: string }[] = [
@@ -115,9 +115,150 @@ function Notifications(props: { fake: boolean }) {
   );
 }
 
+const AUTO_STATUS: Record<AutoServerState['status'], string> = {
+  off: '',
+  ok: 'Die App beobachtet das Log des Rust-Clients.',
+  'no-folder': 'Der Ordner des Rust-Clients wurde nicht gefunden. Trage ihn unten ein.',
+  'no-log': 'Im Rust-Ordner liegt noch keine output_log.txt. Sie entsteht beim Start des Spiels.',
+  'no-menu':
+    'Die Serverliste des Rust-Clients (menu_data.json) wurde nicht gefunden; ohne sie ist keine Zuordnung möglich.',
+};
+
+/** Aktiven Server automatisch erkennen (RCP-0037) */
+function RustClient() {
+  const [auto, setAuto] = useState<AutoServerState>();
+  const [dir, setDir] = useState('');
+  const [note, setNote] = useState<Notice>();
+  useEffect(() => {
+    const load = () => window.rc.autoServer().then(setAuto, () => undefined);
+    window.rc.autoServer().then(
+      (a) => {
+        setAuto(a);
+        setDir(a.rustDir);
+      },
+      () => undefined,
+    );
+    // der Stand (Ordner gefunden, Log vorhanden) ändert sich im Hintergrund
+    return window.rc.onChanged(() => void load());
+  }, []);
+  const fail = (e: unknown) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
+  const apply = (patch: { enabled?: boolean; rustDir?: string }, done?: string) => {
+    setNote(undefined);
+    window.rc.setAutoServer(patch).then((r) => {
+      if (!r.ok) return setNote({ ok: false, text: r.text });
+      setAuto(r.state);
+      setDir(r.state.rustDir);
+      if (done) setNote({ ok: true, text: done });
+    }, fail);
+  };
+  return (
+    <div className="panel" data-testid="rustclient">
+      <h2>Rust-Client auf diesem PC</h2>
+      {!auto ? (
+        <div className="skelcol" data-testid="skeleton">
+          <Skel w="lg" />
+          <Skel w="md" />
+        </div>
+      ) : (
+        <>
+          <div className="swlist">
+            <Switch
+              name="autoServer"
+              label="Aktiven Server automatisch erkennen"
+              hint="Die App liest dazu, und nur dazu, zwei Dateien des Rust-Clients: output_log.txt im Rust-Ordner (auf welchen Server das Spiel gerade verbindet) und menu_data.json (Namen deiner gespeicherten Server). Sie liest nur, speichert davon nichts und sendet nichts."
+              on={auto.enabled}
+              onChange={(on) => apply({ enabled: on })}
+            />
+          </div>
+          {auto.enabled ? (
+            <div className={`m ${auto.status === 'ok' ? 'ok' : 'warn'}`} role="status" data-testid="auto-status">
+              {AUTO_STATUS[auto.status]}
+            </div>
+          ) : null}
+          <form
+            className="tform"
+            onSubmit={(e) => {
+              e.preventDefault();
+              apply({ rustDir: dir }, dir.trim() ? 'Rust-Ordner übernommen.' : 'Die App sucht den Rust-Ordner selbst.');
+            }}
+          >
+            <input
+              className="input"
+              type="text"
+              value={dir}
+              maxLength={400}
+              spellCheck={false}
+              placeholder={auto.found && !auto.rustDir ? auto.found : 'Rust-Ordner: wird über Steam gesucht'}
+              aria-label="Ordner des Rust-Clients"
+              data-testid="rust-dir"
+              onChange={(e) => setDir(e.target.value)}
+            />
+            <button type="submit" className="btn sm" disabled={dir === auto.rustDir} data-testid="rust-dir-save">
+              Übernehmen
+            </button>
+          </form>
+          <div className="m">
+            Nur nötig, wenn die App den Ordner nicht findet, z. B. …\steamapps\common\Rust. Leer lassen: suchen.
+          </div>
+          {note ? (
+            <div className={`m ${note.ok ? 'ok' : 'warn'}`} role="status" data-testid="rust-dir-note">
+              {note.text}
+            </div>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Suche nach einer neuen Version und der Hinweis darauf (RCP-0038) */
+function Update(props: { update: UpdateState | undefined; reload: () => void }) {
+  const { update, reload } = props;
+  if (!update) return null;
+  const done = () => reload();
+  return (
+    <>
+      {update.available ? (
+        <div className="upd" role="status" data-testid="update-hint">
+          <span>
+            <b>Version {update.available.version} ist verfügbar.</b> Die App aktualisiert sich nicht selbst.
+          </span>
+          <button
+            type="button"
+            className="btn sm"
+            data-testid="update-open"
+            onClick={() => void window.rc.openRelease().catch(() => undefined)}
+          >
+            Release-Seite öffnen
+          </button>
+          <button
+            type="button"
+            className="link"
+            data-testid="update-dismiss"
+            onClick={() => void window.rc.dismissUpdate().then(done, done)}
+          >
+            Für diese Version nicht mehr anzeigen
+          </button>
+        </div>
+      ) : null}
+      <div className="swlist">
+        <Switch
+          name="updateCheck"
+          label="Nach neuer Version suchen"
+          hint="Höchstens einmal am Tag eine anonyme Anfrage an GitHub (ohne Konto, ohne Daten von dir). Es wird nichts heruntergeladen oder installiert."
+          on={update.enabled}
+          onChange={(on) => void window.rc.setUpdateCheck(on).then(done, done)}
+        />
+      </div>
+    </>
+  );
+}
+
 export function SettingsView(props: {
   state: AppState | undefined;
   info: AppInfo | undefined;
+  update: UpdateState | undefined;
+  reloadUpdate: () => void;
   notice: Notice | undefined;
   actions: Actions;
 }) {
@@ -199,7 +340,8 @@ export function SettingsView(props: {
           )}
         </div>
         <Notifications fake={info?.fake ?? false} />
-        <div className="panel">
+        <RustClient />
+        <div className="panel" data-testid="about">
           <h2>Über</h2>
           <div className="kv wide">
             <span>Version</span>
@@ -213,6 +355,7 @@ export function SettingsView(props: {
               </>
             ) : null}
           </div>
+          <Update update={props.update} reload={props.reloadUpdate} />
         </div>
       </div>
     </section>

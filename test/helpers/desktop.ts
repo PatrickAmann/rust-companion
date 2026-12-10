@@ -178,7 +178,13 @@ export async function launchDesktop(opts: {
     ELECTRON_OZONE_PLATFORM_HINT: 'x11',
   };
   delete env.RC_DESKTOP_FAKE;
+  // nichts aus der Umgebung des Entwicklers: weder Dateien des Rust-Clients noch ein gestelltes Release
+  delete env.RC_DESKTOP_RUST_DIR;
+  delete env.RC_DESKTOP_RUST_MENU;
+  delete env.RC_DESKTOP_FAKE_RELEASE;
   Object.assign(env, opts.env);
+  // Tests fragen nie bei GitHub nach einer neuen Version (RCP-0038); der Probe-Modus hat eine unechte Quelle
+  env.RC_DESKTOP_NO_UPDATE_CHECK = '1';
   if (opts.display) env.DISPLAY = opts.display;
   if (opts.dataDir) env.RC_DESKTOP_DATA = opts.dataDir;
   else delete env.RC_DESKTOP_DATA;

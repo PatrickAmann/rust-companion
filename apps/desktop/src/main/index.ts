@@ -1,5 +1,6 @@
 // Hauptprozess der Desktop-App: Datenordner, Datenbank des Kerns, Hauptfenster und Minimap, Brücke zur Oberfläche.
 import { mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, screen, shell } from 'electron';
 import { openDb, type Db } from '@rust-companion/core/db/index.js';
@@ -8,6 +9,7 @@ import { FacepunchAuth, FacepunchPush, LOGIN_RETURN_URL } from '@rust-companion/
 import { FacepunchRelay, useProtoFile } from '@rust-companion/core/rustplus/relay.js';
 import { CHANNELS } from '../shared/api.js';
 import { fileLog } from './applog.js';
+import { AUTO_TICK_MS } from './autoserver.js';
 import { registerBridge } from './bridge.js';
 import { createCameraRecorder } from './camera-record.js';
 import { fileThumbCache } from './cameras.js';
@@ -18,7 +20,9 @@ import { fileMapCache } from './map.js';
 import { createMinimap, MINIMAP_MIN_HEIGHT, MINIMAP_MIN_WIDTH, type Bounds, type Minimap } from './minimap.js';
 import type { Notice } from './notify.js';
 import { dataDir, dataPaths } from './paths.js';
+import { nodeClientFiles } from './rustclient.js';
 import { createStore } from './settings.js';
+import { githubReleases } from './update.js';
 import { isOwnSender, sendToWindows } from './windows.js';
 
 const TITLEBAR_HEIGHT = 40;
@@ -30,6 +34,13 @@ const OPEN_NOTES_MAX = 20;
 const fake = !app.isPackaged && process.env.RC_DESKTOP_FAKE === '1';
 // Kamera-Broadcasts mitschreiben, um den Dekodierer an echten Daten zu prüfen: nur in der ungepackten App
 const recordCameras = !app.isPackaged && process.env.RC_DESKTOP_CAMERA_RECORD === '1';
+// Suche nach einer neuen Version: echt bei GitHub fragt nur die gepackte App. Ungepackt (Entwicklung) nur mit
+// `RC_DESKTOP_UPDATE_CHECK=1`; `RC_DESKTOP_NO_UPDATE_CHECK=1` schaltet sie überall ab (Tests, Rauchtest).
+// Im Probe-Modus gibt es ohnehin nur eine unechte Quelle.
+const noUpdateCheck = process.env.RC_DESKTOP_NO_UPDATE_CHECK === '1';
+const realUpdateCheck = !noUpdateCheck && (app.isPackaged || process.env.RC_DESKTOP_UPDATE_CHECK === '1');
+/** So oft prüft die App, ob die nächste Suche fällig ist (gefragt wird höchstens einmal in 24 h) */
+const UPDATE_TICK_MS = 10 * 60_000;
 /** Takt der Kameras (Abo erneuern, ruhen lassen); ohne offene Kamera ohne Wirkung */
 const CAMERA_TICK_MS = 1_000;
 const dir = dataDir({
@@ -60,6 +71,9 @@ const overlay = () =>
     ? { color: '#1b1e23', symbolColor: '#a3a9b5', height: TITLEBAR_HEIGHT }
     : { color: '#ffffff', symbolColor: '#5b6270', height: TITLEBAR_HEIGHT };
 
+/** Nur die Art eines Fehlers fürs Log: Meldungen des Dateisystems enthalten Pfade */
+const errorKind = (e: unknown): string => (e instanceof Error ? e.name : 'Fehler');
+
 function openExternal(url: string): void {
   if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
 }
@@ -72,6 +86,10 @@ const webPreferences = () => ({
   nodeIntegration: false,
   webSecurity: true,
 });
+/** App-Icon (RCP-0039); der Build legt es neben den Hauptprozess */
+const ICON = path.join(import.meta.dirname, 'icon.png');
+// Unter Windows kommt das Fenster-Icon aus der Exe; unter Linux braucht jedes Fenster die Datei
+const windowIcon = () => (process.platform === 'linux' ? ICON : undefined);
 const background = () => (nativeTheme.shouldUseDarkColors ? '#16181c' : '#f6f7f9');
 
 /** Lädt die Oberfläche in ein eigenes Fenster; `view` wählt die Ansicht des Fensters (Minimap) */
@@ -118,6 +136,7 @@ function createWindow(): void {
     minHeight: 600,
     show: false,
     title: 'rust-companion',
+    icon: windowIcon(),
     backgroundColor: background(),
     titleBarStyle: 'hidden',
     titleBarOverlay: overlay(),
@@ -145,6 +164,7 @@ function createMinimapWindow(bounds: Bounds, opacity: number): void {
     minHeight: MINIMAP_MIN_HEIGHT,
     show: false,
     title: 'Minimap – rust-companion',
+    icon: windowIcon(),
     backgroundColor: background(),
     webPreferences: webPreferences(),
   });
@@ -248,7 +268,11 @@ if (!app.requestSingleInstanceLock()) {
     });
     log('app', `rust-companion ${app.getVersion()} (Desktop) startet${fake ? ', Probe-Daten' : ''}`);
     const ports = fake
-      ? await createFakePorts({ mapSize: Number(process.env.RC_DESKTOP_FAKE_MAP) || undefined })
+      ? await createFakePorts({
+          mapSize: Number(process.env.RC_DESKTOP_FAKE_MAP) || undefined,
+          // gestelltes neuestes Release, z. B. `v9.9.9` (Rauchtest, Oberfläche des Hinweises)
+          release: process.env.RC_DESKTOP_FAKE_RELEASE?.slice(0, 40),
+        })
       : {
           auth: new FacepunchAuth(),
           push: new FacepunchPush(),
@@ -264,12 +288,14 @@ if (!app.requestSingleInstanceLock()) {
     /** Probe-Modus: gezeigte Benachrichtigungen und gesprochene Texte werden nur gezählt */
     const shown: Notice[] = [];
     const spoken: string[] = [];
+    /** Probe-Modus: Adressen, die die App im Browser geöffnet hätte */
+    const opened: string[] = [];
     /** Hält offene Benachrichtigungen fest, sonst räumt die Speicherverwaltung sie samt Klick-Rückruf weg */
     const open = new Set<Notification>();
     const notify = (n: Notice) => {
       if (fake) return void shown.push(n);
       if (!Notification.isSupported()) return;
-      const note = new Notification({ title: n.title, body: n.body, silent: n.silent });
+      const note = new Notification({ title: n.title, body: n.body, silent: n.silent, icon: ICON });
       open.add(note);
       // höchstens die letzten 20 festhalten (ältere bleiben im System stehen, ihr Klick öffnet die Ansicht dann nicht mehr)
       if (open.size > OPEN_NOTES_MAX) open.delete(open.values().next().value as Notification);
@@ -295,6 +321,11 @@ if (!app.requestSingleInstanceLock()) {
       speak: (text) => {
         if (fake) spoken.push(text);
         mainWindow?.webContents.send(CHANNELS.speak, text);
+      },
+      client: { files: nodeClientFiles(), env: { platform: process.platform, env: process.env, home: homedir() } },
+      updates: {
+        version: app.getVersion(),
+        source: 'release' in ports ? ports.release : realUpdateCheck ? githubReleases(app.getVersion()) : undefined,
       },
     });
     core = desktop;
@@ -336,6 +367,16 @@ if (!app.requestSingleInstanceLock()) {
       map: desktop.map,
       stats: desktop.stats,
       cameras: desktop.cameras,
+      autoServer: desktop.autoServer,
+      update: desktop.update,
+      openRelease: () => {
+        // die Adresse baut `update.ts` aus dem geprüften Tag; aus der Oberfläche kommt keine
+        const url = desktop.update.url();
+        if (!url) return false;
+        if (fake) opened.push(url);
+        else void shell.openExternal(url);
+        return true;
+      },
       viewer: (event) => {
         const sender = (event as { sender?: unknown }).sender;
         if (isOwnSender(sender, [mainWindow])) return 'main';
@@ -363,7 +404,15 @@ if (!app.requestSingleInstanceLock()) {
               }
               if (name === 'click') return void openAlarms();
               if (name === 'state') {
-                return { shown, spoken, sent: ports.probe.sent(), minimapSets, cameras: ports.probe.cameras() };
+                return {
+                  shown,
+                  spoken,
+                  opened,
+                  sent: ports.probe.sent(),
+                  minimapSets,
+                  cameras: ports.probe.cameras(),
+                  releaseRequests: ports.probe.releaseRequests(),
+                };
               }
               return null;
             }
@@ -377,5 +426,21 @@ if (!app.requestSingleInstanceLock()) {
     setInterval(() => desktop.cameras.tick(), CAMERA_TICK_MS).unref();
     createWindow();
     mini.start();
+    // Erst nach dem Fenster: nichts hiervon darf den Start aufhalten oder verhindern.
+    // Dateien des Rust-Clients: ohne die Einstellung (Standard aus) ohne Wirkung und ohne Dateizugriff. `tick()` wirft
+    // nicht; sollte es doch geschehen, bleibt der Takt bestehen und das Log nennt nur die Art des Fehlers (keinen Pfad).
+    const autoTick = () => {
+      try {
+        desktop.autoServer.tick().catch((e: unknown) => log('app', `Erkennung des Servers: ${errorKind(e)}`));
+      } catch (e) {
+        log('app', `Erkennung des Servers: ${errorKind(e)}`);
+      }
+    };
+    autoTick();
+    setInterval(autoTick, AUTO_TICK_MS).unref();
+    const updateTick = () =>
+      void desktop.update.tick().catch((e: unknown) => log('app', `Versionssuche: ${errorKind(e)}`));
+    updateTick();
+    setInterval(updateTick, UPDATE_TICK_MS).unref();
   });
 }
