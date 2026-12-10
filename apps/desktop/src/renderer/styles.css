@@ -1,0 +1,330 @@
+/* Farben und Maße wie docs/mockups/04-desktop-app.html. Hell und dunkel folgen dem System. */
+:root {
+  color-scheme: light dark;
+  --surface-1: #ffffff;
+  --surface-2: #f6f7f9;
+  --surface-3: #eef0f3;
+  --border: #d9dce1;
+  --border-strong: #b6bbc4;
+  --text-primary: #1c1f24;
+  --text-secondary: #5b6270;
+  --text-muted: #8a909c;
+  --text-accent: #3451b2;
+  --text-warning: #9a5b00;
+  --bg-accent: #e3e9fb;
+  --bg-neutral: #eceef1;
+  --bg-warning: #fdf0d9;
+  --fill-accent: #3d5fd6;
+  --fill-success: #2f9e57;
+  --rust: #c4562a;
+  --titlebar-height: 40px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface-1: #1b1e23;
+    --surface-2: #16181c;
+    --surface-3: #23262c;
+    --border: #2e323a;
+    --border-strong: #454a55;
+    --text-primary: #eceef1;
+    --text-secondary: #a3a9b5;
+    --text-muted: #6f7581;
+    --text-accent: #9db2ff;
+    --text-warning: #f0b860;
+    --bg-accent: #262f55;
+    --bg-neutral: #262a31;
+    --bg-warning: #382b12;
+    --fill-accent: #6b85ff;
+    --fill-success: #3fb36a;
+    --rust: #e0703f;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font:
+    13px/1.45 system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  user-select: none;
+}
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.win {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+/* Titelleiste: selbst gezeichnet und ziehbar; die Fensterknöpfe rechts zeichnet das System (titleBarOverlay). */
+.titlebar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: var(--titlebar-height);
+  flex: none;
+  padding: 0 150px 0 12px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag;
+}
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.logo .dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--rust);
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+.srvchip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: 12px;
+  margin-left: 8px;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+.srvchip .n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.led {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fill-success);
+  flex: none;
+}
+.led.off {
+  background: var(--text-muted);
+}
+.app {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+nav {
+  background: var(--surface-1);
+  border-right: 1px solid var(--border);
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+}
+nav .grp {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 10px 10px 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+nav button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  text-align: left;
+  color: var(--text-secondary);
+}
+nav button:hover {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+nav button.on {
+  background: var(--bg-accent);
+  color: var(--text-accent);
+  font-weight: 500;
+}
+nav button:focus-visible,
+.btn:focus-visible,
+.srvchip:focus-visible {
+  outline: 2px solid var(--fill-accent);
+  outline-offset: 1px;
+}
+nav .foot {
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+nav .version {
+  padding: 6px 10px 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.content {
+  padding: 20px 24px;
+  min-width: 0;
+  overflow-y: auto;
+}
+h1 {
+  font-size: 19px;
+  font-weight: 600;
+  margin: 0;
+}
+.sub {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  white-space: nowrap;
+}
+.btn:hover {
+  border-color: var(--border-strong);
+}
+.panel {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  min-width: 0;
+}
+.k {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.m {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-neutral);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.badge.acc {
+  background: var(--bg-accent);
+  color: var(--text-accent);
+}
+.alertbar {
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--bg-warning);
+  color: var(--text-warning);
+  margin-bottom: 14px;
+  font-size: 12px;
+  user-select: text;
+}
+.srvgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.srv {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.srv.active {
+  border-color: var(--fill-accent);
+  box-shadow: 0 0 0 1px var(--fill-accent) inset;
+}
+.srv .name {
+  font-weight: 600;
+  font-size: 13.5px;
+  line-height: 1.3;
+  user-select: text;
+}
+.kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 12px;
+  font-size: 12px;
+}
+.kv > span:nth-child(odd) {
+  color: var(--text-secondary);
+}
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.newsrv,
+.soon {
+  border-style: dashed;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  min-height: 150px;
+}
+.newsrv svg,
+.soon svg {
+  color: var(--text-muted);
+}
+.newsrv-title {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+@media (max-width: 760px) {
+  .app {
+    grid-template-columns: 52px minmax(0, 1fr);
+  }
+  nav .lbl,
+  nav .grp,
+  nav .version {
+    display: none;
+  }
+  nav button {
+    justify-content: center;
+    padding: 8px 0;
+  }
+}

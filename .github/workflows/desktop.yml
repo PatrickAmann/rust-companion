@@ -1,0 +1,35 @@
+name: desktop
+
+# Builds the portable Windows ZIP of the desktop app (apps/desktop) as an artifact. Started by hand; no release.
+on:
+  workflow_dispatch:
+
+concurrency: desktop-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # windows-2022 as in Piscord: node-gyp (bundled with pnpm) does not detect Visual Studio 2026 on windows-latest yet
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @rust-companion/core build
+      - run: pnpm --filter @rust-companion/desktop dist:win
+      - name: Smoke test of the packaged app
+        shell: bash
+        env:
+          RC_TEST_DESKTOP_APP: apps/desktop/release/win-unpacked/rust-companion.exe
+        run: pnpm exec vitest run rcp-0028-desktop-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-companion-desktop-win-x64
+          path: apps/desktop/release/*.zip
+          if-no-files-found: error

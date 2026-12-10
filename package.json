@@ -16,7 +16,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && pnpm --filter @rust-companion/desktop typecheck",
     "test": "pnpm build && vitest run",
     "db:generate": "pnpm --filter @rust-companion/core db:generate"
   },

@@ -18,7 +18,7 @@ if [[ -n $(git status --porcelain) ]]; then
 fi
 
 corepack pnpm install --frozen-lockfile
-for v in packages/core apps/bot; do
+for v in packages/core apps/bot apps/desktop; do
   if [[ $(node -p "require('./$v/package.json').version") != "$version" ]]; then
     echo "build-release.sh: version in $v/package.json differs from $version" >&2
     exit 1

@@ -12,7 +12,9 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "paths": { "@rust-companion/core/*": ["./packages/core/src/*"] }
+    "paths": {
+      "@rust-companion/core/*": ["./packages/core/src/*"]
+    }
   },
-  "include": ["packages/*/src", "apps/*/src", "test", "packages/core/drizzle.config.ts", "vitest.config.ts"]
+  "include": ["packages/*/src", "apps/bot/src", "test", "packages/core/drizzle.config.ts", "vitest.config.ts"]
 }

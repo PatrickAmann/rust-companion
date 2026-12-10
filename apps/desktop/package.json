@@ -1,0 +1,65 @@
+{
+  "name": "@rust-companion/desktop",
+  "private": true,
+  "version": "0.6.0",
+  "description": "rust-companion desktop app (Windows)",
+  "author": "Patrick Amann <mail@paddi.org>",
+  "license": "MIT",
+  "type": "module",
+  "main": "out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "dist:win": "electron-vite build && electron-builder --win zip",
+    "dist:linux": "electron-vite build && electron-builder --linux dir"
+  },
+  "dependencies": {
+    "better-sqlite3": "13.0.3"
+  },
+  "devDependencies": {
+    "@rust-companion/core": "workspace:*",
+    "@tabler/icons-react": "3.19.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "drizzle-orm": "0.45.4",
+    "electron": "44.7.2",
+    "electron-builder": "26.15.3",
+    "electron-vite": "5.0.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "vite": "7.3.6"
+  },
+  "build": {
+    "appId": "org.paddi.rust-companion",
+    "productName": "rust-companion",
+    "executableName": "rust-companion",
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**",
+      "package.json",
+      "!node_modules/better-sqlite3/{deps,src,build}/**",
+      "!node_modules/better-sqlite3/prebuilds/{darwin,linuxmusl}-*.node",
+      "!node_modules/better-sqlite3/prebuilds/*-arm64.node"
+    ],
+    "asarUnpack": [
+      "**/*.node"
+    ],
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        "zip"
+      ]
+    },
+    "linux": {
+      "target": [
+        "dir"
+      ]
+    }
+  }
+}

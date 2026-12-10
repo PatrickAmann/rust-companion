@@ -1,7 +1,9 @@
 ---
 id: RCP-0028
 title: Desktop-App, Gerüst (Electron)
-status: ready
+status: done
+started: 2026-12-10
+finished: 2026-12-10
 type: feature
 priority: 1
 depends_on: [RCP-0027]
@@ -46,3 +48,31 @@ Weiter mit der Desktop-App. Stack: Electron (Entscheidung vom 2026-12-10, `docs/
 - Die Tests des Wurzelordners laufen unter Linux. Der Rauchtest der gebauten App braucht eine Anzeige (lokal `xvfb`, in CI der Windows-Runner); wo er läuft, legt die Schnittstelle fest.
 - Auf dem Entwicklungsrechner gibt es WSL und Windows mit Node (`C:\Tools\nodejs`); ein Windows-Build lässt sich von WSL aus über `cmd.exe` anstoßen, sauberer ist der Workflow.
 - Texte der Oberfläche auf Deutsch, wie im Mockup.
+
+## Umsetzung
+
+- 2026-12-10, in einem Zug umgesetzt (kein getrennter Implementierer/Tester, kein Review durch ein zweites Modell).
+- **Paket `apps/desktop`** (`@rust-companion/desktop`): Electron 44.7.2, `electron-vite` 5.0.0, React 19.3.1, Vite 7.3.6, `electron-builder` 26.15.3 (Versionen wie der Piscord-Client), Symbole aus `@tabler/icons-react` 3.19.0 (MIT, nur die genutzten landen im Bündel).
+  - `src/main`: `index.ts` (Fenster, Einzelinstanz, Datenordner, Datenbank, Brücke), `paths.ts`, `servers.ts`, `bridge.ts`. `src/shared/api.ts`: Typen und Kanäle. `src/preload/index.ts`: `window.rc` mit `info`, `servers`, `onTheme`. `src/renderer`: `App.tsx`, `styles.css` (Farben aus dem Mockup, `prefers-color-scheme`).
+  - Titelleiste: selbst gezeichnet und ziehbar (`titleBarStyle: 'hidden'`), die Fensterknöpfe zeichnet das System (`titleBarOverlay`, Farben folgen hell/dunkel).
+- **Geklärt: `better-sqlite3` in Electron (PLAN Phase 4, Punkt 2).** Version 13 ist ein N-API-Modul mit fertigen Binärdateien je Plattform (`prebuilds/win32-x64.node` usw.); es lädt in Electron ohne Neubau. `npmRebuild` ist aus, die `.node`-Datei liegt außerhalb des asar. Kein Wechsel auf `node:sqlite` nötig, der Bot bleibt unverändert.
+- **Kern im gebündelten Hauptprozess:** `electron-vite` bündelt Kern und `drizzle-orm` in `out/main/index.js`; extern bleibt nur `better-sqlite3` (echte Abhängigkeit des Pakets). Die Migrationen kopiert ein kleines Build-Plugin nach `out/main/drizzle`. Einzige Änderung am Kern: `openDb(file, { migrationsFolder? })`; ohne Angabe wie bisher.
+- **Abweichungen und Festlegungen:**
+  - Größe: Das ZIP hat rund 155 MB, entpackt rund 370 MB (allein die Exe von Electron 44 hat 245 MB). Die Schätzung „rund 100 MB“ aus der Stack-Entscheidung war zu niedrig.
+  - Kein eigenes Symbol: Fenster und Exe tragen das Electron-Symbol.
+  - Die Serverkachel zeigt Name, Anzahl Geräte und Accounts und „Aktiver Server“. Spieler, Wipe, Ping und das Kartenbild aus dem Mockup brauchen die Verbindung zum Relay und folgen später.
+  - „Version x.y.z“ steht unten in der Navigation (Tooltip: Datenordner); das Mockup zeigt dort nichts.
+  - Der Rauchtest läuft unter Linux in einem versteckten Xvfb und nur, wenn Electron schon heruntergeladen ist. Im Release-Workflow des Bots wird er deshalb übersprungen. Für die gepackte App: `RC_TEST_DESKTOP_APP=<exe>`.
+  - Electron 44 hat kein Installationsskript mehr; die Binärdatei lädt es beim ersten Start nach (`electron/install.js`). `onlyBuiltDependencies` bleibt unverändert.
+  - `pnpm typecheck` im Wurzelordner prüft zuerst Kern, Bot und Tests, dann die App mit eigener `tsconfig.json` (DOM, JSX). `scripts/build-release.sh` prüft die Version jetzt auch in `apps/desktop/package.json`; der Bot-Tarball enthält nichts von der App.
+- **Tests:** `test/rcp-0028-desktop.test.ts` (17 Tests: Datenordner, Serverliste ohne Tokens, `openDb` mit Migrationsordner, Brücke, Absicherung des Fensters statisch aus den Quellen), `test/rcp-0028-desktop-smoke.test.ts` (3 Tests, dazu 1 nur für die gepackte App: Start mit leerem Datenordner, Server aus der Datenbank samt HTML im Namen als Text, Platzhalter, zweite Instanz beendet sich, Daten neben der Exe), Hilfen in `test/helpers/desktop.ts` (Xvfb, Start, DevTools-Protokoll).
+- **Geprüft:**
+  - `pnpm format:check && pnpm lint && pnpm typecheck` grün.
+  - `RC_TEST_RELEASE=1 RC_TEST_PISCORD_REPO=<piscord-checkout> pnpm test`: 66 Dateien, 1245 Tests bestanden, 1 übersprungen (der Test nur für die gepackte App).
+  - Gepackte App unter Linux (`dist:linux`, `RC_TEST_DESKTOP_APP=…/linux-unpacked/rust-companion`): alle 4 Rauchtests grün, also auch Datenbank und Migrationen aus dem asar und die Daten neben der Exe.
+  - Windows-ZIP unter Linux gebaut (`electron-builder --win zip -c.win.signAndEditExecutable=false`): enthält `rust-companion.exe` und `prebuilds/win32-x64.node`.
+  - Fenster im Xvfb als Bildschirmfoto angesehen (hell): Rahmen, Navigation, Serverkacheln, „Server koppeln“.
+- **Offen / nicht geprüft:**
+  - **Unter Windows ist die App noch nie gestartet.** Weder das ZIP noch der Workflow `.github/workflows/desktop.yml` (inklusive Rauchtest auf dem Windows-Runner) sind gelaufen. `titleBarOverlay`, Schrift und das Verhalten bei schreibgeschütztem Ordner sind dort ungeprüft.
+  - Dunkles Design und der Wechsel hell/dunkel im laufenden Fenster sind nur über die CSS-Regeln abgedeckt, nicht angesehen.
+  - Der Lauf mit `RC_TEST_PISCORD_REPO` meldet einen bis zwei unbehandelte Fehler aus `test/rcp-0016-piscord.test.ts` und endet mit Fehlercode, obwohl alle Tests bestehen. Das ist nicht neu (am Stand `v0.6.0` genauso), siehe Nachtrag in RCP-0027.

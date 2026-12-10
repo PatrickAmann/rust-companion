@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["node", "electron-vite/node"],
+    "paths": { "@rust-companion/core/*": ["../../packages/core/src/*"] }
+  },
+  "include": ["src", "electron.vite.config.ts"]
+}
