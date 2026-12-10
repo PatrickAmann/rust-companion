@@ -54,3 +54,12 @@ Mit den nächsten Schritten selbstständig fortfahren (Patrick, 2026-12-10, abwe
 - **Tests:** `test/rcp-0030-desktop-uebersicht.test.ts` (9 Tests: Lesen der Antworten, ohne Server, verbunden, Takt je Art, gleichzeitige Aufrufe, Fehler einzelner Antworten, ohne Verbindung, Wechsel des Servers); der Rauchtest der Kopplung prüft zusätzlich die Übersicht gegen die Probe-Daten (Werte der Leiste, Team mit HTML im Namen als Text, Gerät).
 - **Geprüft:** `pnpm format:check && pnpm lint && pnpm typecheck` und der volle Testlauf mit `RC_TEST_PISCORD_REPO` grün: 67 Dateien, 1282 Tests bestanden, 2 übersprungen, keine unbehandelten Fehler; Bildschirmfoto der Übersicht im Xvfb angesehen (hell).
 - **Offen / nicht geprüft:** echte Antworten eines Rust-Servers in der App (die Feldnamen stammen aus dem Bot, der sie im Betrieb liest); Darstellung unter Windows und im dunklen Design; lange Teams und lange Namen in der Leiste.
+
+## Nachtrag 2026-12-10: Server öffnen, Platzhalter beim Laden
+
+Nach dem ersten Test mit echtem Login (Patrick):
+
+- Ein Klick auf eine Server-Kachel macht den Server aktiv und öffnet sofort seine Übersicht (vorher: nur aktiv machen). Der Klick auf den schon aktiven Server öffnet ebenfalls die Übersicht.
+- Solange Werte noch nicht gelesen sind, zeigen Serverliste, Übersicht und Einstellungen graue Platzhalter (`data-testid="skeleton"`) statt leerer Felder oder „–“. In der Übersicht gilt das, bis die erste Antwort da ist, und solange die Verbindung zum eben gewählten Server noch aufgebaut wird. Scheitert die Verbindung, stehen wie bisher Grund und „–“.
+- Die Übersicht merkt sich je Server den letzten Stand in der Oberfläche und zeigt ihn beim Zurückkehren sofort; die nächste Abfrage ersetzt ihn.
+- Geprüft: Rauchtest (Klick auf die Kachel öffnet die Übersicht, danach keine Platzhalter mehr). Nicht geprüft: das Aussehen der Platzhalter mit echtem Server.

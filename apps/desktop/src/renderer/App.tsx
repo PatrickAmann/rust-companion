@@ -63,8 +63,29 @@ const DATE = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit'
 interface Actions {
   link: () => void;
   unlink: () => void;
-  useServer: (id: number) => void;
+  /** Macht den Server aktiv und öffnet seine Übersicht */
+  openServer: (id: number) => void;
   reload: () => void;
+}
+
+/** Platzhalter, solange ein Wert noch geladen wird */
+function Skel(props: { w?: 'xs' | 'sm' | 'md' | 'lg'; tall?: boolean }) {
+  return <span className={`skel ${props.w ?? 'md'}${props.tall ? ' tall' : ''}`} aria-hidden="true" />;
+}
+
+function SkelLines(props: { rows: number }) {
+  return (
+    <>
+      {Array.from({ length: props.rows }, (_, i) => (
+        <div className="line" key={i} data-testid="skeleton">
+          <div className="grow">
+            <Skel w={i % 2 ? 'md' : 'lg'} />
+          </div>
+          <Skel w="xs" />
+        </div>
+      ))}
+    </>
+  );
 }
 
 function Notice(props: { notice: Notice | undefined }) {
@@ -95,9 +116,7 @@ function ServersView(props: {
       <div className="head">
         <div>
           <h1>Deine Server</h1>
-          <div className="sub">
-            Alle Server, die du über Rust+ gekoppelt hast. Ein Klick macht einen Server zum aktiven.
-          </div>
+          <div className="sub">Alle Server, die du über Rust+ gekoppelt hast. Ein Klick öffnet den Server.</div>
         </div>
         <button type="button" className="btn" onClick={actions.reload}>
           <IconRefresh size={16} stroke={1.75} aria-hidden="true" />
@@ -134,15 +153,24 @@ function ServersView(props: {
           </button>
         </div>
       )}
-      <div className="srvgrid">
+      <div className="srvgrid" aria-busy={!state && !error}>
+        {!state && !error
+          ? [0, 1].map((i) => (
+              <div className="panel srv" key={i} data-testid="skeleton">
+                <Skel w="lg" tall />
+                <Skel w="md" />
+                <Skel w="sm" />
+              </div>
+            ))
+          : null}
         {state?.servers.map((s) => (
           <button
             type="button"
             key={s.id}
             className={`panel srv${s.active ? ' active' : ''}`}
             data-testid="server"
-            aria-pressed={s.active}
-            onClick={() => (s.active ? undefined : actions.useServer(s.id))}
+            aria-current={s.active ? 'true' : undefined}
+            onClick={() => actions.openServer(s.id)}
           >
             <div className="name">{s.name}</div>
             <div className="kv">
@@ -158,11 +186,11 @@ function ServersView(props: {
               ) : null}
             </div>
             <div>
-              {s.active ? <span className="badge acc">Aktiver Server</span> : <span className="badge">Auswählen</span>}
+              {s.active ? <span className="badge acc">Aktiver Server</span> : <span className="badge">Öffnen</span>}
             </div>
           </button>
         ))}
-        <div className="panel newsrv" data-testid="pair-hint">
+        <div className="panel newsrv" data-testid="pair-hint" hidden={!state && !error}>
           <IconLinkPlus size={28} stroke={1.5} aria-hidden="true" />
           {account ? (
             <>
@@ -213,7 +241,13 @@ function SettingsView(props: {
       <div className="stack">
         <div className="panel" data-testid="account">
           <h2>Rust+-Account</h2>
-          {account ? (
+          {!state ? (
+            <div className="skelcol" data-testid="skeleton">
+              <Skel w="lg" />
+              <Skel w="md" />
+              <Skel w="lg" />
+            </div>
+          ) : account ? (
             <>
               <div className="kv wide">
                 <span>Steam-Name</span>
@@ -272,9 +306,9 @@ function SettingsView(props: {
           <h2>Über</h2>
           <div className="kv wide">
             <span>Version</span>
-            <span>{info?.version ?? '…'}</span>
+            <span>{info?.version ?? <Skel w="xs" />}</span>
             <span>Datenordner</span>
-            <span className="sel">{info?.dataDir ?? '…'}</span>
+            <span className="sel">{info?.dataDir ?? <Skel w="lg" />}</span>
             {info?.fake ? (
               <>
                 <span>Modus</span>
@@ -296,8 +330,14 @@ function daysAgo(at: number): string {
   return days <= 0 ? 'heute' : days === 1 ? 'vor 1 Tag' : `vor ${days} Tagen`;
 }
 
-function OverviewView(props: { goServers: () => void }) {
-  const [data, setData] = useState<Overview>();
+/** Letzter Stand je Server, damit die Übersicht beim Zurückkehren sofort Werte zeigt */
+const lastOverview = new Map<number, Overview>();
+
+function OverviewView(props: { serverId: number | undefined; name: string | undefined; goServers: () => void }) {
+  const { serverId } = props;
+  const [data, setData] = useState<Overview | undefined>(() =>
+    serverId === undefined ? undefined : lastOverview.get(serverId),
+  );
   const [error, setError] = useState<string>();
 
   useEffect(() => {
@@ -306,6 +346,7 @@ function OverviewView(props: { goServers: () => void }) {
       window.rc.overview().then(
         (o) => {
           if (!alive) return;
+          if (serverId !== undefined && o.server !== null) lastOverview.set(serverId, o);
           setData(o);
           setError(undefined);
         },
@@ -317,7 +358,7 @@ function OverviewView(props: { goServers: () => void }) {
       alive = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [serverId]);
 
   if (data && data.server === null) {
     return (
@@ -346,16 +387,19 @@ function OverviewView(props: { goServers: () => void }) {
   // Der Kern meldet „Tag-/Nacht-Länge wird noch gemessen“; für die Leiste kürzer
   const clockNote = timeParts?.[2]?.startsWith('Tag-/Nacht') ? 'Dauer wird noch gemessen' : timeParts?.[2];
   const online = data?.team?.filter((m) => m.online).length ?? 0;
+  // Noch nichts gelesen und die Verbindung baut sich gerade auf: Platzhalter statt leerer Werte
+  const pending =
+    !error && (!data || (data.at === null && !data.connection.connected && /verbindet$/.test(data.connection.text)));
   return (
     <section data-testid="view-overview">
       <div className="head">
         <div>
-          <h1>{data?.server ?? 'Übersicht'}</h1>
+          <h1>{data?.server ?? props.name ?? 'Übersicht'}</h1>
           <div className="sub" data-testid="overview-connection">
             {data ? (
               <span className={data.connection.connected ? 'ok' : 'warn'}>● {data.connection.text}</span>
             ) : (
-              'lädt …'
+              <Skel w="sm" />
             )}
             {data && !data.connection.connected && data.at ? ` · letzter Stand ${CLOCK.format(data.at)}` : ''}
           </div>
@@ -366,40 +410,58 @@ function OverviewView(props: { goServers: () => void }) {
           Die Übersicht konnte nicht gelesen werden: {error}
         </div>
       )}
-      <div className="status" data-testid="overview-status">
-        <div>
-          <div className="l">Spieler</div>
-          <div className="v">{info ? NUMBER.format(info.players) : '–'}</div>
-          <div className="s">
-            {info
-              ? `von ${NUMBER.format(info.maxPlayers)} · ${info.queued > 0 ? `Queue ${info.queued}` : 'keine Queue'}`
-              : ' '}
+      {pending ? (
+        <div className="status" data-testid="overview-status" aria-busy="true">
+          {['Spieler', 'Im Spiel', 'Wipe', 'Karte'].map((label) => (
+            <div key={label} data-testid="skeleton">
+              <div className="l">{label}</div>
+              <div className="v">
+                <Skel w="sm" tall />
+              </div>
+              <div className="s">
+                <Skel w="md" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="status" data-testid="overview-status">
+          <div>
+            <div className="l">Spieler</div>
+            <div className="v">{info ? NUMBER.format(info.players) : '–'}</div>
+            <div className="s">
+              {info
+                ? `von ${NUMBER.format(info.maxPlayers)} · ${info.queued > 0 ? `Queue ${info.queued}` : 'keine Queue'}`
+                : ' '}
+            </div>
+          </div>
+          <div>
+            <div className="l">Im Spiel</div>
+            <div className="v">{clock || '–'}</div>
+            <div className="s" title={clockNote}>
+              {clockNote || ' '}
+            </div>
+          </div>
+          <div>
+            <div className="l">Wipe</div>
+            <div className="v">{info && info.wipeAt > 0 ? daysAgo(info.wipeAt) : '–'}</div>
+            <div className="s">{info && info.wipeAt > 0 ? DATE.format(info.wipeAt) : ' '}</div>
+          </div>
+          <div>
+            <div className="l">Karte</div>
+            <div className="v">{info && info.mapSize > 0 ? info.mapSize : '–'}</div>
+            <div className="s">{info && info.seed > 0 ? `Seed ${info.seed}` : ' '}</div>
           </div>
         </div>
-        <div>
-          <div className="l">Im Spiel</div>
-          <div className="v">{clock || '–'}</div>
-          <div className="s" title={clockNote}>
-            {clockNote || ' '}
-          </div>
-        </div>
-        <div>
-          <div className="l">Wipe</div>
-          <div className="v">{info && info.wipeAt > 0 ? daysAgo(info.wipeAt) : '–'}</div>
-          <div className="s">{info && info.wipeAt > 0 ? DATE.format(info.wipeAt) : ' '}</div>
-        </div>
-        <div>
-          <div className="l">Karte</div>
-          <div className="v">{info && info.mapSize > 0 ? info.mapSize : '–'}</div>
-          <div className="s">{info && info.seed > 0 ? `Seed ${info.seed}` : ' '}</div>
-        </div>
-      </div>
+      )}
       <div className="ovgrid">
         <div className="panel" data-testid="overview-team">
           <div className="ttl">
             Team <span>{data?.team ? `${online} von ${data.team.length} online` : ''}</span>
           </div>
-          {data?.team && data.team.length > 0 ? (
+          {pending ? (
+            <SkelLines rows={3} />
+          ) : data?.team && data.team.length > 0 ? (
             data.team.map((m) => (
               <div className="line" key={m.steamId} data-testid="member">
                 <span className={`ava${m.online ? '' : ' off'}`}>{m.name.slice(0, 2)}</span>
@@ -422,7 +484,9 @@ function OverviewView(props: { goServers: () => void }) {
           <div className="ttl">
             Geräte <span>{data ? data.devices.length : ''}</span>
           </div>
-          {data && data.devices.length > 0 ? (
+          {!data ? (
+            <SkelLines rows={2} />
+          ) : data.devices.length > 0 ? (
             data.devices.map((d, i) => (
               <div className="line" key={i} data-testid="device">
                 <div className="grow sel">{d.name}</div>
@@ -462,6 +526,8 @@ export function App() {
   const [state, setState] = useState<AppState>();
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<Notice>();
+  /** Server, dessen Übersicht geöffnet wurde, bis der Zustand ihn als aktiv meldet */
+  const [target, setTarget] = useState<number>();
 
   const reload = useCallback(() => {
     window.rc
@@ -504,12 +570,24 @@ export function App() {
         .then((removed) => setNotice(removed ? { ok: true, text: 'Kopplung entfernt.' } : undefined), fail)
         .finally(reload);
     },
-    useServer: (id) => {
-      window.rc.useServer(id).catch(fail).finally(reload);
+    openServer: (id) => {
+      setNotice(undefined);
+      if (!state?.servers.find((s) => s.id === id)?.active) {
+        setTarget(id);
+        window.rc
+          .useServer(id)
+          .catch(fail)
+          .finally(() => {
+            setTarget(undefined);
+            reload();
+          });
+      }
+      setView('overview');
     },
   };
 
   const active = state?.servers.find((s) => s.active);
+  const shown = state?.servers.find((s) => s.id === target) ?? active;
   const current = ALL_NAV.find((n) => n.id === view) ?? SERVER_NAV;
   const select = (id: ViewId) => {
     setNotice(undefined);
@@ -548,7 +626,12 @@ export function App() {
           {view === 'servers' ? (
             <ServersView state={state} error={error} notice={notice} actions={actions} />
           ) : view === 'overview' ? (
-            <OverviewView goServers={() => select('servers')} />
+            <OverviewView
+              key={shown?.id ?? 0}
+              serverId={shown?.id}
+              name={shown?.name}
+              goServers={() => select('servers')}
+            />
           ) : view === 'settings' ? (
             <SettingsView state={state} info={info} notice={notice} actions={actions} />
           ) : (

@@ -148,8 +148,12 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await text('[data-testid=pair-hint]')).toContain('Server koppeln');
 
       // RCP-0030: Übersicht mit Live-Daten der Probe (Status, Team, Geräte)
-      await cdp.eval('document.querySelector("nav button[data-view=overview]").click()');
+      // ein Klick auf die Server-Kachel öffnet die Übersicht dieses Servers
+      await cdp.eval('document.querySelector("[data-testid=server]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-overview]")', 'Übersicht nach Klick auf Server');
       await cdp.waitFor('document.querySelectorAll("[data-testid=member]").length === 3', 'Team in der Übersicht');
+      // geladen: keine Platzhalter mehr
+      expect(await cdp.eval('document.querySelectorAll("[data-testid=skeleton]").length')).toBe(0);
       expect(await text('[data-testid=view-overview] h1')).toBe('Probe-Server | Solo/Duo | Monthly');
       expect(await text('[data-testid=overview-connection]')).toContain('verbunden');
       const status = await text('[data-testid=overview-status]');

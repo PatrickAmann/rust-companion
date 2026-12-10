@@ -333,6 +333,49 @@ h1 {
   font-weight: 500;
   color: var(--text-primary);
 }
+/* Platzhalter beim Laden */
+.skel {
+  display: inline-block;
+  height: 0.8em;
+  border-radius: 4px;
+  background: var(--bg-neutral);
+  vertical-align: middle;
+  animation: skel 1.2s ease-in-out infinite alternate;
+}
+.skel.tall {
+  height: 1em;
+}
+.skel.xs {
+  width: 48px;
+}
+.skel.sm {
+  width: 88px;
+}
+.skel.md {
+  width: 140px;
+}
+.skel.lg {
+  width: 220px;
+  max-width: 100%;
+}
+.skelcol {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+@keyframes skel {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skel {
+    animation: none;
+  }
+}
 @media (max-width: 760px) {
   .app {
     grid-template-columns: 52px minmax(0, 1fr);
