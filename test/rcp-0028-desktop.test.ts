@@ -148,6 +148,8 @@ describe('RCP-0028 Brücke', () => {
         // RCP-0037, RCP-0038: die Aufrufe selbst prüfen rcp-0037 und rcp-0038
         autoServer: {} as never,
         update: {} as never,
+        // RCP-0042: die Aufrufe selbst prüft rcp-0042
+        automation: {} as never,
         openRelease: () => false,
         viewer: () => 'main',
         trusted: () => trusted,
@@ -215,6 +217,17 @@ describe('RCP-0028 Brücke', () => {
         CHANNELS.setUpdateCheck,
         CHANNELS.dismissUpdate,
         CHANNELS.openRelease,
+        // RCP-0042
+        CHANNELS.automation,
+        CHANNELS.saveScene,
+        CHANNELS.deleteScene,
+        CHANNELS.runScene,
+        CHANNELS.saveRule,
+        CHANNELS.deleteRule,
+        CHANNELS.setRuleEnabled,
+        CHANNELS.setOilRig,
+        CHANNELS.setAutomationOptions,
+        CHANNELS.resumeRules,
       ].sort(),
     );
   });

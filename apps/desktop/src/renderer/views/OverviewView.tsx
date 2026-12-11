@@ -1,6 +1,7 @@
 import { IconAlarm, IconServer2 } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import type { AlarmsState, Overview } from '../../shared/api.js';
+import { SceneButton, useAutomation } from '../automation.js';
 import { ago, QuickTimers, TimerRows, teamOnlineText, useEvents, useNow, useTimerActions } from '../alarms.js';
 import { deviceState, Toggle, useDevices } from '../devices.js';
 import { CLOCK, DATE, daysAgo, duration, NUMBER, Skel, SkelLines, STAMP } from '../ui.js';
@@ -24,6 +25,7 @@ export function OverviewView(props: {
 }) {
   const { serverId, alarms } = props;
   const devices = useDevices(props.relayId);
+  const automation = useAutomation(props.relayId);
   const now = useNow(1000);
   const timerActions = useTimerActions(props.reloadAlarms);
   const events = useEvents(undefined, 'active', EVENT_ROWS);
@@ -256,6 +258,25 @@ export function OverviewView(props: {
           {devices.notice && !devices.notice.ok ? (
             <div className="m warn foot" role="status" data-testid="overview-device-notice">
               {devices.notice.text}
+            </div>
+          ) : null}
+          {automation.data && automation.data.scenes.length > 0 ? (
+            <div className="foot quick" data-testid="overview-scenes">
+              <span className="m">Szenen</span>
+              <div className="chips">
+                {automation.data.scenes.map((s) => (
+                  <SceneButton key={s.id} scene={s} handle={automation} chip />
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {automation.notice ? (
+            <div
+              className={`m foot ${automation.notice.ok ? 'ok' : 'warn'}`}
+              role="status"
+              data-testid="overview-scene-notice"
+            >
+              {automation.notice.text}
             </div>
           ) : null}
           {devices.data && devices.data.devices.length > 0 ? (

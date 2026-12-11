@@ -1,4 +1,5 @@
 import type { ActivityApi } from './activity.js';
+import type { AutomationApi } from './automation.js';
 import type { AutoServer } from './autoserver.js';
 import { CAMERA_NAME_MAX, isCameraId, type DesktopCameras } from './cameras.js';
 import type { DesktopMap } from './map.js';
@@ -57,6 +58,7 @@ export interface BridgeDeps {
   >;
   autoServer: Pick<AutoServer, 'state' | 'set'>;
   update: Pick<UpdateCheck, 'state' | 'setEnabled' | 'dismiss'>;
+  automation: AutomationApi;
   /** Öffnet die Release-Seite der gemeldeten Version; nimmt bewusst keine Adresse entgegen */
   openRelease: () => boolean;
   /** Spieler und Tracker (RCP-0041); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
@@ -387,6 +389,64 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
       ),
     );
   }
+  // Szenen, Regeln, Hotkeys, Oil-Rig-Timer (RCP-0042): hier Typen der Kennungen, den Inhalt prüft `automation.ts`
+  const auto = deps.automation;
+  const isInput = (v: unknown): v is object => !!v && typeof v === 'object' && !Array.isArray(v);
+  ipc.handle(
+    CHANNELS.automation,
+    guard(() => auto.state()),
+  );
+  ipc.handle(
+    CHANNELS.saveScene,
+    guard((relayId, id, input) =>
+      isRelayId(relayId) && (id === null || isItemId(id)) && isInput(input)
+        ? auto.saveScene(relayId, id, input)
+        : BAD_INPUT,
+    ),
+  );
+  ipc.handle(
+    CHANNELS.deleteScene,
+    guard((relayId, id) => (isRelayId(relayId) && isItemId(id) ? auto.deleteScene(relayId, id) : BAD_INPUT)),
+  );
+  ipc.handle(
+    CHANNELS.runScene,
+    guard((relayId, id) => (isRelayId(relayId) && isItemId(id) ? auto.runScene(relayId, id) : BAD_INPUT)),
+  );
+  ipc.handle(
+    CHANNELS.saveRule,
+    guard((relayId, id, input) =>
+      isRelayId(relayId) && (id === null || isItemId(id)) && isInput(input)
+        ? auto.saveRule(relayId, id, input)
+        : BAD_INPUT,
+    ),
+  );
+  ipc.handle(
+    CHANNELS.deleteRule,
+    guard((relayId, id) => (isRelayId(relayId) && isItemId(id) ? auto.deleteRule(relayId, id) : BAD_INPUT)),
+  );
+  ipc.handle(
+    CHANNELS.setRuleEnabled,
+    guard((relayId, id, on) =>
+      isRelayId(relayId) && isItemId(id) && typeof on === 'boolean' ? auto.setRuleEnabled(relayId, id, on) : BAD_INPUT,
+    ),
+  );
+  ipc.handle(
+    CHANNELS.setOilRig,
+    guard((relayId, entityId, kind) =>
+      isRelayId(relayId) && isEntityId(entityId) && (kind === null || kind === 'large' || kind === 'small')
+        ? auto.setOilRig(relayId, entityId, kind)
+        : BAD_INPUT,
+    ),
+  );
+  // unbekannte Felder und Werte außerhalb der Grenzen verwirft `setOptions`
+  ipc.handle(
+    CHANNELS.setAutomationOptions,
+    guard((patch) => auto.setOptions(patch)),
+  );
+  ipc.handle(
+    CHANNELS.resumeRules,
+    guard(() => auto.resumeRules()),
+  );
   const probe = deps.probe;
   if (probe) {
     ipc.handle(

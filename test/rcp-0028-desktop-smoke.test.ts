@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|alarms|assignBmServer|autoServer|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|createTimer|deleteMapItem|devices|dismissUpdate|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|overview|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|saveMapItem|searchBmServers|setAutoServer|setBmToken|setMapLayers|setMapPaths|setMinimap|setSettings|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|alarms|assignBmServer|autoServer|automation|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|createTimer|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|overview|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|runScene|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -1900,6 +1900,200 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await cdp.eval('!!document.querySelector("[data-testid=notice]")')).toBe(false);
     },
     60_000,
+  );
+
+  // RCP-0042: Szenen, Regeln, Hotkeys (nur über die Probe, nie eine echte Taste) und Oil-Rig-Timer
+  it.skipIf(!!packagedApp)(
+    '[RCP-0042] Szene anlegen und ausführen, Hotkey (Probe), Regel „bei Alarm → Szene“, Oil-Rig-Alarm startet den Timer',
+    async () => {
+      const dataDir = tmp();
+      const { cdp } = await paired(dataDir);
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      /** Wählt in einer Auswahlliste, wie es ein Nutzer täte (React hört auf `change`) */
+      const choose = (sel: string, value: string) =>
+        cdp.eval(`(() => {
+          const el = document.querySelector(${JSON.stringify(sel)});
+          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, ${JSON.stringify(value)});
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        })()`);
+      const lightOn = () =>
+        cdp.eval<boolean | null>(
+          'window.rc.devices().then((d) => d.devices.find((x) => x.entityId === "4711")?.on ?? null)',
+        );
+      const lightOff = async () => {
+        await cdp.eval('window.rc.devices().then((d) => window.rc.switchDevice(d.relayId, "4711", false))');
+        await cdp.waitFor(
+          'window.rc.devices().then((d) => d.devices.find((x) => x.entityId === "4711").on === false)',
+          'Licht aus',
+        );
+      };
+      const shown = () =>
+        cdp.eval<{ title: string; body: string; silent: boolean }[]>('window.rc.probe("state").then((s) => s.shown)');
+
+      await click('nav button[data-view=devices]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=device-card]").length === 4', 'vier Geräte');
+      await cdp.waitFor('!!document.querySelector("[data-testid=scenes-empty]")', 'Abschnitt Szenen');
+      expect(await text('[data-testid=scenes]')).toContain('Eine Szene setzt mehrere Schalter auf einmal');
+      // Standard: keine Szenen, keine Regeln, kein Hotkey
+      expect(
+        await cdp.eval('window.rc.automation().then((a) => [a.scenes.length, a.rules.length, a.hotkeys])'),
+      ).toEqual([0, 0, true]);
+
+      // Szene anlegen: Licht an, das zerstörte Tor an; Hotkey aufnehmen
+      await click('[data-testid=scene-new]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=scene-form]")', 'Formular Szene');
+      expect(await cdp.eval('document.querySelectorAll("[data-testid=scene-step]").length')).toBe(2);
+      expect(await cdp.eval('document.querySelector("[data-testid=scene-save]").disabled')).toBe(true);
+      await typeInto(cdp, '[data-testid=scene-name]', 'Abend');
+      await click('[data-testid=scene-step][data-entity="4711"] [data-testid=scene-step-on]');
+      await click('[data-testid=scene-step][data-entity="4714"] [data-testid=scene-step-on]');
+      await click('[data-testid=hotkey-record]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=hotkey-capture]")', 'Aufnahme');
+      const press = (init: Record<string, unknown>) =>
+        cdp.eval(
+          `document.querySelector("[data-testid=hotkey-capture]").dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...${JSON.stringify(init)} }))`,
+        );
+      // eine einzelne Taste nimmt die App nicht an
+      await press({ key: 'k', code: 'KeyK' });
+      await cdp.waitFor('!!document.querySelector("[data-testid=hotkey-hint]")', 'Hinweis');
+      expect(await text('[data-testid=hotkey-hint]')).toContain('mindestens zwei');
+      await press({ key: 'k', code: 'KeyK', ctrlKey: true, altKey: true });
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=hotkey-value]")?.innerText === "Strg + Alt + K"',
+        'Hotkey',
+      );
+      await shots(cdp, 'szene-formular');
+      await cdp.waitFor('document.querySelector("[data-testid=scene-save]")?.disabled === false', 'Speichern');
+      await click('[data-testid=scene-save]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=scene-card]").length === 1', 'Szene angelegt');
+      expect(await text('[data-testid=scene-steps]')).toBe('Licht Base an · Tor alt an');
+      expect(await text('[data-testid=scene-card]')).toContain('Noch nie ausgeführt');
+      expect(await text('[data-testid=scene-hotkey]')).toBe('Strg + Alt + K');
+      expect(await cdp.eval('window.rc.automation().then((a) => a.scenes[0].hotkeyState)')).toBe('active');
+
+      // ausführen: das Licht schaltet, das zerstörte Tor steht im Ergebnis
+      expect(await lightOn()).toBe(false);
+      await click('[data-testid=scene-card] [data-testid=scene-run]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=automation-notice]")', 'Ergebnis der Szene');
+      expect(await text('[data-testid=automation-notice]')).toBe(
+        'Abend: 1 von 2 geschaltet, Tor alt: Gerät nicht erreichbar',
+      );
+      expect(await lightOn()).toBe(true);
+      await cdp.waitFor('!!document.querySelector("[data-testid=scene-card] [data-testid=last-run]")', 'zuletzt');
+      expect(await text('[data-testid=scene-card] [data-testid=last-run]')).toContain('1 von 2 geschaltet');
+      await shots(cdp, 'szenen');
+
+      // Hotkey über die Probe: Szene läuft, Rückmeldung als Benachrichtigung ohne Ton
+      await lightOff();
+      expect(await cdp.eval('window.rc.probe("hotkey", "Ctrl+Alt+J")')).toBe(false);
+      expect(await cdp.eval('window.rc.probe("hotkey", "Ctrl+Alt+K")')).toBe(true);
+      await cdp.waitFor(
+        'window.rc.probe("state").then((s) => s.shown.some((n) => n.title === "Szene „Abend“"))',
+        'Rückmeldung',
+      );
+      expect((await shown()).find((n) => n.title === 'Szene „Abend“')).toEqual({
+        title: 'Szene „Abend“',
+        body: '1 von 2 geschaltet, Tor alt: Gerät nicht erreichbar',
+        silent: true,
+      });
+      expect(await lightOn()).toBe(true);
+      expect(await text('[data-testid=hotkey-options]')).toContain('Nach einem Hotkey');
+
+      // Regel in Satzform: Wenn der Alarm „Alarm Kern“ auslöst, dann Szene „Abend“ ausführen
+      await click('[data-testid=devices-tab-rules]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=rules-empty]")', 'Regeln');
+      expect(await text('[data-testid=rule-list]')).toContain('nur, solange diese App läuft');
+      await click('[data-testid=rule-new]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=rule-form]")', 'Formular Regel');
+      await choose('[data-testid=rule-alarm]', '4712');
+      expect(await cdp.eval('document.querySelector("[data-testid=rule-action]").value')).toBe('scene');
+      await click('[data-testid=rule-notify]');
+      await shots(cdp, 'regel-formular');
+      // Zeitplan und Spielernähe im Formular (nur ansehen)
+      await choose('[data-testid=rule-trigger]', 'clock');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=rule-day]").length === 7', 'Wochentage');
+      await shots(cdp, 'regel-zeitplan');
+      await choose('[data-testid=rule-trigger]', 'away');
+      await cdp.waitFor('!!document.querySelector("[data-testid=rule-missing]")', 'Marker fehlt');
+      expect(await text('[data-testid=rule-missing]')).toContain('eigenen Marker');
+      expect(await cdp.eval('document.querySelector("[data-testid=rule-save]").disabled')).toBe(true);
+      await shots(cdp, 'regel-naehe');
+      await choose('[data-testid=rule-trigger]', 'alarm');
+      await cdp.waitFor('document.querySelector("[data-testid=rule-save]")?.disabled === false', 'Speichern');
+      await click('[data-testid=rule-save]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=rule]").length === 1', 'Regel angelegt');
+      expect(await text('[data-testid=rule-text]')).toBe(
+        'Wenn der Alarm „Alarm Kern“ auslöst, dann Szene „Abend“ ausführen',
+      );
+      expect(await text('[data-testid=rule]')).toContain('Noch nie ausgelöst');
+
+      // Schonzeit nach dem Start (30 s) abwarten, dann löst der Probe-Alarm die Regel aus
+      await cdp.waitFor('window.rc.automation().then((a) => a.graceUntil === null)', 'Schonzeit vorbei', 45_000);
+      await lightOff();
+      expect(await cdp.eval('window.rc.probe("alarm")')).toBe(true);
+      await cdp.waitFor('!!document.querySelector("[data-testid=rule] [data-testid=last-run]")', 'Regel lief');
+      expect(await text('[data-testid=rule] [data-testid=last-run]')).toContain(
+        'Szene „Abend“: 1 von 2 geschaltet, Tor alt: Gerät nicht erreichbar',
+      );
+      expect(await lightOn()).toBe(true);
+      expect((await shown()).some((n) => n.title === 'Regel: Alarm „Alarm Kern“')).toBe(true);
+      const events = await cdp.eval<string[]>(
+        'window.rc.events({ limit: 50 }).then((p) => p.events.map((e) => e.text))',
+      );
+      expect(events).toContain('Szene „Abend“: 1 von 2 geschaltet, Tor alt: Gerät nicht erreichbar');
+      expect(events).toContain('Szene „Abend“ (Hotkey): 1 von 2 geschaltet, Tor alt: Gerät nicht erreichbar');
+      expect(events).toContain(
+        'Regel (Alarm „Alarm Kern“): Szene „Abend“: 1 von 2 geschaltet, Tor alt: Gerät nicht erreichbar',
+      );
+
+      // Oil Rig: Smart Alarm markieren, der nächste Alarm startet den Countdown
+      expect(await text('[data-testid=oilrig]')).toContain('bitte beides im Spiel prüfen');
+      await choose('[data-testid=oilrig-kind]', 'large');
+      await cdp.waitFor('window.rc.automation().then((a) => a.oilRigs.length === 1)', 'Oil Rig markiert');
+      await shots(cdp, 'regeln');
+      expect(await cdp.eval('window.rc.probe("alarm")')).toBe(true);
+      await cdp.waitFor(
+        'window.rc.alarms().then((a) => a.timers.some((t) => t.name === "Oil Rig (groß)"))',
+        'Oil-Rig-Timer',
+      );
+      // der zweite Alarm kurz danach startet keinen zweiten
+      expect(await cdp.eval('window.rc.probe("alarm")')).toBe(true);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(await cdp.eval('window.rc.alarms().then((a) => a.timers.length)')).toBe(1);
+
+      // Übersicht: Szenen als Schnellknöpfe im Geräte-Feld
+      await click('nav button[data-view=overview]');
+      await cdp.waitFor(
+        '!!document.querySelector("[data-testid=overview-scenes] [data-testid=scene-run]")',
+        'Schnellknopf',
+      );
+      expect(await text('[data-testid=overview-scenes]')).toContain('Abend');
+      expect(await text('[data-testid=overview-timers]')).toContain('Oil Rig (groß)');
+      await lightOff();
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=overview-scenes] [data-testid=scene-run]")?.disabled === false',
+        'Schnellknopf bereit',
+      );
+      await click('[data-testid=overview-scenes] [data-testid=scene-run]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=overview-scene-notice]")', 'Ergebnis in der Übersicht');
+      expect(await text('[data-testid=overview-scene-notice]')).toContain('Abend: 1 von 2 geschaltet');
+      expect(await lightOn()).toBe(true);
+      await shots(cdp, 'uebersicht-szenen');
+
+      // Szene löschen mit Rückfrage; die Regel sagt dann, was fehlt
+      await click('nav button[data-view=devices]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=scene-delete]")', 'Szenen');
+      await click('[data-testid=scene-delete]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=scene-delete-confirm]")', 'Rückfrage');
+      await click('[data-testid=scene-delete-confirm]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=scene-card]").length === 0', 'Szene gelöscht');
+      expect(await cdp.eval('window.rc.probe("hotkey", "Ctrl+Alt+K")')).toBe(false);
+      await click('[data-testid=devices-tab-rules]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=rule-problem]")', 'Regel ohne Szene');
+      expect(await text('[data-testid=rule-problem]')).toBe('Die Szene gibt es nicht mehr.');
+    },
+    120_000,
   );
 
   it.skipIf(!packagedApp)(

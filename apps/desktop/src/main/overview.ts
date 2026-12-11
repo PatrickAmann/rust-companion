@@ -2,7 +2,7 @@
 import { asc, eq } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
 import { devices } from '@rust-companion/core/db/schema.js';
-import { createGameTime } from '@rust-companion/core/gametime.js';
+import { createGameTime, type GameTimeSample } from '@rust-companion/core/gametime.js';
 import type { Log } from '@rust-companion/core/log.js';
 import { printable } from '@rust-companion/core/rustplus/ports.js';
 import type { ServerLink } from '@rust-companion/core/servers.js';
@@ -70,6 +70,8 @@ export function createOverview(opts: {
   onTeam?: (relayId: string, connectionId: number, team: TeamMemberSummary[]) => void;
   /** Bestätigte Verbindung (siehe `link.ts`); ohne Angabe der Stand des Kerns */
   link?: LinkState;
+  /** Jede Probe der Uhrzeit im Spiel (Regeln „Tag beginnt“/„Nacht beginnt“, RCP-0042) */
+  onGameTime?: (s: GameTimeSample) => void;
 }): {
   /** Liest fällige Werte neu (Info 60 s, Team 15 s, Zeit 30 s): die einzige Stelle, die `getTeamInfo` regelmäßig fragt */
   read(): Promise<Overview>;
@@ -86,7 +88,7 @@ export function createOverview(opts: {
 } {
   const { db, servers, now, log, onTeam } = opts;
   const link = opts.link ?? plainLink(servers);
-  const gameTime = createGameTime({ db, servers, now, log });
+  const gameTime = createGameTime({ db, servers, now, log, onSample: opts.onGameTime });
   /** Stand je Verbindung: ein Wechsel des Servers oder eine neue Verbindung beginnt von vorn */
   let key: string | undefined;
   /** `conn`: Verbindung, über die die Serverinfo kam */

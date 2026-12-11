@@ -617,6 +617,8 @@ describe('RCP-0031 Brücke', () => {
         // RCP-0037, RCP-0038: die Aufrufe selbst prüfen rcp-0037 und rcp-0038
         autoServer: {} as never,
         update: {} as never,
+        // RCP-0042: die Aufrufe selbst prüft rcp-0042
+        automation: {} as never,
         openRelease: () => false,
         viewer: () => 'main',
         trusted: () => true,

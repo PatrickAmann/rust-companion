@@ -1,4 +1,12 @@
 // Brücke zwischen Hauptprozess und Oberfläche: Typen und Kanalnamen. Keine Geheimnisse (Tokens bleiben im Hauptprozess).
+import type {
+  AutomationOptions,
+  AutomationState,
+  OilRigKind,
+  RuleInput,
+  SceneInput,
+  SceneRunResult,
+} from './automation.js';
 import type { MapItem, MapItemInput } from './mapitems.js';
 
 export interface AppInfo {
@@ -188,6 +196,21 @@ export interface DesktopApi {
   removeTrackerGroup(groupKey: string): Promise<ActionResult>;
   renameTrackerGroup(groupKey: string, name: string): Promise<ActionResult>;
   moveTrackedPlayer(playerId: string, groupKey: string, toGroup: string): Promise<ActionResult>;
+  /** Szenen, Regeln, Zeitpläne, Hotkeys und Oil-Rig-Timer des aktiven Servers (RCP-0042) */
+  automation(): Promise<AutomationState>;
+  /** Legt eine Szene an (`id` = `null`) oder ändert sie; die Schalter gehören zum aktiven Server */
+  saveScene(relayId: string, id: number | null, input: SceneInput): Promise<ActionResult>;
+  deleteScene(relayId: string, id: number): Promise<ActionResult>;
+  /** Führt die Szene aus: schaltet nacheinander, überspringt passende Schalter, meldet das Gesamtergebnis */
+  runScene(relayId: string, id: number): Promise<SceneRunResult>;
+  saveRule(relayId: string, id: number | null, input: RuleInput): Promise<ActionResult>;
+  deleteRule(relayId: string, id: number): Promise<ActionResult>;
+  setRuleEnabled(relayId: string, id: number, on: boolean): Promise<ActionResult>;
+  /** Markiert einen Smart Alarm als Oil-Rig-Empfänger; `null` hebt es auf */
+  setOilRig(relayId: string, entityId: string, kind: OilRigKind | null): Promise<ActionResult>;
+  setAutomationOptions(patch: Partial<AutomationOptions>): Promise<AutomationOptions>;
+  /** Hebt die Pause der globalen Bremse auf */
+  resumeRules(): Promise<ActionResult>;
   /** Nur im Probe-Modus (`AppInfo.fake`): löst Probe-Ereignisse aus bzw. liest gezählte Benachrichtigungen */
   probe(name: string, arg?: unknown): Promise<unknown>;
   /** Die App soll eine Ansicht öffnen (Klick auf eine Benachrichtigung) */
@@ -261,6 +284,16 @@ export const CHANNELS = {
   removeTrackerGroup: 'rc:tracker-group-remove',
   renameTrackerGroup: 'rc:tracker-group-rename',
   moveTrackedPlayer: 'rc:tracker-move',
+  automation: 'rc:automation',
+  saveScene: 'rc:scene-save',
+  deleteScene: 'rc:scene-delete',
+  runScene: 'rc:scene-run',
+  saveRule: 'rc:rule-save',
+  deleteRule: 'rc:rule-delete',
+  setRuleEnabled: 'rc:rule-enable',
+  setOilRig: 'rc:oilrig-set',
+  setAutomationOptions: 'rc:automation-options',
+  resumeRules: 'rc:rules-resume',
   probe: 'rc:probe',
   navigate: 'rc:navigate',
   speak: 'rc:speak',

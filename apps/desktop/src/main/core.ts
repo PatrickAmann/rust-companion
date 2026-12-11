@@ -16,11 +16,14 @@ import {
 import { createServerLink } from '@rust-companion/core/servers.js';
 import type { AccountSummary, AppState, DeviceResult, DevicesState, LinkResult, Overview } from '../shared/api.js';
 import { createActivity, type Activity, type ActivityApi } from './activity.js';
+import { createAutomation, type Automation, type AutomationApi } from './automation.js';
 import { createAutoServer, type AutoServer } from './autoserver.js';
 import { createCameras, type CameraRecord, type DesktopCameras, type ThumbCache } from './cameras.js';
 import { createDevices, type DesktopDevices } from './devices.js';
+import type { HotkeyPort } from './hotkeys.js';
 import { linkState } from './link.js';
 import { createMap, wipeKey, type DesktopMap, type MapCache } from './map.js';
+import { createMapItems } from './mapitems.js';
 import type { Notifier } from './notify.js';
 import { createOverview, parseTeam } from './overview.js';
 import type { ClientEnv, ClientFiles } from './rustclient.js';
@@ -67,6 +70,8 @@ export interface DesktopCore {
   update: UpdateCheck;
   /** Spieler und Tracker über Battlemetrics (siehe `tracker.ts`); `tick()` läuft über `watch()` */
   tracker: DesktopTracker;
+  /** Szenen, Regeln, Zeitpläne, Hotkeys, Oil-Rig-Timer (siehe `automation.ts`) */
+  automation: AutomationApi;
   /** Speist gestellte Team-Stände in die Statistik des aktiven Servers ein (Probe-Modus); `false` ohne bekannten Wipe */
   feedStats(samples: { at: number; team: unknown }[]): boolean;
   /** Legt einen Timer beliebiger Dauer für den aktiven Server an (Probe-Modus) */
@@ -106,6 +111,8 @@ export function createDesktopCore(opts: {
   updates?: { version: string; source: ReleaseSource | undefined };
   /** Zugang zur Battlemetrics-API mit dem Token des Nutzers; ohne Angabe gibt es das Modul nicht (kein Netz in Tests) */
   battlemetrics?: (token: string) => Battlemetrics;
+  /** Globale Hotkeys (RCP-0042); ohne Angabe gibt es keine */
+  hotkeys?: HotkeyPort;
 }): DesktopCore {
   const { db, auth, push, relay, log, onChange } = opts;
   const now = opts.now ?? Date.now;
@@ -158,7 +165,13 @@ export function createDesktopCore(opts: {
         log('app', `Team-Ereignisse fehlgeschlagen: ${String(e)}`);
       }
       stats.team(relayId, team);
+      try {
+        automation.team(relayId, team);
+      } catch (e) {
+        log('app', `Regeln (Team) fehlgeschlagen: ${String(e)}`);
+      }
     },
+    onGameTime: (s) => automation.gameTime(s),
   });
   const wipeOf = (relayId: string) => {
     const info = overview.currentInfo(relayId);
@@ -182,7 +195,11 @@ export function createDesktopCore(opts: {
     log,
     onChange,
     link,
-    onSignal: (s) => activity.device(s),
+    onSignal: (s) => {
+      activity.device(s);
+      // Regeln reagieren nur auf Alarme, nie auf Schalterwechsel (keine Schleifen)
+      if (s.type === 'alarm') automation.alarm(s.relayId, s.entityId);
+    },
   });
   const activity: Activity = createActivity({
     db,
@@ -194,6 +211,7 @@ export function createDesktopCore(opts: {
     speak: opts.speak ?? (() => {}),
     time: () => overview.time(),
     lastTeam: (relayId, maxAge) => overview.team(relayId, maxAge),
+    quietAlarm: (relayId, entityId) => automation.isOilRig(relayId, entityId),
     enemies: (relayId, at) => tracker.alarmLines(relayId, at),
   });
   // Battlemetrics-Modul des Kerns ohne Chat (RCP-0041): eigene Quelle, unabhängig von der Rust+-Verbindung
@@ -232,6 +250,37 @@ export function createDesktopCore(opts: {
     cache: opts.mapCache,
     onChange,
     stats,
+  });
+
+  const mapItems = createMapItems({ db, now });
+  const automation: Automation = createAutomation({
+    store: createStore(db),
+    now,
+    log,
+    onChange,
+    active: () => servers.active(),
+    link,
+    connectionId: () => servers.connectionId(),
+    devices: () => devices.read().devices,
+    setSwitch: (relayId, entityId, on) => devices.setSwitch(relayId, entityId, on),
+    // Bezugspunkte der Regeln „Spielernähe“: eigene Marker (keine Zonen) der Karte des laufenden Wipes
+    markers: (relayId) => {
+      const wipe = wipeOf(relayId);
+      return (
+        wipe &&
+        mapItems
+          .list({ relayId, wipe: wipe.key, mapSize: wipe.mapSize })
+          .filter((i) => i.kind === 'marker')
+          .map((i) => ({ id: i.id, name: i.name, grid: i.grid, x: i.x, y: i.y }))
+      );
+    },
+    record: (e) => activity.note(e),
+    notify: (n) => (opts.notifier ?? { show: () => {} }).show(n),
+    silent: () => activity.api.settings().silent,
+    say: (text) => activity.say(text),
+    startTimer: (name, ms) => activity.startTimer(name, ms, null),
+    timers: () => activity.api.state().timers,
+    hotkeys: opts.hotkeys,
   });
 
   /** Macht den Server zum aktiven; `false`, wenn es ihn nicht gibt */
@@ -279,6 +328,7 @@ export function createDesktopCore(opts: {
       if (typeof p.body.id === 'string') {
         devices.alarmed(p.body.id, printable(p.title, 100), now());
         activity.pushAlarm(p.body.id, p.title, p.message);
+        automation.pushAlarm(p.body.id, p.title);
       }
       return;
     }
@@ -411,9 +461,11 @@ export function createDesktopCore(opts: {
       if (row && row.status === 'active' && row.expiresAt > now()) startListen(row);
       servers.reselect();
       activity.start();
+      automation.start();
     },
     async stop() {
       stopped = true;
+      automation.stop();
       stats.stop();
       tracker.stop();
       activity.stop();
@@ -471,6 +523,7 @@ export function createDesktopCore(opts: {
     useServer: (id) => activate((s) => s.id === id, ''),
     autoServer,
     update,
+    automation: automation.api,
     activity: activity.api,
     map,
     stats,
@@ -494,6 +547,7 @@ export function createDesktopCore(opts: {
       activity.watch();
       // Battlemetrics: `tick()` fragt höchstens alle 60 s und nur mit Token und aktivem Server
       tracker.tick().catch(failed('Battlemetrics'));
+      automation.tick();
       // nur bei bestätigter Verbindung: steht bloß der WebSocket zum Relay, fragt die App nichts
       if (!servers.active() || !link.connected()) return;
       overview.read().catch(failed('Beobachten'));

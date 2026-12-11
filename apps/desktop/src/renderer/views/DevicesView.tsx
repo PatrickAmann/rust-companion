@@ -10,9 +10,11 @@ import {
 } from '@tabler/icons-react';
 import { useCallback, useState, type FormEvent } from 'react';
 import type { DeviceKind, DeviceSummary } from '../../shared/api.js';
+import { useAutomation } from '../automation.js';
 import { useCameras } from '../cameras.js';
 import { deviceState, Toggle, upkeep, useDevices, type DevicesHandle } from '../devices.js';
 import { CLOCK, Notice, NUMBER, Skel, STAMP } from '../ui.js';
+import { RulesSection, ScenesSection } from './AutomationSection.js';
 import { CameraList, CameraStage } from './CamerasSection.js';
 
 const NAME_MAX = 50;
@@ -151,6 +153,9 @@ export function DevicesView(props: { relayId: string | undefined; name: string |
   /** Kamera der Live-Ansicht; `undefined`: keine offen */
   const [liveId, setLiveId] = useState<string>();
   const select = useCallback((id: string | undefined) => setLiveId(id), []);
+  const automation = useAutomation(props.relayId);
+  /** Unteransicht: Geräte samt Szenen und Kameras oder „Regeln & Zeitpläne“ (RCP-0042) */
+  const [tab, setTab] = useState<'devices' | 'rules'>('devices');
 
   if (data && data.server === null) {
     return (
@@ -189,6 +194,32 @@ export function DevicesView(props: { relayId: string | undefined; name: string |
             ) : null}
           </div>
         </div>
+        <div className="chips" role="tablist" aria-label="Unteransicht">
+          {(
+            [
+              ['devices', 'Geräte & Szenen'],
+              ['rules', 'Regeln & Zeitpläne'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              type="button"
+              key={id}
+              role="tab"
+              className={`chip${tab === id ? ' on' : ''}`}
+              aria-selected={tab === id}
+              data-testid={`devices-tab-${id}`}
+              onClick={() => {
+                automation.clearNotice();
+                setTab(id);
+              }}
+            >
+              {label}
+              {id === 'rules' && automation.data && automation.data.rules.length > 0
+                ? ` (${automation.data.rules.filter((r) => r.enabled).length})`
+                : ''}
+            </button>
+          ))}
+        </div>
       </div>
       {error && (
         <div className="alertbar" role="alert">
@@ -196,53 +227,69 @@ export function DevicesView(props: { relayId: string | undefined; name: string |
         </div>
       )}
       <Notice notice={handle.notice} />
-      {cameras.error && (
+      {automation.error && (
         <div className="alertbar" role="alert">
-          Die Kameras konnten nicht gelesen werden: {cameras.error}
+          Szenen und Regeln konnten nicht gelesen werden: {automation.error}
         </div>
       )}
-      {liveId !== undefined && props.relayId !== undefined && cameras.data ? (
-        <CameraStage relayId={props.relayId} cameras={cameras.data.cameras} id={liveId} onSelect={select} />
+      {automation.notice ? (
+        <div className={`alertbar${automation.notice.ok ? ' ok' : ''}`} role="status" data-testid="automation-notice">
+          {automation.notice.text}
+        </div>
       ) : null}
-      {!data ? (
-        <div className="devgrid" aria-busy="true">
-          {[0, 1, 2].map((i) => (
-            <div className="panel dev" key={i} data-testid="skeleton">
-              <Skel w="lg" tall />
-              <Skel w="md" />
+      {tab === 'rules' ? <RulesSection handle={automation} devices={data?.devices} /> : null}
+      {tab === 'devices' ? (
+        <>
+          <ScenesSection handle={automation} devices={data?.devices} />
+          {cameras.error && (
+            <div className="alertbar" role="alert">
+              Die Kameras konnten nicht gelesen werden: {cameras.error}
             </div>
-          ))}
-        </div>
-      ) : data.devices.length === 0 ? (
-        <div className="panel soon" data-testid="devices-empty">
-          <IconPlugConnected size={28} stroke={1.5} aria-hidden="true" />
-          <div className="newsrv-title">Noch keine Geräte gekoppelt</div>
-          <div className="k">
-            Im Spiel das Gerät ansehen, E halten und „Pair“ wählen.
-            <br />
-            Es erscheint hier automatisch.
-          </div>
-        </div>
-      ) : (
-        GROUPS.map((g) => {
-          const list = data.devices.filter((d) => d.kind === g.kind);
-          if (list.length === 0) return null;
-          return (
-            <div className="devgroup" key={g.kind} data-testid={`devices-${g.kind}`}>
-              <div className="ttl">
-                {g.title} <span>{list.length}</span>
-              </div>
-              <div className="devgrid">
-                {list.map((d) => (
-                  <DeviceCard key={d.entityId} device={d} icon={g.icon} connected={connected} handle={handle} />
-                ))}
+          )}
+          {liveId !== undefined && props.relayId !== undefined && cameras.data ? (
+            <CameraStage relayId={props.relayId} cameras={cameras.data.cameras} id={liveId} onSelect={select} />
+          ) : null}
+          {!data ? (
+            <div className="devgrid" aria-busy="true">
+              {[0, 1, 2].map((i) => (
+                <div className="panel dev" key={i} data-testid="skeleton">
+                  <Skel w="lg" tall />
+                  <Skel w="md" />
+                </div>
+              ))}
+            </div>
+          ) : data.devices.length === 0 ? (
+            <div className="panel soon" data-testid="devices-empty">
+              <IconPlugConnected size={28} stroke={1.5} aria-hidden="true" />
+              <div className="newsrv-title">Noch keine Geräte gekoppelt</div>
+              <div className="k">
+                Im Spiel das Gerät ansehen, E halten und „Pair“ wählen.
+                <br />
+                Es erscheint hier automatisch.
               </div>
             </div>
-          );
-        })
-      )}
-      {props.relayId !== undefined ? (
-        <CameraList relayId={props.relayId} data={cameras.data} handle={cameras} onOpen={select} />
+          ) : (
+            GROUPS.map((g) => {
+              const list = data.devices.filter((d) => d.kind === g.kind);
+              if (list.length === 0) return null;
+              return (
+                <div className="devgroup" key={g.kind} data-testid={`devices-${g.kind}`}>
+                  <div className="ttl">
+                    {g.title} <span>{list.length}</span>
+                  </div>
+                  <div className="devgrid">
+                    {list.map((d) => (
+                      <DeviceCard key={d.entityId} device={d} icon={g.icon} connected={connected} handle={handle} />
+                    ))}
+                  </div>
+                </div>
+              );
+            })
+          )}
+          {props.relayId !== undefined ? (
+            <CameraList relayId={props.relayId} data={cameras.data} handle={cameras} onOpen={select} />
+          ) : null}
+        </>
       ) : null}
     </section>
   );

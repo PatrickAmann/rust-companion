@@ -2,7 +2,17 @@
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, screen, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  nativeTheme,
+  Notification,
+  screen,
+  shell,
+} from 'electron';
 import { BattlemetricsApi } from '@rust-companion/core/battlemetrics/api.js';
 import { openDb, type Db } from '@rust-companion/core/db/index.js';
 import { createLog } from '@rust-companion/core/log.js';
@@ -16,6 +26,7 @@ import { createCameraRecorder } from './camera-record.js';
 import { fileThumbCache } from './cameras.js';
 import { createDesktopCore, type DesktopCore } from './core.js';
 import { createFakePorts, fakeObserved } from './fake.js';
+import { memoryHotkeys, type HotkeyPort } from './hotkeys.js';
 import { captureLogin } from './login.js';
 import { fileMapCache } from './map.js';
 import { createMinimap, MINIMAP_MIN_HEIGHT, MINIMAP_MIN_WIDTH, type Bounds, type Minimap } from './minimap.js';
@@ -245,6 +256,8 @@ if (!app.requestSingleInstanceLock()) {
       app.quit();
     });
   });
+  // Sicherheitsnetz: beim Beenden ist keine Tastenkombination mehr angemeldet (`core.stop()` meldet sie schon ab)
+  app.on('will-quit', () => globalShortcut.unregisterAll());
   nativeTheme.on('updated', () => {
     mainWindow?.setTitleBarOverlay(overlay());
     sendAll(CHANNELS.theme, nativeTheme.shouldUseDarkColors);
@@ -309,8 +322,17 @@ if (!app.requestSingleInstanceLock()) {
       note.on('failed', () => open.delete(note));
       note.show();
     };
+    // Globale Hotkeys (RCP-0042): nur Tastendruck an die App, nichts geht ins Spiel. Im Probe-Modus wird nie eine
+    // echte Taste belegt; der Rauchtest löst die Kombination über die Probe aus.
+    const probeHotkeys = fake ? memoryHotkeys() : undefined;
+    const hotkeys: HotkeyPort = probeHotkeys ?? {
+      register: (hotkey, onPress) => globalShortcut.register(hotkey, onPress),
+      unregister: (hotkey) => globalShortcut.unregister(hotkey),
+      unregisterAll: () => globalShortcut.unregisterAll(),
+    };
     const desktop = createDesktopCore({
       db,
+      hotkeys,
       auth: ports.auth,
       push: ports.push,
       relay: ports.relay,
@@ -373,6 +395,7 @@ if (!app.requestSingleInstanceLock()) {
       cameras: desktop.cameras,
       autoServer: desktop.autoServer,
       update: desktop.update,
+      automation: desktop.automation,
       openRelease: () => {
         // die Adresse baut `update.ts` aus dem geprüften Tag; aus der Oberfläche kommt keine
         const url = desktop.update.url();
@@ -419,6 +442,8 @@ if (!app.requestSingleInstanceLock()) {
               if (name === 'bmHistory') {
                 return typeof arg === 'string' && desktop.tracker.feed(arg.slice(0, 12), fakeObserved(Date.now()));
               }
+              // Hotkey gedrückt (RCP-0042): `false`, wenn die Kombination nicht angemeldet ist
+              if (name === 'hotkey') return typeof arg === 'string' && !!probeHotkeys?.press(arg.slice(0, 40));
               if (name === 'state') {
                 return {
                   shown,

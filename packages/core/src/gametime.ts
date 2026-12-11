@@ -26,6 +26,19 @@ interface Sample {
   phase: Phase;
 }
 
+/** Eine Probe der Uhrzeit im Spiel (RCP-0042, Desktop-App: Übergang Tag/Nacht) */
+export interface GameTimeSample {
+  relayId: string;
+  connectionId: number | undefined;
+  /** ms seit Epoche */
+  at: number;
+  /** Spielstunden 0 bis 24 */
+  time: number;
+  sunrise: number;
+  sunset: number;
+  phase: 'day' | 'night';
+}
+
 export interface GameTime {
   /** Misst einmal; ohne aktiven Server oder Verbindung ohne Wirkung */
   tick(): Promise<void>;
@@ -33,7 +46,14 @@ export interface GameTime {
   command(): Promise<string>;
 }
 
-export function createGameTime(opts: { db: Db; servers: ServerLink; now: () => number; log: Log }): GameTime {
+export function createGameTime(opts: {
+  db: Db;
+  servers: ServerLink;
+  now: () => number;
+  log: Log;
+  /** Jede gelungene Probe (optional; der Bot nutzt es nicht) */
+  onSample?: (s: GameTimeSample) => void;
+}): GameTime {
   const { db, servers, now, log } = opts;
   let last: Sample | undefined;
 
@@ -69,6 +89,11 @@ export function createGameTime(opts: { db: Db; servers: ServerLink; now: () => n
     const current: Sample = { relayId, connectionId, at: now(), time, phase };
     const prev = last;
     last = current;
+    try {
+      opts.onSample?.({ ...current, sunrise, sunset });
+    } catch (e) {
+      log('time', `Probe melden fehlgeschlagen: ${String(e)}`);
+    }
     if (
       prev &&
       prev.relayId === relayId &&

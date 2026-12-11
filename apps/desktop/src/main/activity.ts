@@ -72,6 +72,10 @@ export interface Activity {
   tracker(e: { relayId: string; type: string; text: string }): void;
   /** Legt einen Timer mit beliebiger Dauer an (Probe-Modus, Tests) */
   startTimer(name: string, ms: number, by: string | null): ActionResult;
+  /** Schreibt ein Ereignis ins Protokoll (Szenen, Regeln, Oil-Rig-Timer: RCP-0042) */
+  note(e: { relayId: string; kind: EventKind; text: string; data: Record<string, unknown> }): void;
+  /** Ansage im Teamchat des aktiven Servers; nur mit der Einstellung „Teamchat“ und Verbindung */
+  say(text: string): void;
 }
 
 interface RecentAlarm {
@@ -120,6 +124,8 @@ export function createActivity(opts: {
   lastTeam: (relayId: string, maxAge: number) => TeamMemberSummary[] | undefined;
   /** Zeilen des Battlemetrics-Moduls zu einem Alarm („Getrackte Gegner online“, RCP-0041); ohne Angabe keine */
   enemies?: (relayId: string, at: number) => string[];
+  /** Smart Alarm, dessen Auslösung kein Raid-Alarm ist (Oil-Rig-Empfänger, RCP-0042): kein Eintrag, keine Meldung */
+  quietAlarm?: (relayId: string, entityId: string) => boolean;
 }): Activity {
   const { db, servers, now, log, onChange, lastTeam } = opts;
   const store = createStore(db);
@@ -492,11 +498,16 @@ export function createActivity(opts: {
       timers.stop();
     },
     startTimer,
+    note: (e) => void (stopped || record(e)),
+    say: (text) => void (stopped || chat.say(text)),
     pushAlarm(relayId, title, message) {
       // nur gekoppelte Server: ein Push mit fremder ID legt kein Protokoll an
       if (!db.select().from(serverTable).where(eq(serverTable.relayId, relayId)).get()) {
         return log('app', 'Alarm-Push für einen unbekannten Server verworfen');
       }
+      // gehört der Push eindeutig zu Empfängern, die kein Raid-Alarm sind, bleibt er still
+      const named = alarmDevices(relayId, printable(title, 60));
+      if (named.size > 0 && [...named].every((id) => opts.quietAlarm?.(relayId, id))) return;
       alarm(relayId, {
         source: 'push',
         title: printable(title, 60) || 'Alarm',
@@ -506,6 +517,7 @@ export function createActivity(opts: {
     device(s) {
       if (stopped) return;
       if (s.type === 'alarm') {
+        if (opts.quietAlarm?.(s.relayId, s.entityId)) return;
         return alarm(s.relayId, { source: 'broadcast', entityId: s.entityId, label: printable(s.name, 60) || 'Alarm' });
       }
       const base = { relayId: s.relayId, kind: 'device' as const };

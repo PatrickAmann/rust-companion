@@ -2168,3 +2168,122 @@ nav button .navdot {
   flex: none;
   white-space: nowrap;
 }
+/* Szenen, Regeln & Zeitpläne, Hotkeys, Oil-Rig-Timer (RCP-0042) */
+.devgroup > .ttl .link {
+  margin-left: auto;
+}
+.sceneform,
+.ruleform {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 720px;
+  margin-bottom: 12px;
+}
+.sceneform > .input,
+.ruleform .input,
+.oilform .input,
+.line select.input {
+  flex: none;
+}
+.sceneform > .input {
+  max-width: 320px;
+}
+.steplist {
+  border-bottom: 1px solid var(--border);
+}
+.steprow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+.steprow .grow {
+  flex: 1;
+  min-width: 0;
+}
+.hkfield {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.hkfield .m {
+  flex-basis: 100%;
+}
+.hk {
+  font: inherit;
+  font-size: 12px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-3);
+  white-space: nowrap;
+}
+.hkwait {
+  border-color: var(--fill-accent);
+  color: var(--text-accent);
+}
+.hkopts {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.sentence {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sentence > b {
+  width: 42px;
+  flex: none;
+}
+.sentence.sub {
+  padding-left: 50px;
+}
+.oilform {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+.ttl.left {
+  justify-content: flex-start;
+}
+.ttl.left .link {
+  margin-left: auto;
+}
+.sentence .input.num {
+  width: 76px;
+}
+.ruleform > .m {
+  padding-left: 50px;
+}
+.ruleform select.input,
+.line select.input {
+  max-width: 100%;
+  padding: 3px 6px;
+}
+.rulelist {
+  margin-top: 10px;
+}
+.rulerow {
+  align-items: flex-start;
+}
+.rulerow .toggle {
+  margin-top: 2px;
+}
+.rulerow .devform {
+  margin-top: 6px;
+}
+.rulerow .devacts {
+  gap: 10px;
+}
+.panel > .k + .line,
+.panel > .k + .empty {
+  margin-top: 10px;
+}
