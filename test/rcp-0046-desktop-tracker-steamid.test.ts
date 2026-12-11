@@ -238,16 +238,16 @@ describe('RCP-0046 Steam-Profilname', () => {
       return [await port.name(STEAM_A), n] as const;
     };
     expect(await run(res(302, '', { Location: 'https://evil.example/x' }))).toEqual([
-      { ok: false, why: 'unavailable' },
+      expect.objectContaining({ ok: false, why: 'unavailable' }),
       1,
     ]);
     expect(await run(res(302, '', { Location: 'http://steamcommunity.com/x' }))).toEqual([
-      { ok: false, why: 'unavailable' },
+      expect.objectContaining({ ok: false, why: 'unavailable' }),
       1,
     ]);
-    expect(await run()).toEqual([{ ok: false, why: 'unavailable' }, 4]);
-    expect(await run(res(503))).toEqual([{ ok: false, why: 'unavailable' }, 1]);
-    expect(await run(new Error('ECONNRESET'))).toEqual([{ ok: false, why: 'unavailable' }, 1]);
+    expect(await run()).toEqual([expect.objectContaining({ ok: false, why: 'unavailable' }), 4]);
+    expect(await run(res(503))).toEqual([expect.objectContaining({ ok: false, why: 'unavailable' }), 1]);
+    expect(await run(new Error('ECONNRESET'))).toEqual([expect.objectContaining({ ok: false, why: 'unavailable' }), 1]);
     expect(await run(res(404))).toEqual([{ ok: false, why: 'unknown' }, 1]);
     expect(await run(res(200, '<response><error>x</error></response>'))).toEqual([{ ok: false, why: 'unknown' }, 1]);
     // keine SteamID: keine Anfrage
@@ -255,6 +255,39 @@ describe('RCP-0046 Steam-Profilname', () => {
     const port = steamProfiles((async () => (asked++, res(200, xml('x')))) as unknown as typeof fetch);
     expect(await port.name('../../x')).toEqual({ ok: false, why: 'unknown' });
     expect(asked).toBe(0);
+  });
+
+  it('[Nachtrag] Laufzeit ohne sichtbare Weiterleitung (`opaqueredirect`): folgen lassen, Ziel prüfen; Fehlerart ohne SteamID', async () => {
+    const opaque = { type: 'opaqueredirect', status: 0, ok: false, headers: new Headers() } as unknown as Response;
+    const final = (url: string, body: string) =>
+      ({
+        type: 'basic',
+        status: 200,
+        ok: true,
+        url,
+        headers: new Headers(),
+        text: async () => body,
+      }) as unknown as Response;
+    const modes: string[] = [];
+    const same = steamProfiles((async (_url: URL, init: RequestInit) => {
+      modes.push(String(init.redirect));
+      return init.redirect === 'manual' ? opaque : final('https://steamcommunity.com/id/irgendwer/?xml=1', xml('Fern'));
+    }) as unknown as typeof fetch);
+    expect(await same.name(STEAM_A)).toEqual({ ok: true, name: 'Fern' });
+    expect(modes).toEqual(['manual', 'follow']);
+    const other = steamProfiles((async (_url: URL, init: RequestInit) =>
+      init.redirect === 'manual' ? opaque : final('https://evil.example/x', xml('Fern'))) as unknown as typeof fetch);
+    const r = await other.name(STEAM_A);
+    expect(r).toEqual({ ok: false, why: 'unavailable', detail: 'Weiterleitung auf fremden Host' });
+    // Fehlerstatus und Netzfehler nennen nur die Art
+    const status = steamProfiles((async () => res(429, '')) as unknown as typeof fetch);
+    expect(await status.name(STEAM_A)).toEqual({ ok: false, why: 'unavailable', detail: 'HTTP 429' });
+    const net = steamProfiles((async () => {
+      throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } });
+    }) as unknown as typeof fetch);
+    const n = await net.name(STEAM_A);
+    expect(n).toEqual({ ok: false, why: 'unavailable', detail: 'TypeError ENOTFOUND' });
+    expect(JSON.stringify([r, n])).not.toContain(STEAM_A);
   });
 
   it('[AK Steam] Zeitlimit: eine hängende Anfrage wird abgebrochen', async () => {
@@ -268,7 +301,7 @@ describe('RCP-0046 Steam-Profilname', () => {
       );
       const pending = port.name(STEAM_A);
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(await pending).toEqual({ ok: false, why: 'unavailable' });
+      expect(await pending).toEqual(expect.objectContaining({ ok: false, why: 'unavailable' }));
     } finally {
       vi.useRealTimers();
     }
@@ -510,7 +543,7 @@ describe('RCP-0046 Hinzufügen per SteamID', () => {
     const unknown = await s.add('76561190000000299');
     expect(unknown).toMatchObject({ ok: false });
     expect(unknown.ok ? '' : unknown.text).toMatch(/Steam nennt zu dieser SteamID keinen Profilnamen.*Namen im Spiel/);
-    s.steam.state.result = { ok: false, why: 'unavailable' };
+    s.steam.state.result = expect.objectContaining({ ok: false, why: 'unavailable' });
     const down = await s.add(STEAM_A);
     expect(down.ok ? '' : down.text).toContain('Steam ist nicht erreichbar');
     s.steam.state.result = undefined;
@@ -590,7 +623,7 @@ describe('RCP-0046 Hinzufügen per SteamID', () => {
     s.bm.state.matchFail = new BattlemetricsError('UNAUTHORIZED', `abgelehnt ${STEAM_A}`);
     s.bm.state.found = [found('4242', 'Fern')];
     lookupOf(await s.add(STEAM_A));
-    s.steam.state.result = { ok: false, why: 'unavailable' };
+    s.steam.state.result = expect.objectContaining({ ok: false, why: 'unavailable' });
     await s.add(STEAM_A);
     s.steam.state.result = undefined;
     s.bm.state.playersFail = new BattlemetricsError('UNAVAILABLE', `kaputt ${STEAM_A}`);

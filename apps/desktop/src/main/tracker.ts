@@ -864,6 +864,9 @@ export function createTracker(opts: {
         const profile = await opts.steam.name(input.steamId);
         if (gone()) return bad(CHANGED);
         if (!profile.ok) {
+          // nur die Art des Fehlers, nie die SteamID
+          if (profile.why === 'unavailable')
+            log('bm', `Steam-Profilname nicht lesbar (${profile.detail ?? 'unbekannt'})`);
           return bad(
             profile.why === 'unknown'
               ? 'Steam nennt zu dieser SteamID keinen Profilnamen (unbekannte ID oder kein öffentlicher Name). Suche stattdessen nach dem Namen im Spiel.'
