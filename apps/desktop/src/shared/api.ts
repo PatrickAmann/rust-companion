@@ -194,6 +194,10 @@ export interface DesktopApi {
   assignBmServer(ref: string): Promise<ActionResult>;
   /** Trackt einen Spieler (BM-Spieler-ID oder Adresse) in einer Gruppe; leer: „Allgemein“ */
   trackPlayer(ref: string, group: string): Promise<ActionResult>;
+  /** „Spieler hinzufügen“ (RCP-0046): SteamID64, Steam-Profiladresse, BM-ID, BM-Adresse oder Name */
+  addTrackedPlayer(input: string, group: string): Promise<TrackerAddResult>;
+  /** Trackt einen Kandidaten aus der letzten Antwort von `addTrackedPlayer` (BM-Spieler-ID) */
+  pickTrackedPlayer(playerId: string, group: string): Promise<ActionResult>;
   /** Entfernt einen Spieler aus einer Gruppe; `groupKey` `null`: aus allen */
   untrackPlayer(playerId: string, groupKey: string | null): Promise<ActionResult>;
   removeTrackerGroup(groupKey: string): Promise<ActionResult>;
@@ -297,6 +301,8 @@ export const CHANNELS = {
   searchBmServers: 'rc:bm-search',
   assignBmServer: 'rc:bm-assign',
   trackPlayer: 'rc:tracker-track',
+  addTrackedPlayer: 'rc:tracker-add',
+  pickTrackedPlayer: 'rc:tracker-pick',
   untrackPlayer: 'rc:tracker-untrack',
   removeTrackerGroup: 'rc:tracker-group-remove',
   renameTrackerGroup: 'rc:tracker-group-rename',
@@ -880,7 +886,39 @@ export interface TrackerMember {
   lastLogin: number | null;
   /** Beobachtete Spielzeit seit Montag 00:00 Ortszeit */
   weekMs: number;
+  /** SteamID64, die der Nutzer beim Hinzufügen selbst eingegeben hat (RCP-0046); nicht von Battlemetrics, ungeprüft */
+  steamId: string | null;
 }
+
+/** Kandidat einer Suche im Feld „Spieler hinzufügen“ (RCP-0046) */
+export interface TrackerCandidate {
+  /** Battlemetrics-Spieler-ID */
+  id: string;
+  name: string;
+  /** auf dem zugeordneten Server online; `null`: unbekannt */
+  online: boolean | null;
+  /** dort zuletzt gesehen (ms seit Epoche); `null`: unbekannt */
+  lastSeen: number | null;
+  /** Gruppen, in denen der Spieler schon getrackt ist */
+  groups: string[];
+}
+
+export interface TrackerLookup {
+  /** `steam`: Abgleich der SteamID bei Battlemetrics; `steamName`: über den Steam-Profilnamen; `name`: Namenssuche */
+  via: 'steam' | 'steamName' | 'name';
+  /** Name, nach dem gesucht wurde (leer bei `steam`) */
+  name: string;
+  /** Erklärung für den Nutzer, auch bei leerer Liste */
+  note: string;
+  candidates: TrackerCandidate[];
+  /** Höchstzahl der Kandidaten; sind es so viele, gibt es womöglich weitere */
+  max: number;
+}
+
+export type TrackerAddResult =
+  | { ok: true; tracked: true; text: string }
+  | { ok: true; tracked: false; lookup: TrackerLookup }
+  | { ok: false; text: string };
 
 export interface TrackerGroup {
   /** Gruppenname in Kleinbuchstaben */

@@ -7,6 +7,7 @@ import {
   IconExternalLink,
   IconLink,
   IconRadar,
+  IconSearch,
   IconServer2,
   IconTrash,
   IconUserPlus,
@@ -18,6 +19,7 @@ import type {
   BmSearchResult,
   TrackerGroup,
   TrackerHistory,
+  TrackerLookup,
   TrackerMember,
   TrackerState,
 } from '../../shared/api.js';
@@ -347,7 +349,11 @@ function MemberRow(props: {
   const login = m.online && m.known && m.since !== null ? m.since : m.lastLogin;
   return (
     <>
-      <tr data-testid="tracked" data-player={m.id} className={props.selected ? 'cur' : undefined}>
+      <tr
+        data-testid="tracked"
+        data-player={m.id}
+        className={[props.selected ? 'cur' : '', m.steamId ? 'hassub' : ''].join(' ').trim() || undefined}
+      >
         <td className="sel">{m.name}</td>
         <td className={m.online ? 'ok' : 'k'} data-testid="tracked-status">
           {m.online ? 'online' : m.lastSeen !== null ? `offline · seit ${when(m.lastSeen, now)}` : 'offline'}
@@ -388,6 +394,19 @@ function MemberRow(props: {
           </button>
         </td>
       </tr>
+      {m.steamId ? (
+        <tr className={props.selected ? 'sub cur' : 'sub'}>
+          <td
+            colSpan={6}
+            className="m sel"
+            data-testid="tracked-steam"
+            data-player={m.id}
+            title="Von dir beim Hinzufügen eingegeben; Battlemetrics bestätigt keine SteamID."
+          >
+            SteamID (eigene Angabe) {m.steamId}
+          </td>
+        </tr>
+      ) : null}
       {mode ? (
         <tr>
           <td colSpan={6}>
@@ -552,53 +571,155 @@ function Group(props: {
   );
 }
 
-/** „Spieler tracken“: Formular für ID oder Adresse, oder für einen Spieler aus der Online-Liste */
+/** Gruppe wählen und tracken: für einen Spieler aus der Online-Liste */
 function TrackForm(props: {
-  player?: { id: string; name: string };
+  player: { id: string; name: string };
   groups: TrackerGroup[];
   run: Run;
   onDone: () => void;
 }) {
-  const [ref, setRef] = useState('');
   const [group, setGroup] = useState(props.groups[0]?.name ?? '');
-  const target = props.player?.id ?? ref.trim();
   return (
     <form
       className="tform"
       data-testid="track-form"
       onSubmit={(e) => {
         e.preventDefault();
-        props.run(window.rc.trackPlayer(target, group), props.onDone);
+        props.run(window.rc.trackPlayer(props.player.id, group), props.onDone);
       }}
     >
-      {props.player ? (
-        <span className="k sel fixed">{props.player.name}</span>
-      ) : (
-        <input
-          className="input"
-          value={ref}
-          maxLength={200}
-          spellCheck={false}
-          placeholder="BM-Spieler-ID oder Adresse …/players/<ID>"
-          aria-label="Battlemetrics-Spieler-ID oder Adresse"
-          data-testid="track-ref"
-          onChange={(e) => setRef(e.target.value)}
-        />
-      )}
+      <span className="k sel fixed">{props.player.name}</span>
       <GroupInput
         value={group}
         groups={props.groups}
         onChange={setGroup}
         testid="track-group"
-        listId={`tg-${props.player?.id ?? 'ref'}`}
+        listId={`tg-${props.player.id}`}
       />
-      <button type="submit" className="btn sm pri" disabled={!target} data-testid="track-submit">
+      <button type="submit" className="btn sm pri" data-testid="track-submit">
         Tracken
       </button>
       <button type="button" className="btn sm" onClick={props.onDone}>
         Abbrechen
       </button>
     </form>
+  );
+}
+
+/**
+ * „Spieler hinzufügen“ (RCP-0046): eine Eingabezeile für SteamID, Name oder Battlemetrics-ID. Was eindeutig ist,
+ * wird gleich getrackt; sonst zeigt die Liste darunter Kandidaten, und der Nutzer wählt.
+ */
+function AddPlayer(props: { state: TrackerState; now: number; run: Run; notify: (n: Notice | undefined) => void }) {
+  const { state, now } = props;
+  const [text, setText] = useState('');
+  const [group, setGroup] = useState(state.groups[0]?.name ?? '');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const [lookup, setLookup] = useState<TrackerLookup>();
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setProblem(undefined);
+    props.notify(undefined);
+    window.rc
+      .addTrackedPlayer(text, group)
+      .then(
+        (r) => {
+          if (!r.ok) return setProblem(r.text);
+          if (!r.tracked) return setLookup(r.lookup);
+          setLookup(undefined);
+          setText('');
+          // Meldung und Nachladen wie bei jeder anderen Aktion der Ansicht
+          props.run(Promise.resolve({ ok: true, text: r.text }));
+        },
+        (err: unknown) => setProblem(err instanceof Error ? err.message : String(err)),
+      )
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="panel" data-testid="add-panel">
+      <h2>
+        <IconUserPlus size={16} stroke={1.75} aria-hidden="true" />
+        Spieler hinzufügen
+      </h2>
+      <form className="tform" onSubmit={submit}>
+        <input
+          className="input wide"
+          value={text}
+          maxLength={200}
+          spellCheck={false}
+          placeholder="SteamID, Name oder Battlemetrics-ID"
+          aria-label="SteamID, Name oder Battlemetrics-ID"
+          data-testid="add-input"
+          onChange={(e) => setText(e.target.value)}
+        />
+        <GroupInput value={group} groups={state.groups} onChange={setGroup} testid="add-group" listId="tg-add" />
+        <button type="submit" className="btn sm pri" disabled={busy || !text.trim()} data-testid="add-submit">
+          <IconSearch size={15} stroke={1.75} aria-hidden="true" />
+          {busy ? 'Sucht …' : 'Suchen'}
+        </button>
+      </form>
+      {problem ? (
+        <div className="m warn" role="status" data-testid="add-problem">
+          {problem}
+        </div>
+      ) : null}
+      {lookup ? (
+        <div className="addfound" data-testid="add-lookup" data-via={lookup.via}>
+          <div className="line flat">
+            <div className="grow k" role="status" data-testid="add-note">
+              {lookup.note}
+            </div>
+            <button type="button" className="link" data-testid="add-close" onClick={() => setLookup(undefined)}>
+              Schließen
+            </button>
+          </div>
+          {lookup.candidates.map((c) => {
+            // die Gruppen aus dem laufenden Stand: nach „Tracken“ zeigt die Zeile sie sofort
+            const groups = state.groups.filter((g) => g.members.some((m) => m.id === c.id)).map((g) => g.name);
+            return (
+              <div className="line" key={c.id} data-testid="add-candidate" data-player={c.id}>
+                <div className="grow">
+                  <div className="sel">
+                    {c.name}{' '}
+                    {groups.map((g) => (
+                      <span className="badge bad" key={g}>
+                        {g}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="m">
+                    <span className={c.online ? 'ok' : undefined}>
+                      {c.online === true ? 'online' : c.online === false ? 'offline' : 'Status unbekannt'}
+                    </span>
+                    {c.online !== true && c.lastSeen !== null ? ` · zuletzt gesehen ${when(c.lastSeen, now)}` : ''} ·
+                    BM-ID {c.id}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  data-testid="add-pick"
+                  aria-label={`${c.name} tracken`}
+                  onClick={() => props.run(window.rc.pickTrackedPlayer(c.id, group))}
+                >
+                  Tracken
+                </button>
+              </div>
+            );
+          })}
+          {lookup.candidates.length >= lookup.max ? (
+            <div className="m more">Es gibt womöglich weitere Treffer: den Namen genauer eingeben.</div>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="m">
+        SteamID64 (17 Ziffern) oder Steam-Profiladresse, Name im Spiel, Battlemetrics-ID oder -Adresse des Spielers.
+        Adressen werden nur gelesen, nie aufgerufen. Wer gerade online ist, lässt sich rechts mit einem Klick tracken.{' '}
+        {state.tracked} von {state.maxTracked} Spielern getrackt.
+      </div>
+    </div>
   );
 }
 
@@ -691,7 +812,6 @@ export function TrackerView(props: { name: string | undefined; goServers: () => 
   const now = useNow(15_000);
   const [notice, setNotice] = useState<Notice>();
   const [selected, setSelected] = useState<string>();
-  const [adding, setAdding] = useState(false);
   const run: Run = (action, onOk) => {
     setNotice(undefined);
     action
@@ -712,12 +832,6 @@ export function TrackerView(props: { name: string | undefined; goServers: () => 
           {sub}
         </div>
       </div>
-      {state?.token && state.relayId !== null ? (
-        <button type="button" className="btn" data-testid="track-open" onClick={() => setAdding(true)}>
-          <IconUserPlus size={16} stroke={1.75} aria-hidden="true" />
-          Spieler tracken
-        </button>
-      ) : null}
     </div>
   );
 
@@ -804,19 +918,7 @@ export function TrackerView(props: { name: string | undefined; goServers: () => 
       <Notice notice={notice} />
       <div className="cols2">
         <div className="stack wide">
-          {adding ? (
-            <div className="panel" data-testid="track-panel">
-              <h2>
-                <IconUserPlus size={16} stroke={1.75} aria-hidden="true" />
-                Spieler tracken
-              </h2>
-              <TrackForm groups={state.groups} run={run} onDone={() => setAdding(false)} />
-              <div className="m">
-                Die ID steht in der Adresse des Spielers bei Battlemetrics. Wer gerade online ist, lässt sich rechts mit
-                einem Klick tracken. {state.tracked} von {state.maxTracked} Spielern getrackt.
-              </div>
-            </div>
-          ) : null}
+          <AddPlayer key={state.relayId} state={state} now={now} run={run} notify={setNotice} />
           {state.groups.length === 0 ? (
             <div className="panel" data-testid="tracker-empty">
               <h2>
@@ -824,9 +926,9 @@ export function TrackerView(props: { name: string | undefined; goServers: () => 
                 Tracker
               </h2>
               <div className="k">
-                Noch kein Spieler getrackt. Wähle rechts einen Spieler aus der Online-Liste oder trage über „Spieler
-                tracken“ eine Battlemetrics-ID ein. Die Liste gilt für alle Server; Status und Verlauf beziehen sich auf
-                den zugeordneten Battlemetrics-Server.
+                Noch kein Spieler getrackt. Wähle rechts einen Spieler aus der Online-Liste oder suche oben nach
+                SteamID, Name oder Battlemetrics-ID. Die Liste gilt für alle Server; Status und Verlauf beziehen sich
+                auf den zugeordneten Battlemetrics-Server.
               </div>
             </div>
           ) : (

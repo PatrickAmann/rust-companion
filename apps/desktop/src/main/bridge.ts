@@ -65,7 +65,9 @@ export interface BridgeDeps {
   /** Öffnet die Release-Seite der gemeldeten Version; nimmt bewusst keine Adresse entgegen */
   openRelease: () => boolean;
   /** Spieler und Tracker (RCP-0041); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
-  tracker?: Omit<DesktopTracker, 'tick' | 'feed' | 'stop' | 'alarmLines'>;
+  tracker?: Omit<DesktopTracker, 'tick' | 'feed' | 'stop' | 'alarmLines' | 'add' | 'pick'> &
+    // RCP-0046; ohne Angabe (ältere Tests) gibt es die beiden Kanäle nicht
+    Partial<Pick<DesktopTracker, 'add' | 'pick'>>;
   /** Öffnet die Token-Seite von Battlemetrics; nimmt bewusst keine Adresse entgegen */
   openBmTokens?: () => boolean;
   /** Basen mit Notizen und Türcodes (RCP-0043); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
@@ -367,6 +369,19 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
       CHANNELS.trackPlayer,
       guard((ref, group) => (isText(ref) && isText(group) ? tracker.track(ref, group) : BAD_INPUT)),
     );
+    // „Spieler hinzufügen“ (RCP-0046): Freitext hinein (was er ist, erkennt `trackerinput.ts`); ein Kandidat nur als
+    // BM-ID, und `tracker.ts` nimmt ihn nur aus der zuletzt gelieferten Liste
+    const { add, pick } = tracker;
+    if (add && pick) {
+      ipc.handle(
+        CHANNELS.addTrackedPlayer,
+        guard((input, group) => (isText(input) && isText(group) ? add(input, group) : BAD_INPUT)),
+      );
+      ipc.handle(
+        CHANNELS.pickTrackedPlayer,
+        guard((playerId, group) => (isBmId(playerId) && isText(group) ? pick(playerId, group) : BAD_INPUT)),
+      );
+    }
     ipc.handle(
       CHANNELS.untrackPlayer,
       guard((playerId, groupKey) =>

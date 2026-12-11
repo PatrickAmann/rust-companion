@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|overview|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|overview|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -1095,16 +1095,17 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await requests()).toBe(before);
       expect(await text('[data-testid=online-player][data-player="900101"]')).toContain('Nachbarn Ost');
 
-      // tracken per ID (offline), Gruppe vorgeschlagen
-      await click('[data-testid=track-open]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=track-ref]")', 'Formular mit ID');
-      expect(
-        await cdp.eval('document.querySelector("[data-testid=track-panel] [data-testid=track-group]").value'),
-      ).toBe('Nachbarn Ost');
-      await typeInto(cdp, '[data-testid=track-ref]', 'https://www.battlemetrics.com/players/900104');
-      await click('[data-testid=track-panel] [data-testid=track-submit]');
+      // tracken per ID (offline) über „Spieler hinzufügen“ (RCP-0046: die Zeile ist immer da)
+      expect(await cdp.eval('document.querySelector("[data-testid=add-input]").placeholder')).toBe(
+        'SteamID, Name oder Battlemetrics-ID',
+      );
+      await typeInto(cdp, '[data-testid=add-group]', 'Nachbarn Ost');
+      await typeInto(cdp, '[data-testid=add-input]', 'https://www.battlemetrics.com/players/900104');
+      await click('[data-testid=add-submit]');
       await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 2', 'zwei getrackt');
       expect(await requests()).toBe(before + 1);
+      expect(await cdp.eval('document.querySelector("[data-testid=add-input]").value')).toBe('');
+      expect(await count('[data-testid=add-lookup]')).toBe(0);
       expect(await text('[data-testid=tracked][data-player="900104"] [data-testid=tracked-status]')).toMatch(
         /^offline · seit /,
       );
@@ -1163,6 +1164,70 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.eval('document.querySelector("[data-testid=tracker-history]").scrollIntoView()');
       await shots(cdp, 'tracker-verlauf');
 
+      // RCP-0046: per SteamID hinzufügen. Der Probe-Token darf nicht abgleichen: Ausweichweg über den Steam-Namen,
+      // Kandidatenliste, der Nutzer wählt; die SteamID steht danach als eigene Angabe am Spieler.
+      const steamId = '76561190000000101';
+      const steamRequests = () => cdp.eval<number>('window.rc.probe("state").then((s) => s.steamRequests)');
+      expect(await steamRequests()).toBe(0);
+      // Vanity-Adresse: abgelehnt, ohne Anfrage
+      const beforeAdd = await requests();
+      await typeInto(cdp, '[data-testid=add-input]', 'steamcommunity.com/id/irgendwer');
+      await click('[data-testid=add-submit]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=add-problem]")', 'Vanity-Adresse abgelehnt');
+      expect(await text('[data-testid=add-problem]')).toContain('17-stellige SteamID64');
+      expect([await requests(), await steamRequests()]).toEqual([beforeAdd, 0]);
+      await typeInto(cdp, '[data-testid=add-input]', `steamcommunity.com/profiles/${steamId}`);
+      await click('[data-testid=add-submit]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=add-candidate]").length === 2', 'zwei Kandidaten');
+      expect(await count('[data-testid=add-problem]')).toBe(0);
+      expect(await cdp.eval('document.querySelector("[data-testid=add-lookup]").dataset.via')).toBe('steamName');
+      expect(await text('[data-testid=add-note]')).toBe(
+        'Battlemetrics verrät zu Spielern keine SteamID. Gefunden über den Steam-Namen „noxx“; bitte den richtigen Spieler wählen.',
+      );
+      expect(await text('[data-testid=add-candidate][data-player="900106"]')).toMatch(/noxx\s+online · BM-ID 900106/);
+      expect(await text('[data-testid=add-candidate][data-player="900198"]')).toMatch(
+        /noxx_tv\s+offline · zuletzt gesehen .+ · BM-ID 900198/,
+      );
+      // Abgleich (abgelehnt) und Namenssuche: zwei Anfragen an Battlemetrics, eine an Steam; noch niemand getrackt
+      expect([await requests(), await steamRequests()]).toEqual([beforeAdd + 2, 1]);
+      expect(await count('[data-testid=tracked]')).toBe(2);
+      await cdp.eval('document.querySelector("[data-testid=add-panel]").scrollIntoView()');
+      await shots(cdp, 'tracker-kandidaten');
+      // ein Spieler, der nicht in der Liste stand, lässt sich über die Brücke nicht tracken
+      expect(await cdp.eval('window.rc.pickTrackedPlayer("900199", "")')).toEqual({
+        ok: false,
+        text: 'Dieser Spieler stammt nicht aus der letzten Suche. Bitte erneut suchen.',
+      });
+      await click('[data-testid=add-candidate][data-player="900198"] [data-testid=add-pick]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 3', 'Kandidat getrackt');
+      expect(await text('[data-testid=notice]')).toBe('Getrackt: noxx_tv (Gruppe Nachbarn Ost)');
+      expect(await text('[data-testid=tracked-steam][data-player="900198"]')).toBe(
+        `SteamID (eigene Angabe) ${steamId}`,
+      );
+      expect(await count('[data-testid=tracked-steam]')).toBe(1);
+      expect(await requests()).toBe(beforeAdd + 3);
+      // der Kandidat zeigt jetzt seine Gruppe
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=add-candidate][data-player=\\"900198\\"]") !== null',
+        'Liste bleibt',
+      );
+      await shots(cdp, 'tracker-steamid');
+      // die zweite Suche direkt danach: Namenssuche, der Abgleich wird nicht noch einmal versucht (gemerkte Sperre)
+      await new Promise((r) => setTimeout(r, 2100));
+      await typeInto(cdp, '[data-testid=add-input]', steamId);
+      await click('[data-testid=add-submit]');
+      await cdp.waitFor('window.rc.probe("state").then((s) => s.steamRequests === 2)', 'zweite Suche');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=add-candidate][data-player=\\"900198\\"] .badge")?.innerText === "Nachbarn Ost"',
+        'Kandidat mit Gruppe',
+      );
+      expect(await requests()).toBe(beforeAdd + 4);
+      await click('[data-testid=add-close]');
+      await cdp.waitFor('!document.querySelector("[data-testid=add-lookup]")', 'Liste geschlossen');
+      // wieder entfernen: die SteamID fällt mit weg (die folgenden Schritte rechnen mit zwei Spielern)
+      expect(await cdp.eval('window.rc.untrackPlayer("900198", null).then((r) => r.ok)')).toBe(true);
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 2', 'wieder zwei');
+
       // Logout per Probe-Auslöser
       await cdp.eval('window.rc.probe("bm")');
       await cdp.waitFor(
@@ -1192,6 +1257,9 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(logText).toContain('Token hinterlegt');
       expect(logText).not.toContain(token);
       expect(logText).not.toContain('falscher-token');
+      // RCP-0046: die eingegebene SteamID steht nicht im Log
+      expect(logText).not.toContain(steamId);
+      expect(logText).toContain('Abgleich per SteamID mit diesem Token nicht möglich (UNAUTHORIZED)');
 
       // Token entfernen: Modul aus, keine Anfrage mehr
       await nav('settings');

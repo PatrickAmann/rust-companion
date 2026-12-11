@@ -3,6 +3,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { BattlemetricsError, type Battlemetrics } from '@rust-companion/core/battlemetrics/ports.js';
+import type { SteamNames } from './steamname.js';
 import {
   codeFromInput,
   RustPlusError,
@@ -126,6 +127,8 @@ export interface FakePorts {
   release: ReleaseSource;
   /** Unechtes Battlemetrics (RCP-0041): kein Netz; nimmt nur Tokens an, die mit `probe-` beginnen */
   battlemetrics: (token: string) => Battlemetrics;
+  /** Unechte Steam-Profilnamen (RCP-0046): kein Netz */
+  steamNames: SteamNames;
   /** Auslöser für Probe-Ereignisse (Rauchtest, Entwicklung) */
   probe: {
     /** Alarm-Push des Probe-Servers; `false`, solange niemand zuhört */
@@ -152,6 +155,8 @@ export interface FakePorts {
     bm(): boolean;
     /** Zahl der Anfragen an das unechte Battlemetrics */
     bmRequests(): number;
+    /** Zahl der Anfragen nach einem unechten Steam-Profilnamen */
+    steamRequests(): number;
   };
   stop(): void;
 }
@@ -579,10 +584,12 @@ export async function createFakePorts(
 
   let releaseRequests = 0;
   const bm = createFakeBm(now);
+  const steam = createFakeSteamNames();
   const probe: FakePorts['probe'] = {
     releaseRequests: () => releaseRequests,
     bm: () => bm.toggle(),
     bmRequests: () => bm.requests(),
+    steamRequests: () => steam.requests(),
     alarm() {
       if (!listener) return false;
       listener({
@@ -640,6 +647,7 @@ export async function createFakePorts(
     returnUrl: `${base}/return`,
     release,
     battlemetrics: bm.api,
+    steamNames: steam.names,
     probe,
     stop: () => server.close(),
   };
@@ -667,6 +675,45 @@ export const FAKE_BM_PLAYERS: { id: string; name: string; minutes: number | null
 export const FAKE_BM_GUEST = { id: '900104', name: 'Bärbel' };
 /** Nur über die ID zu finden, offline */
 export const FAKE_BM_OFFLINE = { id: '900199', name: 'sprinkles' };
+/** Offline, heißt fast wie ein Spieler, der online ist: die Namenssuche „noxx“ liefert zwei Kandidaten (RCP-0046) */
+export const FAKE_BM_NAMESAKE = { id: '900198', name: 'noxx_tv' };
+/**
+ * Erfundene SteamIDs (unterhalb des Bereichs echter Konten). Der gewöhnliche Probe-Token (`probe-…`) darf nicht per
+ * SteamID abgleichen (wie vermutlich ein Token ohne RCON-Zugriff); ein Token `probe-rcon-…` darf es.
+ */
+export const FAKE_STEAM = {
+  /** Steam-Name „noxx“; mit Zugriff genau ein Treffer (der Spieler, der offline ist) */
+  one: '76561190000000101',
+  /** Steam-Name „Hannelore“; mit Zugriff zwei Treffer */
+  two: '76561190000000102',
+  /** Steam kennt den Namen „Niemand-hier“, Battlemetrics niemanden */
+  nobody: '76561190000000103',
+  /** Steam nennt keinen Namen */
+  unknown: '76561190000000104',
+};
+const FAKE_STEAM_NAMES: Record<string, string> = {
+  [FAKE_STEAM.one]: 'noxx',
+  [FAKE_STEAM.two]: 'Hannelore',
+  [FAKE_STEAM.nobody]: 'Niemand-hier',
+};
+const FAKE_BM_MATCHES: Record<string, string[]> = {
+  [FAKE_STEAM.one]: [FAKE_BM_OFFLINE.id],
+  [FAKE_STEAM.two]: ['900101', FAKE_BM_GUEST.id],
+};
+
+export function createFakeSteamNames(): { names: SteamNames; requests(): number } {
+  let requests = 0;
+  return {
+    names: {
+      async name(steamId) {
+        requests++;
+        const name = FAKE_STEAM_NAMES[steamId];
+        return name ? { ok: true, name } : { ok: false, why: 'unknown' };
+      },
+    },
+    requests: () => requests,
+  };
+}
 
 export function createFakeBm(now: () => number = Date.now): {
   api: (token: string) => Battlemetrics;
@@ -707,9 +754,26 @@ export function createFakeBm(now: () => number = Date.now): {
           check();
           const here = online().find((p) => p.id === id);
           if (here) return { id, name: here.name, online: true, lastSeen: null };
-          const known = [FAKE_BM_GUEST, FAKE_BM_OFFLINE].find((p) => p.id === id);
+          const known = [FAKE_BM_GUEST, FAKE_BM_OFFLINE, FAKE_BM_NAMESAKE].find((p) => p.id === id);
           if (!known) throw new BattlemetricsError('NOT_FOUND', 'Battlemetrics kennt das nicht (HTTP 404)');
           return { id, name: known.name, online: false, lastSeen: now() - 3 * HOUR_MS };
+        },
+        async matchSteamId(steamId) {
+          check();
+          if (!token.startsWith('probe-rcon-')) {
+            throw new BattlemetricsError('UNAUTHORIZED', 'Battlemetrics lehnt den Token ab (HTTP 403)');
+          }
+          return (FAKE_BM_MATCHES[steamId] ?? []).map((id) => ({ id }));
+        },
+        async searchPlayers(name, serverId) {
+          check();
+          if (serverId !== FAKE_BM_SERVERS[0]!.id) return [];
+          const q = name.toLowerCase();
+          const here = online().map((p) => ({ id: p.id, name: p.name, online: true as const, lastSeen: null }));
+          const away = [FAKE_BM_GUEST, FAKE_BM_OFFLINE, FAKE_BM_NAMESAKE]
+            .filter((p) => !here.some((h) => h.id === p.id))
+            .map((p) => ({ ...p, online: false as const, lastSeen: now() - 3 * HOUR_MS }));
+          return [...here, ...away].filter((p) => p.name.toLowerCase().includes(q));
         },
       };
     },

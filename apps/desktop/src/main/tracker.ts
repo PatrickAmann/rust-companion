@@ -13,12 +13,16 @@ import { neutral, printable } from '@rust-companion/core/rustplus/ports.js';
 import type {
   ActionResult,
   BmSearchResult,
+  TrackerAddResult,
+  TrackerCandidate,
   TrackerGroup,
   TrackerHistory,
   TrackerState,
   TrackerWeek,
 } from '../shared/api.js';
 import { secureDelete, type Store } from './settings.js';
+import type { SteamNames } from './steamname.js';
+import { BM_ID_RE, classifyInput, NAME_MAX, STEAM_ID_RE } from './trackerinput.js';
 
 /** Takt des Abrufs wie im Bot (`server(id)` je Minute) */
 export const POLL_MS = 60_000;
@@ -47,6 +51,15 @@ export const USER_MIN_MS = 2_000;
  * Aufbewahrung löscht. Springt sie weiter (verstellte Uhr, sehr langer Ruhezustand), löscht dieser Lauf nichts.
  */
 export const PLAUSIBLE_MS = 7 * 24 * 3_600_000;
+/** Vom Nutzer eingegebene SteamIDs getrackter Spieler (RCP-0046): `{ <BM-Spieler-ID>: <SteamID64> }` */
+const STEAM_KEY = 'desktopTrackerSteamIds';
+/** Höchstzahl der Kandidaten einer Suche und der Treffer eines Abgleichs, deren Namen die App nachfragt */
+export const CANDIDATES_MAX = 20;
+export const MATCH_MAX = 5;
+/** So lange lässt sich aus der letzten Kandidatenliste tracken */
+export const LOOKUP_KEEP_MS = 15 * 60_000;
+/** Nach so vielen leeren Abgleichen in Folge (ohne je einen Treffer) gilt: mit diesem Token nicht möglich */
+export const MATCH_EMPTY_MAX = 3;
 const DEFAULT_GROUP = 'Allgemein';
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -153,6 +166,13 @@ export interface DesktopTracker {
   assign(ref: string): Promise<ActionResult>;
   /** Trackt einen Spieler (BM-ID oder Adresse) in einer Gruppe; leerer Name: „Allgemein“ */
   track(ref: string, group: string): Promise<ActionResult>;
+  /**
+   * „Spieler hinzufügen“ (RCP-0046): SteamID64, Steam-Profiladresse, BM-ID, BM-Adresse oder Name. Eindeutig (BM-ID,
+   * genau ein Treffer des Abgleichs per SteamID): getrackt; sonst eine Kandidatenliste zum Auswählen.
+   */
+  add(input: string, group: string): Promise<TrackerAddResult>;
+  /** Trackt einen Spieler aus der zuletzt gelieferten Kandidatenliste (BM-ID); die Angaben prüft Battlemetrics neu */
+  pick(playerId: string, group: string): Promise<ActionResult>;
   /** Entfernt den Spieler aus einer Gruppe; `groupKey` `null`: aus allen */
   untrack(playerId: string, groupKey: string | null): ActionResult;
   removeGroup(groupKey: string): ActionResult;
@@ -176,6 +196,8 @@ export function createTracker(opts: {
   log: Log;
   /** Zugang zur API mit diesem Token; ohne Angabe gibt es das Modul nicht (Tests ohne Netz) */
   api?: (token: string) => Battlemetrics;
+  /** Öffentlicher Steam-Profilname zu einer SteamID (Ausweichweg der Suche per SteamID); ohne Angabe gibt es ihn nicht */
+  steam?: SteamNames;
   /** Login, Logout, Namenswechsel eines getrackten Spielers */
   onEvent: (e: TrackerEvent) => void;
   onChange: () => void;
@@ -194,6 +216,16 @@ export function createTracker(opts: {
   let lastSearch = -Infinity;
   let lastAssign = -Infinity;
   let lastTrack = -Infinity;
+  let lastLookup = -Infinity;
+  let looking = false;
+  /**
+   * Abgleich per SteamID (`players/match`) mit dem hinterlegten Token: `no` nach einer Ablehnung oder nach
+   * `MATCH_EMPTY_MAX` leeren Antworten ohne je einen Treffer; gilt bis zum Token-Wechsel oder Neustart.
+   */
+  let matchAccess: 'unknown' | 'yes' | 'no' = 'unknown';
+  let emptyMatches = 0;
+  /** Letzte Kandidatenliste: nur daraus lässt sich über `pick` tracken */
+  let lookup: { ids: Set<string>; steamId: string | null; at: number; generation: number } | undefined;
   let lastPrune = -Infinity;
   /** Pause nach „Limit erreicht“, gleich bei welcher Anfrage (Abruf, Suche, Token-Prüfung): solange fragt die App nichts */
   let pausedUntil = 0;
@@ -239,10 +271,14 @@ export function createTracker(opts: {
           throw e;
         }
       };
+    const match = inner.matchSteamId?.bind(inner);
+    const players = inner.searchPlayers?.bind(inner);
     return {
       searchServers: watch((name) => inner.searchServers(name)),
       server: watch((id) => inner.server(id)),
       player: watch((id, serverId) => inner.player(id, serverId)),
+      ...(match ? { matchSteamId: watch(match) } : {}),
+      ...(players ? { searchPlayers: watch(players) } : {}),
     };
   }
 
@@ -318,6 +354,10 @@ export function createTracker(opts: {
     port = guarded(make(secret));
     snapshot = undefined;
     muted = false;
+    // neuer Token: ob er per SteamID abgleichen darf, ist wieder offen; alte Kandidaten gelten nicht mehr
+    matchAccess = 'unknown';
+    emptyMatches = 0;
+    lookup = undefined;
     const mine = ++generation;
     module = createBm({
       db,
@@ -359,6 +399,32 @@ export function createTracker(opts: {
   function dropOrphans(): void {
     db.run(sql`delete from bm_observed where bm_player_id not in (select bm_player_id from bm_tracked)`);
     version++;
+    const known = steamIds();
+    const left = new Set(rows().map((r) => r.bmPlayerId));
+    if ([...known.keys()].some((id) => !left.has(id))) {
+      store.write(STEAM_KEY, Object.fromEntries([...known].filter(([id]) => left.has(id))));
+    }
+  }
+
+  /** Gemerkte SteamIDs (eigene Angabe des Nutzers) je BM-Spieler-ID; Unlesbares fällt weg */
+  function steamIds(): Map<string, string> {
+    const raw = store.read<unknown>(STEAM_KEY, {});
+    const out = new Map<string, string>();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const [id, value] of Object.entries(raw)) {
+      if (out.size >= MAX_PLAYERS) break;
+      if (BM_ID_RE.test(id) && typeof value === 'string' && STEAM_ID_RE.test(value)) out.set(id, value);
+    }
+    return out;
+  }
+
+  /** Merkt die eingegebene SteamID an einem getrackten Spieler */
+  function remember(playerId: string, steamId: string): void {
+    if (!rows().some((r) => r.bmPlayerId === playerId)) return;
+    const known = steamIds();
+    known.delete(playerId);
+    known.set(playerId, steamId);
+    store.write(STEAM_KEY, Object.fromEntries([...known].slice(-MAX_PLAYERS)));
   }
 
   /** Stand des Kerns für den aktiven Server; `undefined` ohne Abruf oder nach geänderter Zuordnung */
@@ -420,6 +486,7 @@ export function createTracker(opts: {
       }
       weekCache = { key, lastLogin, weekMs };
     }
+    const steam = steamIds();
     const keys = [...new Set(all.map((r) => r.groupKey))];
     return keys.map((key) => {
       const members = all.filter((r) => r.groupKey === key);
@@ -437,6 +504,7 @@ export function createTracker(opts: {
             lastSeen: r.lastSeen,
             lastLogin: lastLogin.get(r.bmPlayerId) ?? null,
             weekMs: weekMs.get(r.bmPlayerId) ?? 0,
+            steamId: steam.get(r.bmPlayerId) ?? null,
           };
         }),
       };
@@ -470,6 +538,145 @@ export function createTracker(opts: {
     return text === undefined ? { ok: true } : { ok: true, text };
   };
   const bad = (text: string): { ok: false; text: string } => ({ ok: false, text });
+
+  const GROUP_TEXT = `Gruppenname: höchstens ${GROUP_MAX} Zeichen, ohne Anführungszeichen.`;
+  const CHANGED = 'Der Token wurde inzwischen geändert. Bitte erneut suchen.';
+  const NO_SEARCH =
+    'Battlemetrics hat die Suche abgelehnt. Suche mit einem anderen Namen oder trage die Battlemetrics-ID ein.';
+
+  /**
+   * Trackt den Spieler mit dieser BM-ID (oder Adresse). Name und Stand kommen immer von Battlemetrics (Online-Liste
+   * des letzten Abrufs oder eine Anfrage `player(id)`), nie aus der Oberfläche. `spaced`: Mindestabstand beachten.
+   */
+  async function trackRef(ref: string, rawGroup: string, spaced: boolean): Promise<ActionResult> {
+    if (!module) return bad(OFF);
+    const id = parseBmPlayerRef(ref);
+    if (!id || id.length > 12) return bad('Das ist keine Battlemetrics-Spieler-ID und keine Adresse …/players/<ID>.');
+    const group = cleanGroup(rawGroup);
+    if (group === null) return bad(GROUP_TEXT);
+    const all = rows();
+    const players = new Set(all.map((r) => r.bmPlayerId));
+    if (!players.has(id) && players.size >= MAX_PLAYERS) {
+      return bad(`Höchstens ${MAX_PLAYERS} getrackte Spieler. Entferne zuerst einen.`);
+    }
+    if (all.length >= MAX_ROWS) return bad(`Höchstens ${MAX_ROWS} Einträge in allen Gruppen zusammen.`);
+    // steht der Spieler in der Online-Liste, braucht es keine Anfrage: der Kern nimmt die Listennummer
+    const index = current()?.players.findIndex((p) => p.id === id) ?? -1;
+    let text: string;
+    if (index >= 0) text = await module.track(`${index + 1} "${group}"`);
+    else {
+      if (limited()) return bad(LIMITED);
+      if (spaced) {
+        if (tooSoon(lastTrack)) return bad(WAIT);
+        lastTrack = now();
+      }
+      text = await module.track(`https://www.battlemetrics.com/players/${id} "${group}"`);
+    }
+    if (text.startsWith('getrackt:')) return done(upper(text));
+    onChange();
+    if (text === 'nicht gefunden') return bad('Battlemetrics kennt diesen Spieler nicht.');
+    if (text === NO_MAPPING) return bad('Dem aktiven Server ist kein Battlemetrics-Server zugeordnet.');
+    return bad(upper(text));
+  }
+
+  const tracked = (r: ActionResult): TrackerAddResult =>
+    r.ok ? { ok: true, tracked: true, text: r.text ?? 'Getrackt.' } : r;
+
+  function candidate(p: {
+    id: string;
+    name: string;
+    online: boolean | null;
+    lastSeen: number | null;
+  }): TrackerCandidate {
+    const here = current()?.players.some((x) => x.id === p.id) ?? false;
+    return {
+      id: p.id,
+      name: printable(p.name, NAME_MAX) || `Spieler ${p.id}`,
+      online: here ? true : p.online,
+      lastSeen: here ? null : p.lastSeen,
+      groups: rows()
+        .filter((r) => r.bmPlayerId === p.id)
+        .map((r) => r.groupName),
+    };
+  }
+
+  /** Namenssuche auf dem zugeordneten Server (eine Anfrage, auch Offline-Spieler) */
+  async function findByName(api: Battlemetrics, name: string, bmId: string): Promise<TrackerCandidate[]> {
+    if (!api.searchPlayers) return [];
+    const found = await api.searchPlayers(name, bmId);
+    const seen = new Set<string>();
+    return found
+      .filter((p) => BM_ID_RE.test(p.id) && !seen.has(p.id) && !!seen.add(p.id))
+      .slice(0, CANDIDATES_MAX)
+      .map(candidate);
+  }
+
+  /**
+   * Direkter Abgleich der SteamID. Leere Liste: kein Treffer, oder mit diesem Token nicht möglich (dann merkt sich
+   * die App das und fragt nicht erneut). Die SteamID steht in keinem Log.
+   */
+  async function matchSteam(
+    api: Battlemetrics,
+    steamId: string,
+    bmId: string,
+  ): Promise<{ one?: string; many: TrackerCandidate[] }> {
+    const nothing = { many: [] };
+    if (matchAccess === 'no' || !api.matchSteamId) return nothing;
+    let ids: string[];
+    try {
+      ids = (await api.matchSteamId(steamId)).map((m) => m.id).filter((id) => BM_ID_RE.test(id));
+    } catch (e) {
+      if (!(e instanceof BattlemetricsError) || (e.code !== 'UNAUTHORIZED' && e.code !== 'NOT_FOUND')) throw e;
+      matchAccess = 'no';
+      log('bm', `Abgleich per SteamID mit diesem Token nicht möglich (${e.code}); weiter über den Steam-Namen`);
+      return nothing;
+    }
+    ids = [...new Set(ids)].slice(0, MATCH_MAX);
+    if (ids.length === 0) {
+      if (matchAccess === 'unknown' && ++emptyMatches >= MATCH_EMPTY_MAX) {
+        matchAccess = 'no';
+        log('bm', 'Abgleich per SteamID liefert mit diesem Token nichts; weiter über den Steam-Namen');
+      }
+      return nothing;
+    }
+    matchAccess = 'yes';
+    if (ids.length === 1) return { one: ids[0]!, many: [] };
+    // mehrere Treffer: Namen und Stand je Spieler nachfragen, damit der Nutzer wählen kann
+    const out: TrackerCandidate[] = [];
+    for (const id of ids) {
+      try {
+        const status = await api.player(id, bmId);
+        out.push(candidate({ id, name: status.name, online: status.online, lastSeen: status.lastSeen }));
+      } catch (e) {
+        if (!(e instanceof BattlemetricsError && e.code === 'NOT_FOUND')) throw e;
+      }
+    }
+    return { many: out };
+  }
+
+  /** Legt die Kandidatenliste ab (nur daraus lässt sich über `pick` tracken) und baut die Antwort */
+  function offer(
+    steamId: string | null,
+    via: 'steam' | 'steamName' | 'name',
+    name: string,
+    candidates: TrackerCandidate[],
+  ): TrackerAddResult {
+    lookup = { ids: new Set(candidates.map((c) => c.id)), steamId, at: now(), generation };
+    let note: string;
+    if (via === 'steam') note = 'Battlemetrics kennt zu dieser SteamID mehrere Spieler. Bitte den richtigen wählen.';
+    else if (via === 'steamName') {
+      note =
+        candidates.length > 0
+          ? `Battlemetrics verrät zu Spielern keine SteamID. Gefunden über den Steam-Namen „${name}“; bitte den richtigen Spieler wählen.`
+          : `Battlemetrics verrät zu Spielern keine SteamID, und unter dem Steam-Namen „${name}“ ist auf diesem Server niemand zu finden. Vielleicht war der Spieler nie auf diesem Server, oder er heißt im Spiel anders als im Steam-Profil: dann suche nach dem Namen im Spiel.`;
+    } else {
+      note =
+        candidates.length > 0
+          ? `Spieler mit „${name}“ im Namen, die Battlemetrics auf diesem Server gesehen hat. Namen sind nicht eindeutig; bitte den richtigen wählen.`
+          : `Kein Spieler mit „${name}“ im Namen auf diesem Server gefunden.`;
+    }
+    return { ok: true, tracked: false, lookup: { via, name, note, candidates, max: CANDIDATES_MAX } };
+  }
 
   const secret = token();
   if (secret) build(secret);
@@ -566,6 +773,7 @@ export function createTracker(opts: {
       module = undefined;
       port = undefined;
       snapshot = undefined;
+      lookup = undefined;
       log('bm', 'Token entfernt');
       return done('Token entfernt. Battlemetrics wird nicht mehr abgefragt.');
     },
@@ -609,33 +817,82 @@ export function createTracker(opts: {
       return bad(upper(text));
     },
 
-    async track(ref, rawGroup) {
+    track: (ref, rawGroup) => trackRef(ref, rawGroup, true),
+
+    async add(raw, rawGroup) {
+      if (!module || !port) return bad(OFF);
+      const input = classifyInput(raw);
+      if (input.kind === 'bad') return bad(input.text);
+      if (cleanGroup(rawGroup) === null) return bad(GROUP_TEXT);
+      if (input.kind === 'bm') return tracked(await trackRef(input.id, rawGroup, true));
+      const server = active();
+      const mapping = server && mappingOf(server.relayId);
+      if (!mapping) return bad('Dem aktiven Server ist kein Battlemetrics-Server zugeordnet. Bitte zuerst zuordnen.');
+      if (limited()) return bad(LIMITED);
+      if (looking) return bad('Eine Suche läuft bereits.');
+      if (tooSoon(lastLookup)) return bad(WAIT);
+      lastLookup = now();
+      looking = true;
+      const mine = generation;
+      const api = port;
+      const gone = () => stopped || mine !== generation;
+      try {
+        if (input.kind === 'name') {
+          const candidates = await findByName(api, input.name, mapping.bmId);
+          if (gone()) return bad(CHANGED);
+          return offer(null, 'name', input.name, candidates);
+        }
+        const direct = await matchSteam(api, input.steamId, mapping.bmId);
+        if (gone()) return bad(CHANGED);
+        if (direct.one !== undefined) {
+          const result = await trackRef(direct.one, rawGroup, false);
+          if (result.ok || result.text.startsWith('Schon getrackt:')) remember(direct.one, input.steamId);
+          return tracked(result);
+        }
+        // mehrere Treffer werden nie von selbst getrackt, auch wenn Battlemetrics nur zu einem den Namen nennt
+        if (direct.many.length > 0) return offer(input.steamId, 'steam', '', direct.many);
+        // Ausweichweg: öffentlicher Steam-Profilname, dann Namenssuche auf dem zugeordneten Server
+        if (!opts.steam) return bad('Zu dieser SteamID kennt Battlemetrics mit diesem Token keinen Spieler.');
+        const profile = await opts.steam.name(input.steamId);
+        if (gone()) return bad(CHANGED);
+        if (!profile.ok) {
+          return bad(
+            profile.why === 'unknown'
+              ? 'Steam nennt zu dieser SteamID keinen Profilnamen (unbekannte ID oder kein öffentlicher Name). Suche stattdessen nach dem Namen im Spiel.'
+              : 'Steam ist nicht erreichbar; der Profilname ließ sich nicht lesen. Später erneut versuchen oder nach dem Namen im Spiel suchen.',
+          );
+        }
+        const name = printable(profile.name, NAME_MAX);
+        if (name.length < 2) {
+          return bad(`Der Steam-Name „${name}“ ist für eine Suche zu kurz. Suche stattdessen nach dem Namen im Spiel.`);
+        }
+        const candidates = await findByName(api, name, mapping.bmId);
+        if (gone()) return bad(CHANGED);
+        return offer(input.steamId, 'steamName', name, candidates);
+      } catch (e) {
+        if (!(e instanceof BattlemetricsError)) {
+          log('bm', `Suche fehlgeschlagen: ${e instanceof Error ? e.name : 'Fehler'}`);
+        }
+        return bad(e instanceof BattlemetricsError && e.code === 'NOT_FOUND' ? NO_SEARCH : failure(e));
+      } finally {
+        looking = false;
+      }
+    },
+
+    async pick(playerId, rawGroup) {
       if (!module) return bad(OFF);
-      const id = parseBmPlayerRef(ref);
-      if (!id || id.length > 12) return bad('Das ist keine Battlemetrics-Spieler-ID und keine Adresse …/players/<ID>.');
-      const group = cleanGroup(rawGroup);
-      if (group === null) return bad(`Gruppenname: höchstens ${GROUP_MAX} Zeichen, ohne Anführungszeichen.`);
-      const all = rows();
-      const players = new Set(all.map((r) => r.bmPlayerId));
-      if (!players.has(id) && players.size >= MAX_PLAYERS) {
-        return bad(`Höchstens ${MAX_PLAYERS} getrackte Spieler. Entferne zuerst einen.`);
+      const t = now();
+      const fresh = lookup && lookup.generation === generation && t >= lookup.at && t - lookup.at <= LOOKUP_KEEP_MS;
+      if (!lookup || !fresh || !lookup.ids.has(playerId)) {
+        return bad('Dieser Spieler stammt nicht aus der letzten Suche. Bitte erneut suchen.');
       }
-      if (all.length >= MAX_ROWS) return bad(`Höchstens ${MAX_ROWS} Einträge in allen Gruppen zusammen.`);
-      // steht der Spieler in der Online-Liste, braucht es keine Anfrage: der Kern nimmt die Listennummer
-      const index = current()?.players.findIndex((p) => p.id === id) ?? -1;
-      let text: string;
-      if (index >= 0) text = await module.track(`${index + 1} "${group}"`);
-      else {
-        if (limited()) return bad(LIMITED);
-        if (tooSoon(lastTrack)) return bad(WAIT);
-        lastTrack = now();
-        text = await module.track(`https://www.battlemetrics.com/players/${id} "${group}"`);
+      const steamId = lookup.steamId;
+      const result = await trackRef(playerId, rawGroup, false);
+      if (steamId && (result.ok || result.text.startsWith('Schon getrackt:'))) {
+        remember(playerId, steamId);
+        onChange();
       }
-      if (text.startsWith('getrackt:')) return done(upper(text));
-      onChange();
-      if (text === 'nicht gefunden') return bad('Battlemetrics kennt diesen Spieler nicht.');
-      if (text === NO_MAPPING) return bad('Dem aktiven Server ist kein Battlemetrics-Server zugeordnet.');
-      return bad(upper(text));
+      return result;
     },
 
     untrack(playerId, groupKey) {

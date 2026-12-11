@@ -33,6 +33,7 @@ import { createStore } from './settings.js';
 import { listServers } from './servers.js';
 import { createStats, type DesktopStats } from './stats.js';
 import { createThrottle } from './throttle.js';
+import type { SteamNames } from './steamname.js';
 import { createTracker, type DesktopTracker } from './tracker.js';
 import { createUpdateCheck, type ReleaseSource, type UpdateCheck } from './update.js';
 
@@ -120,6 +121,8 @@ export function createDesktopCore(opts: {
   updates?: { version: string; source: ReleaseSource | undefined };
   /** Zugang zur Battlemetrics-API mit dem Token des Nutzers; ohne Angabe gibt es das Modul nicht (kein Netz in Tests) */
   battlemetrics?: (token: string) => Battlemetrics;
+  /** Steam-Profilname zu einer SteamID für die Suche im Tracker (RCP-0046); ohne Angabe gibt es den Ausweichweg nicht */
+  steamNames?: SteamNames;
   /** Globale Hotkeys (RCP-0042); ohne Angabe gibt es keine */
   hotkeys?: HotkeyPort;
   /** Zwischenablage für Türcodes (RCP-0043); ohne Angabe lässt sich nichts kopieren */
@@ -272,6 +275,7 @@ export function createDesktopCore(opts: {
     now,
     log,
     api: opts.battlemetrics,
+    steam: opts.steamNames,
     onEvent: (e) => activity.tracker(e),
     onChange,
   });

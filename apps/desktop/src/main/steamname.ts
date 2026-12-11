@@ -1,0 +1,68 @@
+// Öffentlicher Steam-Profilname zu einer SteamID64 (RCP-0046): eine Anfrage an steamcommunity.com je Eingabe im
+// Tracker, nur auf Nutzeraktion. Eigene kleine Abfrage statt `RustPlusAuth.steamName` des Kerns, weil sie
+// Weiterleitungen nur auf demselben Host folgt und „unbekannt“ von „nicht erreichbar“ trennt.
+import { STEAM_ID_RE } from './trackerinput.js';
+
+export type SteamNameResult = { ok: true; name: string } | { ok: false; why: 'unknown' | 'unavailable' };
+
+export interface SteamNames {
+  /** Profilname zur SteamID64; `unknown`: Steam kennt das Profil nicht oder nennt keinen Namen */
+  name(steamId: string): Promise<SteamNameResult>;
+}
+
+const HOST = 'steamcommunity.com';
+const TIMEOUT_MS = 10_000;
+const MAX_HOPS = 3;
+const MAX_CHARS = 200_000;
+
+const decode = (text: string) =>
+  text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+
+/** Name aus der XML-Fassung des Profils; `null`: kein Name darin */
+export function parseSteamProfile(xml: string): string | null {
+  const m = /<steamID>\s*(?:<!\[CDATA\[(.*?)\]\]>|([^<]*))\s*<\/steamID>/s.exec(xml.slice(0, MAX_CHARS));
+  if (!m) return null;
+  const name = (m[1] ?? decode(m[2] ?? '')).trim();
+  return name || null;
+}
+
+export function steamProfiles(fetchImpl: typeof fetch = fetch): SteamNames {
+  return {
+    async name(steamId) {
+      if (!STEAM_ID_RE.test(steamId)) return { ok: false, why: 'unknown' };
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
+      try {
+        let url = new URL(`https://${HOST}/profiles/${steamId}/?xml=1`);
+        for (let hop = 0; hop <= MAX_HOPS; hop++) {
+          const res = await fetchImpl(url, {
+            redirect: 'manual',
+            signal: abort.signal,
+            headers: { Accept: 'text/xml' },
+          });
+          if (res.status >= 300 && res.status < 400) {
+            // Profile mit eigener Adresse leiten weiter: nur auf demselben Host und nur über https folgen
+            const next = new URL(res.headers.get('Location') ?? '', url);
+            if (next.protocol !== 'https:' || next.hostname !== HOST) return { ok: false, why: 'unavailable' };
+            url = next;
+            continue;
+          }
+          if (res.status === 404) return { ok: false, why: 'unknown' };
+          if (!res.ok) return { ok: false, why: 'unavailable' };
+          const name = parseSteamProfile(await res.text());
+          return name ? { ok: true, name } : { ok: false, why: 'unknown' };
+        }
+        return { ok: false, why: 'unavailable' };
+      } catch {
+        return { ok: false, why: 'unavailable' };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}

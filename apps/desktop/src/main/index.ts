@@ -36,6 +36,7 @@ import type { Notice } from './notify.js';
 import { dataDir, dataPaths } from './paths.js';
 import { nodeClientFiles } from './rustclient.js';
 import { createStore, secureDelete } from './settings.js';
+import { steamProfiles } from './steamname.js';
 import { BM_TOKEN_URL } from './tracker.js';
 import { githubReleases } from './update.js';
 import { createBatcher, isOwnSender, sendToWindows } from './windows.js';
@@ -454,6 +455,8 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
     },
     // Battlemetrics (RCP-0041): echte API nur mit dem Token des Nutzers; im Probe-Modus die unechte, ohne Netz
     battlemetrics: 'battlemetrics' in ports ? ports.battlemetrics : (token) => new BattlemetricsApi(token),
+    // Steam-Profilname für die Suche per SteamID im Tracker (RCP-0046): nur auf Nutzeraktion; im Probe-Modus unecht
+    steamNames: 'steamNames' in ports ? ports.steamNames : steamProfiles(),
   });
   core = desktop;
   const area = (d: Electron.Display): Bounds => ({ ...d.workArea });
@@ -558,6 +561,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
                 cameras: ports.probe.cameras(),
                 releaseRequests: ports.probe.releaseRequests(),
                 bmRequests: ports.probe.bmRequests(),
+                steamRequests: ports.probe.steamRequests(),
               };
             }
             return null;

@@ -2438,3 +2438,23 @@ nav button .navdot {
   color: #fff;
   border: 1px solid #fff;
 }
+
+/* Spieler hinzufügen (RCP-0046): Kandidatenliste unter der Eingabezeile */
+.addfound {
+  margin: 2px 0 10px;
+}
+.addfound .line:first-child {
+  border-top: 0;
+}
+.tform .input.wide {
+  flex: 1.5 1 0;
+}
+/* Zeile unter einem getrackten Spieler: die vom Nutzer eingegebene SteamID */
+.tbl tr.hassub td {
+  border-bottom: 0;
+  padding-bottom: 1px;
+}
+.tbl tr.sub td {
+  padding-top: 0;
+  font-size: 11px;
+}
