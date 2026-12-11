@@ -13,6 +13,9 @@
 // die Zahl der Strahlen begrenzt, und ein Broadcast wird erst ganz dekodiert, bevor er das Bild ändert.
 //
 // Nicht übernommen: Spieler (`entities`), Bäume (`cameraTrees`) und die Objekte der Version 2 (`cameraView`).
+//
+// RCP-0049: `applyRays` legt auf Wunsch zusätzlich die Strahlen selbst ab (3 Bytes je Bildpunkt); daraus zeichnet
+// `shared/camera-paint.ts` das Bild „Klar“. Das RGBA-Feld hier bleibt das Bild „Original“.
 
 /**
  * Größtes Bild, das die App rechnet (Bildpunkte); Rust+ meldet die Maße in `AppCameraInfo` (echte Kameras laut den
@@ -426,8 +429,16 @@ const SHADES = (() => {
  * Dekodiert einen Broadcast und trägt seine Strahlen in das Bild ein; liefert die Zahl der gesetzten Bildpunkte.
  * `sampleOffset` ist die Stelle im Abtastkreis, an der der Broadcast beginnt. Wirft `RayDataError`, wenn die Daten
  * nicht lesbar sind; das Bild bleibt dann, wie es war. Leere `rayData` ändern nichts.
+ * @param raw nimmt zusätzlich die Strahlen auf, 3 Bytes je Bildpunkt (Zeile 0 oben, Form `RayField` aus
+ *   `shared/camera-paint.ts`: `Entfernung >> 2`, `(Entfernung & 3) << 6 | Ausrichtung`, Material)
  */
-export function applyRays(image: RayImage, sampleOffset: number, rayData: Uint8Array, sampleCount?: number): number {
+export function applyRays(
+  image: RayImage,
+  sampleOffset: number,
+  rayData: Uint8Array,
+  sampleCount?: number,
+  raw?: Uint8Array,
+): number {
   if (rayData.length === 0) return 0;
   const { width, height, rgba } = image;
   const pattern = samplePattern(width, height);
@@ -442,6 +453,12 @@ export function applyRays(image: RayImage, sampleOffset: number, rayData: Uint8A
     const ray = rays[j]!;
     // Zeile 0 der Strahlen ist unten
     const at = ((height - 1 - Math.floor(pixel / width)) * width + (pixel % width)) * 4;
+    if (raw) {
+      const to = (at / 4) * 3;
+      raw[to] = ray >> 18;
+      raw[to + 1] = (((ray >> 16) & 3) << 6) | ((ray >> 8) & MAX_ALIGNMENT);
+      raw[to + 2] = ray & 0xff;
+    }
     if (ray === SKY_RAY) {
       rgba[at] = SKY[0];
       rgba[at + 1] = SKY[1];

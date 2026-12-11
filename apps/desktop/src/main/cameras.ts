@@ -14,6 +14,7 @@ import type { Log } from '@rust-companion/core/log.js';
 import { printable } from '@rust-companion/core/rustplus/ports.js';
 import type { ServerLink } from '@rust-companion/core/servers.js';
 import type { ActionResult, CameraImage, CameraLive, CamerasState } from '../shared/api.js';
+import { CAMERA_VIEW_MODES, paintClear, RAY_BYTES, type CameraViewMode } from '../shared/camera-paint.js';
 import { applyRays, createRayImage, isComplete, shrink, validSize, type RayImage } from './camera-rays.js';
 import type { LinkState } from './link.js';
 import type { Store } from './settings.js';
@@ -59,6 +60,8 @@ const THUMB_PIXELS = 320 * 180;
 const THUMB_MS = 60_000;
 const THUMB_FILE_MAX = 16 + THUMB_PIXELS * 4;
 const LIST_KEY = 'desktopCameras';
+/** Gewählte Darstellung des Kamerabilds (RCP-0049): `klar` oder `original` */
+const VIEW_KEY = 'desktopCameraView';
 
 /** `AppCameraInfo.controlFlags` (Namen wie in rustplus.js) */
 export const CONTROL = { movement: 1, mouse: 2, sprintAndDuck: 4, fire: 8, reload: 16, crosshair: 32 } as const;
@@ -210,8 +213,11 @@ export interface DesktopCameras {
   /** Das Fenster `viewer` zeigt ab jetzt diese Kamera; eine andere Live-Ansicht (auch eines anderen Fensters) endet */
   open(viewer: string, relayId: string, id: string): ActionResult;
   close(viewer: string): void;
-  /** Stand und Bild für das Fenster; zählt zugleich als Lebenszeichen der Ansicht */
-  frame(viewer: string, since: number): CameraLive;
+  /**
+   * Stand und Bild für das Fenster; zählt zugleich als Lebenszeichen der Ansicht. Mit `view` (RCP-0049) kommen statt
+   * des fertigen Bildes die Strahlen (`rays`; die Oberfläche zeichnet selbst), und die Darstellung wird gemerkt.
+   */
+  frame(viewer: string, since: number, view?: CameraViewMode): CameraLive;
   input(viewer: string, dx: number, dy: number): ActionResult;
   /** Das Fenster ist sichtbar bzw. versteckt oder minimiert (dann ruht das Abo) */
   visible(viewer: string, on: boolean): void;
@@ -257,6 +263,12 @@ interface Sub {
   /** Verbindung (`connectionId`), über die abonniert wurde */
   conn: number;
   image: RayImage;
+  /** Die Strahlen desselben Bildes (3 Bytes je Bildpunkt, siehe `applyRays`), Grundlage der Darstellung „Klar“ */
+  rays: Uint8Array;
+  /** Reichweite der Kamera in Metern (`farPlane`): die Entfernungen der Strahlen sind Anteile davon */
+  far: number;
+  /** Tageszeit laut letztem Broadcast (`timeOfDay`: 0 Nacht, 1 Tag); `null`: nicht gemeldet */
+  day: number | null;
   /** `controlFlags` und daraus die erlaubte Steuerung; jedes Erneuern prüft sie neu */
   flags: number;
   /** Jeder Bildpunkt war einmal da: ab dann wird das Bild gezeigt und taugt als Vorschau */
@@ -363,11 +375,31 @@ export function createCameras(opts: {
     }
     return t ?? undefined;
   };
+  // ---- Darstellung (RCP-0049) ----
+  /** Vom Nutzer gewählte Darstellung; `undefined`, solange keine gemerkt ist (dann gilt in der Oberfläche „Klar“) */
+  const storedView = (): CameraViewMode | undefined => {
+    const v = store.read<unknown>(VIEW_KEY, null);
+    return CAMERA_VIEW_MODES.find((m) => m === v);
+  };
+  let view = storedView();
+  const setView = (next: CameraViewMode) => {
+    if (view === next || !CAMERA_VIEW_MODES.includes(next)) return;
+    view = next;
+    store.write(VIEW_KEY, next);
+  };
+  /** Bild für die Vorschau: in der gemerkten Darstellung (ohne gemerkte das Original, wie vor RCP-0049) */
+  const thumbImage = (s: Sub): RayImage => {
+    if (view !== 'klar') return s.image;
+    const { width, height } = s.image;
+    const painted = paintClear({ width, height, data: s.rays }, { scale: 1, day: s.day });
+    return { width, height, rgba: new Uint8Array(painted.rgba.buffer) };
+  };
+
   const keepThumb = (s: Sub) => {
     // erst ein ganzes Bild taugt als Vorschau
     if (s.lastAt === null || !s.ready || s.thumbAt === s.lastAt) return;
     if (!list(s.relayId).some((c) => c.id === s.id)) return;
-    const thumb = { image: shrink(s.image, THUMB_PIXELS), at: s.lastAt };
+    const thumb = { image: shrink(thumbImage(s), THUMB_PIXELS), at: s.lastAt };
     s.thumbAt = s.lastAt;
     if (thumbRelay === s.relayId) thumbs.set(s.id, thumb);
     opts.thumbs?.save(thumbKey(s.relayId, s.id), thumb);
@@ -570,6 +602,9 @@ export function createCameras(opts: {
       id: t.id,
       conn,
       image: createRayImage(width, height),
+      rays: new Uint8Array(width * height * RAY_BYTES),
+      far: info.farPlane,
+      day: null,
       flags,
       ready: false,
       bad: 0,
@@ -586,7 +621,10 @@ export function createCameras(opts: {
       timer: undefined,
       inputFailed: false,
     };
-    log('app', `Kamera abonniert (${width} × ${height}, Steuerung ${flags})`);
+    log(
+      'app',
+      `Kamera abonniert (${width} × ${height}, Steuerung ${flags}, Reichweite ${Math.round(info.farPlane)} m)`,
+    );
     opts.record?.({
       t: 'info',
       width,
@@ -744,6 +782,7 @@ export function createCameras(opts: {
             }))
           : [],
         max: CAMERA_LIMIT,
+        view: view ?? 'klar',
       };
     },
     add(relayId, id, name) {
@@ -825,13 +864,14 @@ export function createCameras(opts: {
       void sync();
       onChange();
     },
-    frame(viewer, since) {
+    frame(viewer, since, asked) {
+      if (asked !== undefined) setView(asked);
       const t = want;
       if (!t || t.viewer !== viewer) return IDLE;
       t.seenAt = now();
       void sync();
       const s = shownTo(viewer);
-      const base = {
+      const base: Omit<CameraLive, 'state' | 'text' | 'image'> = {
         id: t.id,
         lastAt: s?.lastAt ?? null,
         control: s ? { pan: s.controls.pan } : IDLE.control,
@@ -849,10 +889,27 @@ export function createCameras(opts: {
       }
       // Der Server schickt das Bild in Teilen: gezeigt wird es erst, wenn einmal alle Bildpunkte da waren
       const ready = s.lastAt !== null && s.ready;
+      const fresh = ready && s.lastAt !== null && seq > since;
+      // mit `asked` zeichnet die Oberfläche selbst: die Strahlen (3 statt 4 Bytes je Bildpunkt) statt des Bildes
       const image =
-        ready && s.lastAt !== null && seq > since
+        fresh && asked === undefined && s.lastAt !== null
           ? { width: s.image.width, height: s.image.height, data: s.image.rgba.slice(), at: s.lastAt }
           : null;
+      if (asked !== undefined) {
+        Object.assign(base, {
+          rays:
+            fresh && s.lastAt !== null
+              ? {
+                  width: s.image.width,
+                  height: s.image.height,
+                  data: s.rays.slice(),
+                  at: s.lastAt,
+                  far: s.far,
+                  day: s.day,
+                }
+              : null,
+        });
+      }
       if (s.bad >= BAD_RAYS_SHOWN) {
         return { ...base, state: 'stalled', text: 'Bilddaten nicht lesbar', image };
       }
@@ -946,7 +1003,7 @@ export function createCameras(opts: {
       }
       let written: number;
       try {
-        written = applyRays(s.image, sampleOffset, data, sampleCount);
+        written = applyRays(s.image, sampleOffset, data, sampleCount, s.rays);
       } catch (e) {
         // unlesbare Daten ändern das Bild nicht; je Abo steht es einmal im Log
         if (!s.badLogged) log('app', `Kamerabild nicht lesbar: ${printable(message(e), 120)}`);
@@ -960,6 +1017,9 @@ export function createCameras(opts: {
         const type = (e as { type?: unknown } | null)?.type;
         return type === 'Player' || type === 2;
       }).length;
+      // Tageszeit: wirkt nur auf den Himmel der Darstellung „Klar“
+      const day = optional(r.timeOfDay);
+      s.day = day === undefined ? null : Math.min(1, Math.max(0, day));
       if (written === 0) return;
       seq++;
       if (!s.ready) s.ready = isComplete(s.image);

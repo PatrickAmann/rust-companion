@@ -4,6 +4,8 @@ import {
   IconArrowLeft,
   IconArrowRight,
   IconArrowUp,
+  IconArrowsMaximize,
+  IconArrowsMinimize,
   IconChevronLeft,
   IconChevronRight,
   IconPencil,
@@ -12,8 +14,17 @@ import {
   IconVideo,
   IconX,
 } from '@tabler/icons-react';
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+} from 'react';
 import type { CameraSummary, CamerasState } from '../../shared/api.js';
+import { CAMERA_MATERIALS, skyColour, type CameraViewMode } from '../../shared/camera-paint.js';
 import { PAN_STEP, useCameraLive, useThumb, type CamerasHandle } from '../cameras.js';
 import { CLOCK, Notice, Skel, STAMP } from '../ui.js';
 
@@ -27,11 +38,18 @@ export function CameraStage(props: {
   cameras: CameraSummary[];
   id: string;
   onSelect: (id: string | undefined) => void;
+  /** Gemerkte Darstellung (RCP-0049); ohne Angabe „Klar“ */
+  view?: CameraViewMode;
 }) {
   const { cameras, id, onSelect } = props;
   const canvas = useRef<HTMLCanvasElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const live = useCameraLive(props.relayId, id, canvas);
+  // Darstellung: der Hauptprozess merkt sie sich mit der nächsten Frage nach dem Bild
+  const [view, setView] = useState<CameraViewMode>(props.view ?? 'klar');
+  /** Die Live-Ansicht füllt das Fenster der App (kein eigenes Fenster) */
+  const [full, setFull] = useState(false);
+  const [under, setUnder] = useState('');
+  const live = useCameraLive(props.relayId, id, canvas, view);
   const camera = cameras.find((c) => c.id === id);
   const { status } = live;
   const [dragging, setDragging] = useState(false);
@@ -49,7 +67,7 @@ export function CameraStage(props: {
   const pan = status?.control.pan ?? false;
   const onKey = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement) return;
-    if (e.key === 'Escape') return onSelect(undefined);
+    if (e.key === 'Escape') return full ? setFull(false) : onSelect(undefined);
     if (!pan) return;
     const step: Record<string, [number, number]> = {
       ArrowLeft: [-PAN_STEP, 0],
@@ -70,7 +88,13 @@ export function CameraStage(props: {
   };
   const onMove = (e: PointerEvent<HTMLCanvasElement>) => {
     if (dragging) live.drag(e.movementX, e.movementY);
+    const box = e.currentTarget.getBoundingClientRect();
+    if (box.width <= 0 || box.height <= 0) return;
+    setUnder(live.probe((e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height));
   };
+  const { scene } = live;
+  const ratio = scene ? scene.width / scene.height : 16 / 9;
+  const marks = view === 'klar' && status?.state === 'live' ? (scene?.players ?? []) : [];
 
   const tone = !status
     ? 'k'
@@ -89,13 +113,14 @@ export function CameraStage(props: {
 
   return (
     <div
-      className="panel camstage"
+      className={`panel camstage${full ? ' full' : ''}`}
       ref={panel}
       tabIndex={-1}
       onKeyDown={onKey}
       data-testid="camera-live"
       data-camera={id}
       data-state={status?.state ?? 'loading'}
+      data-view={view}
     >
       <div className="camhead">
         <div className="grow">
@@ -114,6 +139,40 @@ export function CameraStage(props: {
             )}
           </div>
         </div>
+        <div className="chips camviewmode" role="radiogroup" aria-label="Darstellung" data-testid="camera-view">
+          {(['klar', 'original'] as const).map((m) => (
+            <button
+              type="button"
+              key={m}
+              role="radio"
+              aria-checked={view === m}
+              className={`chip${view === m ? ' on' : ''}`}
+              data-testid={`camera-view-${m}`}
+              title={
+                m === 'klar'
+                  ? 'Tiefe, Konturen und Spieler hervorgehoben'
+                  : 'Bild wie von Rust+ vorgesehen: Farbe mal Ausrichtung'
+              }
+              onClick={() => setView(m)}
+            >
+              {m === 'klar' ? 'Klar' : 'Original'}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="btn sm"
+          aria-pressed={full}
+          data-testid="camera-full"
+          onClick={() => setFull(!full)}
+        >
+          {full ? (
+            <IconArrowsMinimize size={14} stroke={1.75} aria-hidden="true" />
+          ) : (
+            <IconArrowsMaximize size={14} stroke={1.75} aria-hidden="true" />
+          )}
+          {full ? 'Verkleinern' : 'Vollbild'}
+        </button>
         <button type="button" className="btn sm" data-testid="camera-live-close" onClick={() => onSelect(undefined)}>
           <IconX size={14} stroke={1.75} aria-hidden="true" />
           Schließen
@@ -136,7 +195,10 @@ export function CameraStage(props: {
           ))}
         </div>
       ) : null}
-      <div className={`camview${stale ? ' stale' : ''}${pan ? ' pan' : ''}${dragging ? ' dragging' : ''}`}>
+      <div
+        className={`camview${stale ? ' stale' : ''}${pan ? ' pan' : ''}${dragging ? ' dragging' : ''}`}
+        style={{ '--cam-ratio': String(ratio) } as CSSProperties}
+      >
         <canvas
           ref={canvas}
           width={160}
@@ -148,7 +210,23 @@ export function CameraStage(props: {
           onPointerMove={onMove}
           onPointerUp={() => setDragging(false)}
           onPointerCancel={() => setDragging(false)}
+          onPointerLeave={() => setUnder('')}
         />
+        {marks.map((p, i) => (
+          <div
+            key={i}
+            className={`camplayer${p.top < 0.12 ? ' low' : ''}`}
+            data-testid="camera-player"
+            style={{
+              left: `${p.left * 100}%`,
+              top: `${p.top * 100}%`,
+              width: `${p.width * 100}%`,
+              height: `${p.height * 100}%`,
+            }}
+          >
+            <span>{p.text ? `Spieler · ${p.text}` : 'Spieler'}</span>
+          </div>
+        ))}
         {live.hasImage ? null : (
           <div className="camwait" data-testid={status?.state === 'error' ? 'camera-error' : 'skeleton'}>
             {status?.state === 'error' || status?.state === 'offline' || status?.state === 'stalled' ? (
@@ -200,7 +278,26 @@ export function CameraStage(props: {
           {status?.state === 'live' && status.players !== null && status.players > 0
             ? `${status.players} Spieler im Blickfeld · `
             : ''}
-          Das Bild rechnet die App aus Rust+; Spieler und Bäume zeichnet es nicht ein.
+          Auflösung und Bildrate bestimmt der Server; Bäume liefert Rust+ getrennt, sie fehlen im Bild.
+        </span>
+      </div>
+      <div className="camlegend" data-testid="camera-legend">
+        {CAMERA_MATERIALS.map((m) => (
+          <span key={m.label} className="camkey">
+            <i style={{ background: `rgb(${(view === 'klar' ? m.klar : m.original).join(' ')})` }} />
+            {m.label}
+          </span>
+        ))}
+        <span className="camkey">
+          <i style={{ background: `rgb(${skyColour(view, 1).join(' ')})` }} />
+          Himmel
+        </span>
+        <span className="m grow camprobe" data-testid="camera-probe">
+          {under
+            ? `Unter dem Mauszeiger: ${under}`
+            : view === 'klar'
+              ? `Nah kräftig, fern blass${scene?.depth ? ` (abgestimmt auf ${scene.depth})` : ''}; Konturen an Tiefensprüngen.`
+              : 'Helligkeit nach Ausrichtung der Fläche zur Kamera; längs liegende Flächen sind schwarz.'}
         </span>
       </div>
     </div>

@@ -261,7 +261,13 @@ export function DevicesView(props: { relayId: string | undefined; name: string |
             </div>
           )}
           {liveId !== undefined && props.relayId !== undefined && cameras.data ? (
-            <CameraStage relayId={props.relayId} cameras={cameras.data.cameras} id={liveId} onSelect={select} />
+            <CameraStage
+              relayId={props.relayId}
+              cameras={cameras.data.cameras}
+              id={liveId}
+              onSelect={select}
+              view={cameras.data.view}
+            />
           ) : null}
           {!data ? (
             <div className="devgrid" aria-busy="true">

@@ -301,9 +301,11 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
   );
   ipc.handle(
     CHANNELS.cameraFrame,
-    viewing((viewer, since) =>
-      cams.frame(viewer, typeof since === 'number' && Number.isFinite(since) && since >= 0 ? since : 0),
-    ),
+    viewing((viewer, since, view) => {
+      const from = typeof since === 'number' && Number.isFinite(since) && since >= 0 ? since : 0;
+      // RCP-0049: mit einer bekannten Darstellung kommen die Strahlen statt des fertigen Bildes
+      return view === 'klar' || view === 'original' ? cams.frame(viewer, from, view) : cams.frame(viewer, from);
+    }),
   );
   ipc.handle(
     CHANNELS.cameraInput,

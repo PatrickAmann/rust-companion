@@ -1,6 +1,19 @@
 // Kameras des aktiven Servers in der Oberfläche (RCP-0036): Liste, Vorschaubilder, Live-Bild und Steuerung.
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import type { ActionResult, CameraImage, CameraLive, CamerasState } from '../shared/api.js';
+import type { ActionResult, CameraImage, CameraLive, CameraRays, CamerasState } from '../shared/api.js';
+import {
+  CAMERA_MATERIALS,
+  findPlayers,
+  metresOf,
+  metresText,
+  paintClear,
+  paintOriginal,
+  probeAt,
+  validField,
+  type CameraViewMode,
+  type ClearState,
+  type Painted,
+} from '../shared/camera-paint.js';
 import type { Notice } from './ui.js';
 import { onChangedReload } from './changed.js';
 
@@ -23,6 +36,68 @@ export function drawImage(canvas: HTMLCanvasElement | null, image: CameraImage):
   const pixels = new Uint8ClampedArray(image.width * image.height * 4);
   pixels.set(image.data.subarray(0, pixels.length));
   canvas.getContext('2d')?.putImageData(new ImageData(pixels, image.width, image.height), 0, 0);
+}
+
+/** Zeichnet ein fertig gerechnetes Bild (RCP-0049) in die Zeichenfläche; ihre Größe ist die des Bildes */
+function drawPainted(canvas: HTMLCanvasElement | null, image: Painted): void {
+  if (!canvas) return;
+  if (canvas.width !== image.width) canvas.width = image.width;
+  if (canvas.height !== image.height) canvas.height = image.height;
+  const pixels = new Uint8ClampedArray(image.width * image.height * 4);
+  pixels.set(image.rgba);
+  canvas.getContext('2d')?.putImageData(new ImageData(pixels, image.width, image.height), 0, 0);
+}
+
+/** Ein Spieler im Bild: Lage als Anteil des Bildes (0 bis 1) und Entfernung in Worten (leer ohne Reichweite) */
+export interface PlayerMark {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  text: string;
+}
+
+/** Was die Darstellung „Klar“ zusätzlich zum Bild weiß */
+export interface LiveScene {
+  /** Maße des Kamerabilds (Bildpunkte der Kamera) */
+  width: number;
+  height: number;
+  players: PlayerMark[];
+  /** Spanne der Tiefe, auf die das Bild abgestimmt ist, in Worten; leer ohne Reichweite */
+  depth: string;
+}
+
+/**
+ * Zeichnet die Strahlen in der gewählten Darstellung und liest für „Klar“ die Spieler aus. Namen kennt das Bild
+ * nicht; gemeldet werden nur Lage und Entfernung.
+ */
+function render(
+  canvas: HTMLCanvasElement | null,
+  rays: CameraRays,
+  view: CameraViewMode,
+  state: ClearState | undefined,
+): LiveScene {
+  const scene: LiveScene = { width: rays.width, height: rays.height, players: [], depth: '' };
+  if (view === 'original') {
+    drawPainted(canvas, paintOriginal(rays));
+    return scene;
+  }
+  const painted = paintClear(rays, { day: rays.day, state });
+  drawPainted(canvas, painted);
+  const near = metresOf(painted.nearSteps, rays.far);
+  const far = metresOf(painted.farSteps, rays.far);
+  if (near !== null && far !== null) scene.depth = `${metresText(near)} bis ${metresText(far)}`;
+  scene.players = findPlayers(rays).map((b) => {
+    const metres = metresOf(b.steps, rays.far);
+    return {
+      left: b.x / rays.width,
+      top: b.y / rays.height,
+      width: b.width / rays.width,
+      height: b.height / rays.height,
+      text: metres === null ? '' : metresText(metres),
+    };
+  });
+  return scene;
 }
 
 export interface CamerasHandle {
@@ -131,6 +206,10 @@ export interface LiveHandle {
   pan: (dx: number, dy: number) => void;
   /** Schwenkt um gezogene Bildschirmpixel */
   drag: (px: number, py: number) => void;
+  /** Maße, Spieler und Tiefe des gezeigten Bildes (RCP-0049); `undefined` ohne Bild */
+  scene: LiveScene | undefined;
+  /** Was an der Stelle (Anteile des Bildes, 0 bis 1) liegt, in Worten: Entfernung und Material; leer ohne Bild */
+  probe: (fx: number, fy: number) => string;
 }
 
 /**
@@ -141,7 +220,31 @@ export function useCameraLive(
   relayId: string | undefined,
   id: string | undefined,
   canvas: RefObject<HTMLCanvasElement | null>,
+  view: CameraViewMode = 'klar',
 ): LiveHandle {
+  const [scene, setScene] = useState<LiveScene>();
+  /** Letzte Strahlen und die geglättete Tiefenspanne dieser Ansicht */
+  const last = useRef<CameraRays | undefined>(undefined);
+  const range = useRef<ClearState | undefined>(undefined);
+  const viewRef = useRef(view);
+  const sceneKey = useRef('');
+  const show = useCallback(
+    (rays: CameraRays, smooth: boolean) => {
+      if (!smooth) range.current = undefined;
+      range.current ??= { near: Number.NaN, far: Number.NaN };
+      const next = render(canvas.current, rays, viewRef.current, range.current);
+      const key = JSON.stringify(next);
+      if (key === sceneKey.current) return;
+      sceneKey.current = key;
+      setScene(next);
+    },
+    [canvas],
+  );
+  // Wechsel der Darstellung: das vorhandene Bild sofort neu zeichnen
+  useEffect(() => {
+    viewRef.current = view;
+    if (last.current) show(last.current, false);
+  }, [view, show]);
   const [status, setStatus] = useState<LiveStatus>();
   const [hasImage, setHasImage] = useState(false);
   const [ended, setEnded] = useState(false);
@@ -152,6 +255,10 @@ export function useCameraLive(
     setHasImage(false);
     setEnded(false);
     pending.current = { dx: 0, dy: 0 };
+    last.current = undefined;
+    range.current = undefined;
+    sceneKey.current = '';
+    setScene(undefined);
     if (relayId === undefined || id === undefined) return;
     let alive = true;
     let since = 0;
@@ -169,12 +276,15 @@ export function useCameraLive(
       if (!alive || asking || !opened || document.visibilityState !== 'visible') return;
       asking = true;
       try {
-        const f = await window.rc.cameraFrame(since);
+        const f = await window.rc.cameraFrame(since, viewRef.current);
         if (!alive) return;
         if (f.id !== id) return setEnded(true);
-        if (f.image) {
+        // die Strahlen kommen vom Hauptprozess; was nicht zu den Maßen passt, wird nicht gezeichnet
+        if (f.rays && validField(f.rays)) {
           since = f.seq;
-          drawImage(canvas.current, f.image);
+          const first = last.current === undefined;
+          last.current = f.rays;
+          show(f.rays, !first);
           setHasImage(true);
         }
         const next = `${f.state}|${f.text}|${f.control.pan}|${f.note ?? ''}|${f.players}`;
@@ -208,11 +318,22 @@ export function useCameraLive(
       clearInterval(inputs);
       void window.rc.closeCamera().catch(() => {});
     };
-  }, [relayId, id, canvas]);
+  }, [relayId, id, canvas, show]);
+
+  const probe = useCallback((fx: number, fy: number): string => {
+    const rays = last.current;
+    if (!rays) return '';
+    const hit = probeAt(rays, Math.floor(fx * rays.width), Math.floor(fy * rays.height));
+    if (!hit) return '';
+    if (hit.sky) return 'Himmel';
+    const metres = metresOf(hit.steps, rays.far);
+    const label = CAMERA_MATERIALS[hit.material]?.label ?? '';
+    return metres === null ? label : `${metresText(metres)} · ${label}`;
+  }, []);
 
   const pan = useCallback((dx: number, dy: number) => {
     pending.current = { dx: pending.current.dx + dx, dy: pending.current.dy + dy };
   }, []);
   const drag = useCallback((px: number, py: number) => pan(px * DRAG_SCALE, -py * DRAG_SCALE), [pan]);
-  return { status, hasImage, ended, pan, drag };
+  return { status, hasImage, ended, pan, drag, scene, probe };
 }

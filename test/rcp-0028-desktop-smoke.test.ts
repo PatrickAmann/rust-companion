@@ -382,14 +382,49 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor('!!document.querySelector("[data-testid=camera-live]")', 'Live-Ansicht');
       await cdp.waitFor(liveIs('PROBE1', 'live'), 'Kamera live');
       const full = 160 * 90;
-      await cdp.waitFor(
-        `(() => { const c = document.querySelector("[data-testid=camera-canvas]"); const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] === 255) n++; return n === ${full}; })()`,
-        'ganzes Kamerabild',
-      );
+      // RCP-0049: Darstellung „Klar“ ist der Standard; das Bild 160 × 90 wird vierfach vergrößert gezeichnet
+      const whole = (width: number, height: number) =>
+        `(() => { const c = document.querySelector("[data-testid=camera-canvas]"); if (c.width !== ${width} || c.height !== ${height}) return false; const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] === 255) n++; return n === ${width * height}; })()`;
+      await cdp.waitFor(whole(640, 360), 'ganzes Kamerabild');
+      expect(await cdp.eval('document.querySelector("[data-testid=camera-live]").dataset.view')).toBe('klar');
       const picture = await pixels('[data-testid=camera-canvas]');
-      expect(picture).toMatchObject({ width: 160, height: 90, set: full });
-      // Himmel, Bodenkacheln in mehreren Helligkeiten, Pfeiler
+      expect(picture).toMatchObject({ width: 640, height: 360, set: 640 * 360 });
+      // Innenraum: Wände, Boden, Kiste, Tür, Spieler, jeweils mit Tiefe
       expect(picture.colours).toBeGreaterThan(10);
+      // im Original wäre über die Hälfte schwarz (Wände längs zum Blick); in „Klar“ fast nichts
+      const dark = () =>
+        cdp.eval<number>(
+          '(() => { const c = document.querySelector("[data-testid=camera-canvas]"); const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] < 40) n++; return n / (d.length / 4); })()',
+        );
+      expect(await dark()).toBeLessThan(0.03);
+      // der Spieler (Material 7) ist markiert, mit Entfernung und ohne Namen
+      await cdp.waitFor('document.querySelectorAll("[data-testid=camera-player]").length === 1', 'Spieler markiert');
+      expect(await text('[data-testid=camera-player]')).toMatch(/^Spieler · \d(,5)? m$/);
+      // Legende: acht Materialien und Himmel
+      expect(await cdp.eval('document.querySelectorAll("[data-testid=camera-legend] .camkey").length')).toBe(9);
+      expect(await text('[data-testid=camera-legend]')).toContain('Metall');
+      expect(await text('[data-testid=camera-probe]')).toMatch(/abgestimmt auf .* m bis .* m/);
+      await shot('kamera-klar');
+      // Vollbild im Fenster der App und zurück
+      await cdp.eval('document.querySelector("[data-testid=camera-full]").click()');
+      await cdp.waitFor('document.querySelector("[data-testid=camera-live]").classList.contains("full")', 'Vollbild');
+      await shot('kamera-vollbild');
+      await cdp.eval('document.querySelector("[data-testid=camera-full]").click()');
+      await cdp.waitFor(
+        '!document.querySelector("[data-testid=camera-live]").classList.contains("full")',
+        'kein Vollbild',
+      );
+      // Umschalter: „Original“ zeigt das bisherige Bild in der Größe der Kamera, ohne Marken; gemerkt wird es auch
+      await cdp.eval('document.querySelector("[data-testid=camera-view-original]").click()');
+      await cdp.waitFor(whole(160, 90), 'Original-Bild');
+      expect(await dark()).toBeGreaterThan(0.4);
+      expect(await cdp.eval('document.querySelectorAll("[data-testid=camera-player]").length')).toBe(0);
+      await cdp.waitFor('window.rc.cameras().then((c) => c.view === "original")', 'Darstellung gemerkt');
+      expect(await text('[data-testid=camera-probe]')).toContain('längs liegende Flächen sind schwarz');
+      await shot('kamera-original');
+      await cdp.eval('document.querySelector("[data-testid=camera-view-klar]").click()');
+      await cdp.waitFor(whole(640, 360), 'wieder Klar');
+      await cdp.waitFor('window.rc.cameras().then((c) => c.view === "klar")', 'Klar gemerkt');
       expect(await text('[data-testid=camera-live-name]')).toBe('Tor <b>Nord</b>');
       expect(await text('[data-testid=camera-live-state]')).toMatch(/Kennung PROBE1 · ● live/);
       expect(await text('[data-testid=camera-note]')).toContain('Feste Kamera');
@@ -404,7 +439,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       // RCP-0040: die App verlangt Version 1 (das Probe-Relay lehnt wie ein echter Server alles darunter ab);
       // die Baum-Zellen kamen einmal und zählen nicht ins Bild
       expect(await camState()).toMatchObject({ version: 1, outdated: 0, knownTreeCells: 0, trees: 1 });
-      // das Bild bewegt sich (der Pfeiler wandert)
+      // das Bild bewegt sich (der Spieler geht hin und her)
       const snap = () =>
         cdp.eval<string>(
           '(() => { const c = document.querySelector("[data-testid=camera-canvas]"); return Array.from(c.getContext("2d").getImageData(0, 0, c.width, c.height).data).join(); })()',

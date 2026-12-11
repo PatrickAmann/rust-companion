@@ -15,6 +15,7 @@ import {
 } from '@rust-companion/core/rustplus/ports.js';
 import { packRay, samplePattern, SKY_RAY } from './camera-rays.js';
 import { encodeRays, sampleScene } from './camera-rays-encode.js';
+import { SCENE_FAR, SCENE_FOV, sceneRay } from './camera-scene.js';
 import { probeMapImage } from './probe-image.js';
 import type { ReleaseSource } from './update.js';
 
@@ -63,6 +64,8 @@ export const FAKE_DEVICES = [
  */
 export const FAKE_CAMERAS: Record<string, number> = { PROBE1: 0, PROBEPTZ: 2 | 8, PROBETURM: 2 | 8 | 16 | 32 };
 export const FAKE_CAMERA_SIZE = { width: 160, height: 90 };
+/** Diese Probe-Kamera zeigt die gestellte Innenraum-Szene aus `camera-scene.ts` (RCP-0049) */
+export const FAKE_INDOOR_CAMERA = 'PROBE1';
 /** Abstand der Probe-Broadcasts und Anteil des Abtastkreises je Broadcast (ein ganzes Bild in rund 0,7 s) */
 const FAKE_RAYS_MS = 120;
 const FAKE_RAYS_PARTS = 6;
@@ -418,11 +421,17 @@ export async function createFakePorts(
         const count = Math.ceil(pattern.cycleLength / FAKE_RAYS_PARTS);
         const t = now();
         const sampleOffset = offset;
-        const samples = sampleScene(pattern, sampleOffset, count, (x, y) => probeRay(x, y, t, cam.pan, cam.zoom));
+        // RCP-0049: die feste Probe-Kamera hängt in einem Innenraum (Wände längs zum Blick, Kiste, ein Spieler)
+        const indoor = cam.active === FAKE_INDOOR_CAMERA;
+        const samples = sampleScene(pattern, sampleOffset, count, (x, y) =>
+          indoor ? sceneRay(x, y, pattern.width, pattern.height, t) : probeRay(x, y, t, cam.pan, cam.zoom),
+        );
         offset = (offset + count) % pattern.cycleLength;
         self.broadcast({
           cameraRays: {
-            verticalFov: 65,
+            verticalFov: SCENE_FOV,
+            // bei Nacht aufgenommen: die Strahlen sind davon unabhängig, nur der Himmel wird dunkel
+            ...(indoor ? { timeOfDay: 0 } : {}),
             sampleOffset,
             sampleCount: count,
             sampleJitter: 0,
@@ -541,7 +550,7 @@ export async function createFakePorts(
               cameraSubscribeInfo: {
                 ...FAKE_CAMERA_SIZE,
                 nearPlane: 0.1,
-                farPlane: 250,
+                farPlane: SCENE_FAR,
                 controlFlags: flags,
                 // der Server gewährt höchstens, was er kann (ohne Rust-Premium: 1)
                 version: Math.min(version, FAKE_CAMERA_VERSION),

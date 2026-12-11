@@ -9,6 +9,7 @@ import type {
 } from './automation.js';
 import type { BaseCodeInput, BaseCodeSecret, BaseContext, BaseInput, BaseResult, BasesState } from './bases.js';
 import type { MapItem, MapItemInput } from './mapitems.js';
+import type { CameraViewMode } from './camera-paint.js';
 
 export interface AppInfo {
   version: string;
@@ -318,7 +319,7 @@ export interface DesktopApi {
    * Stand der Live-Ansicht und, wenn neuer als `since`, das Bild. Die Oberfläche fragt in kurzem Takt, solange die
    * Ansicht sichtbar ist; bleibt die Frage einige Sekunden aus, bestellt der Hauptprozess das Abo ab.
    */
-  cameraFrame(since: number): Promise<CameraLive>;
+  cameraFrame(since: number, view?: CameraViewMode): Promise<CameraLive>;
   /** Schwenkt die gezeigte Kamera (Mausbewegung in Einheiten von Rust+; rechts und oben positiv) */
   cameraInput(dx: number, dy: number): Promise<ActionResult>;
   /** Automatische Erkennung des aktiven Servers: Einstellung und Stand */
@@ -1011,6 +1012,24 @@ export interface CamerasState {
   cameras: CameraSummary[];
   /** Höchstzahl an Kameras je Server */
   max: number;
+  /** Gemerkte Darstellung des Kamerabilds (RCP-0049); ohne gemerkte `klar` */
+  view: CameraViewMode;
+}
+
+/**
+ * Strahlen eines ganzen Kamerabilds (RCP-0049): 3 Bytes je Bildpunkt, Zeile 0 oben (`RayField` in
+ * `camera-paint.ts`); daraus zeichnet die Oberfläche das Bild in der gewählten Darstellung.
+ */
+export interface CameraRays {
+  width: number;
+  height: number;
+  data: Uint8Array;
+  /** Zeitpunkt des Bildes (ms seit Epoche) */
+  at: number;
+  /** Reichweite der Kamera in Metern (`farPlane`); die Entfernung eines Strahls ist ein Anteil davon */
+  far: number;
+  /** Tageszeit laut Server (0 Nacht, 1 Tag); `null`: nicht gemeldet */
+  day: number | null;
 }
 
 /** Ein Kamerabild als RGBA-Bytes (Zeile 0 oben); kommt als Bytes über die Brücke, nicht als Text */
@@ -1045,6 +1064,11 @@ export interface CameraLive {
   seq: number;
   /** Das Bild, wenn es neuer ist als der Stand `since` der Anfrage; sonst `null` */
   image: CameraImage | null;
+  /**
+   * Nur wenn `cameraFrame` mit einer Darstellung gefragt wurde (RCP-0049): statt `image` die Strahlen des Bildes,
+   * wenn es neuer ist als `since`; sonst `null`
+   */
+  rays?: CameraRays | null;
 }
 
 // --- Spieler und Tracker über Battlemetrics (RCP-0041) ---
