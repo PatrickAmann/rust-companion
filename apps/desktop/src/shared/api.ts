@@ -70,7 +70,7 @@ export type FightsScope = 'players' | 'env' | 'all';
 export const FIGHTS_SCOPES: readonly FightsScope[] = ['players', 'env', 'all'];
 
 /** Kategorie einer Umweltquelle (RCP-0050) */
-export type FightEnvCategory = 'trap' | 'animal' | 'npc' | 'fire' | 'other';
+export type FightEnvCategory = 'trap' | 'npc' | 'other';
 
 /** Umweltquelle: technische Bezeichnung des Spiels, lesbarer Name, Kategorie */
 export interface FightSource {

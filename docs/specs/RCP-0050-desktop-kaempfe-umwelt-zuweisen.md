@@ -110,3 +110,16 @@ Siehe Abschlussbericht des Auftrags (Format, Lint, Typen, Build, volle Suite, Su
 - **Umwelt-Treffer in alten Daten:** was die App vor dem Update gelesen hat und nicht mehr im Log steht, bleibt ohne Umwelt (Festlegung 5).
 - **Kills an Tieren und NPCs** zählen nur, wenn das Kampf-Log `killed` an meinem Treffer zeigt; ob das Spiel das für Tiere und NPCs schreibt, ist nicht geprüft.
 - Die Ansicht und der Rauchtest liefen nur unter Linux (Xvfb), nicht unter Windows.
+
+## Nachtrag 2026-12-12: Umwelt nur noch NPCs, Fallen und Geschütze
+
+Auftrag des Nutzers: „Bei Umwelt bitte lediglich behalten: Jegliche Art von NPCs wie Bradley/Heli/Cargoheli/Scientists, Shotgun Traps, Auto Turrets, Sam Sites, Outpost etc turrets. Tiere und jegliche anderen Entities entfernen.“
+
+Das ersetzt Abschnitt A, Festlegung 2 und die Punkte zu Tieren, Feuer und „Sonstiges“ oben:
+
+- `envSource` kennt nur noch die Kategorien Falle (`trap`: Geschützturm, Selbstschussanlage, SAM-Stellung, Geschütze der Monumente) und NPC (`npc`: Bradley, Hubschrauber, Chinook, Wissenschaftler, Tunnelbewohner, sonstige NPCs). Alles andere ist keine Umweltquelle und wird nicht gespeichert: Tiere, Feuer (auch `fireball_…` mit einem Verursacher im Namen), unbekannte Bezeichner.
+- Belegt am echten Log sind weiter nur `autoturret_deployed`, `industrial_autoturret_deployed`, `guntrap.deployed`, `bradleyapc`, `scientistnpc_bradley`. Für den Rest gelten Muster (`ENV_PATTERNS` in `shared/fights.ts`: `autoturret`, `guntrap`, `sam_site`/`samsite`, `sentry`, `bradley`, `patrolheli`/`patrol_heli`, `ch47`, `scientist`, `dweller`, `npc` als eigener Wortteil). **Diese Muster sind nach den Prefab-Namen des Spiels angesetzt und am Kampf-Log nicht belegt**; passt ein echter Bezeichner nicht, fehlt die Quelle, bis er eingetragen ist.
+- Die Regel für Objekte (`OBJECT_HP`) entfällt: ohne „Sonstiges“ gibt es nichts mehr, was sie aussortieren müsste.
+- Bestand: Treffer von Tieren und Feuer, die vor dieser Änderung gespeichert wurden, bleiben in `fight_hits` liegen, erscheinen aber nicht mehr (beim Lesen übersprungen); „Kampf-Daten löschen“ und die Aufbewahrung räumen sie ab.
+- Unverändert: `You died: killed by entity` bleibt ein Tod unter „Umwelt“ (das Spiel nennt die Quelle nicht; steht ein passender Kampf mit einer Falle oder einem NPC daneben, wird er zugeordnet). Darunter fällt auch ein Tod durch ein Tier, falls das Spiel ihn so meldet (nicht geprüft).
+- Probe-Modus: `probe('fight', 'env')` schreibt Geschützturm, Wissenschaftler (Bradley), einen Wolf (zählt nicht), ein Bauteil und einen unbekannten Spieler.

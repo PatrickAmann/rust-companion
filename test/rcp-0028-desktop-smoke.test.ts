@@ -1098,7 +1098,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await cdp.eval('window.rc.tracker().then((t) => t.tracked)')).toBe(0);
       await shots(cdp, 'kaempfe-tracken');
 
-      // RCP-0050: Fallen, Tiere, NPCs unter „Umwelt“; einem Unbekannten einen Namen zuweisen und wieder aufheben
+      // RCP-0050: Fallen, Geschütze, NPCs unter „Umwelt“ (Tiere zählen nicht); einem Unbekannten einen Namen zuweisen und wieder aufheben
       await nav('fights');
       await cdp.waitFor('document.querySelectorAll("[data-testid=fight]").length === 2', 'Kämpfe wieder da');
       expect(await cdp.eval('window.rc.probe("fight", "env")')).toBe(true);
@@ -1111,9 +1111,10 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor('!!document.querySelector("[data-testid=fight-sources]")', 'Umwelt');
       expect(
         await cdp.eval('[...document.querySelectorAll("[data-testid=fight-who]")].map((e) => e.innerText)'),
-      ).toEqual(['Wolf', 'Geschützturm']);
+      ).toEqual(['Wissenschaftler (Bradley)', 'Geschützturm']);
       expect(await text('[data-testid=fight-sources]')).toContain('Geschützturm');
-      expect(await text('[data-testid=fight-sources]')).toContain('Tier');
+      expect(await text('[data-testid=fight-sources]')).toContain('NPC');
+      expect(await text('[data-testid=fight-sources]')).not.toContain('Wolf');
       expect(await count('[data-testid=fight-opponents]')).toBe(0);
       expect(await text('[data-testid=fights-tile-kills]')).toContain('Erlegt');
       await shots(cdp, 'kaempfe-umwelt');

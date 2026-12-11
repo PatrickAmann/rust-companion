@@ -90,26 +90,37 @@ export const ZONE_LABELS: Record<FightZoneId, string> = {
   other: 'Sonstige',
 };
 
-// Umweltquellen (RCP-0050): Gegenseiten im Kampf-Log, die kein Spieler sind. Eigene Namen und feste Kategorien haben
-// nur die Bezeichner, die am echten Log vom 2026-12-11 vorkamen; für anderes gelten zwei belegbare Muster, sonst
-// „Sonstiges“ mit dem bereinigten Rohnamen. Keine Liste aus dem Gedächtnis.
+// Umweltquellen (RCP-0050): Gegenseiten im Kampf-Log, die kein Spieler sind. Gezählt werden nur NPCs (Bradley,
+// Hubschrauber, Wissenschaftler …), Selbstschussanlagen, Geschütztürme, SAM-Stellungen und die Geschütze der
+// Monumente. Tiere, Feuer und alles Übrige zählen nicht (Festlegung des Nutzers vom 2026-12-12). Eigene Namen haben
+// die Bezeichner, die am echten Log vom 2026-12-11 vorkamen; die Muster darunter sind nach den Prefab-Namen des
+// Spiels angesetzt und am Log noch nicht belegt.
 
 export const ENV_SOURCES: Record<string, { label: string; category: FightEnvCategory }> = {
   autoturret_deployed: { label: 'Geschützturm', category: 'trap' },
   industrial_autoturret_deployed: { label: 'Industrie-Geschützturm', category: 'trap' },
   'guntrap.deployed': { label: 'Selbstschussanlage', category: 'trap' },
-  wolf2: { label: 'Wolf', category: 'animal' },
   bradleyapc: { label: 'Bradley', category: 'npc' },
   scientistnpc_bradley: { label: 'Wissenschaftler (Bradley)', category: 'npc' },
-  oilfireballsmall: { label: 'Feuer (Öl)', category: 'fire' },
-  fireball_small_shotgun: { label: 'Feuer (Brandschrot)', category: 'fire' },
 };
+
+/** Muster für nicht belegte Bezeichner, in dieser Reihenfolge; was auf keines passt, ist keine Umweltquelle */
+const ENV_PATTERNS: [RegExp, string, FightEnvCategory][] = [
+  [/autoturret/, 'Geschützturm', 'trap'],
+  [/guntrap/, 'Selbstschussanlage', 'trap'],
+  [/sam_?site/, 'SAM-Stellung', 'trap'],
+  [/sentry/, 'Geschütz (Monument)', 'trap'],
+  [/bradley/, 'Bradley', 'npc'],
+  [/patrol_?heli/, 'Patrouillenhubschrauber', 'npc'],
+  [/ch47/, 'Chinook', 'npc'],
+  [/scientist/, 'Wissenschaftler', 'npc'],
+  [/dweller/, 'Tunnelbewohner', 'npc'],
+  [/(?:^|[._-])npc|npc(?:$|[._-])/, 'NPC', 'npc'],
+];
 
 export const ENV_CATEGORY_LABELS: Record<FightEnvCategory, string> = {
   trap: 'Falle',
-  animal: 'Tier',
   npc: 'NPC',
-  fire: 'Feuer',
   other: 'Sonstiges',
 };
 
@@ -128,18 +139,19 @@ export function isBuildingPart(token: string): boolean {
 }
 
 /**
- * Quelle zu einem Bezeichner, der weder `you` noch ein Spieler noch `N/A` ist: die belegte Tabelle, dann die Muster
- * (Präfix `scientistnpc` → NPC, Wortteil `fire` → Feuer), sonst „Sonstiges“. `undefined`: kein Gegner (leer, `N/A`,
- * `you`, Spieler, Bauteil).
+ * Quelle zu einem Bezeichner, der weder `you` noch ein Spieler noch `N/A` ist: die belegte Tabelle, dann die Muster.
+ * `undefined`: zählt nicht (leer, `N/A`, `you`, Spieler, Bauteil, Tier, Feuer, alles Unbekannte). `entity` ist nur die
+ * Quelle der Todesmeldung `killed by entity`.
  */
 export function envSource(token: string): FightSource | undefined {
   if (!token || token === NONE || token === 'you' || isPlayerToken(token) || isBuildingPart(token)) return undefined;
   if (token === ENTITY_SOURCE) return { id: token, label: CAUSES['killed by entity']!, category: 'other' };
   const known = ENV_SOURCES[token];
   if (known) return { id: token, ...known };
-  if (token.startsWith('scientistnpc')) return { id: token, label: 'Wissenschaftler', category: 'npc' };
-  if (token.includes('fire')) return { id: token, label: 'Feuer', category: 'fire' };
-  return { id: token, label: tidy(token) || token, category: 'other' };
+  // Feuer nennt oft seinen Verursacher im Namen (`fireball_small_shotgun`): nie eine Quelle
+  if (token.includes('fire')) return undefined;
+  for (const [re, label, category] of ENV_PATTERNS) if (re.test(token)) return { id: token, label, category };
+  return undefined;
 }
 
 /** Am Log belegte Todesmeldungen ohne Spieler → Quelle (`undefined`: unbekannte Todesart) */

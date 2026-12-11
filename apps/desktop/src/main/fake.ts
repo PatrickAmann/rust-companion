@@ -935,12 +935,14 @@ export function createFakeRustLog(): { lines(kind: 'start' | 'death' | 'log' | '
         );
       }
       if (kind === 'env') {
-        // RCP-0050: Geschützturm und Wolf auf mich, ein erlegter Wolf, ein Bauteil und ein unbekannter Spieler
+        // RCP-0050: Geschützturm und Wissenschaftler auf mich, ein erlegter Wissenschaftler, ein Wolf, ein Bauteil und ein unbekannter Spieler
         return table(now, [
           [48, 'autoturret_deployed', 'you', 'python.entity', 'N/A', 'generic', '10.9m', '56.6', '36.5', ''],
           [46.5, 'autoturret_deployed', 'you', 'python.entity', 'N/A', 'generic', '10.9m', '36.5', '20.1', ''],
-          [40, 'wolf2', 'you', 'N/A', 'N/A', 'leg', '1.2m', '20.1', '12.0', ''],
-          [39.2, 'you', 'wolf2', 'mp5.entity', 'pistolbullet', 'head', '2.0m', '45.0', '0.0', 'killed'],
+          [40, 'scientistnpc_bradley', 'you', 'N/A', 'N/A', 'leg', '1.2m', '20.1', '12.0', ''],
+          [39.2, 'you', 'scientistnpc_bradley', 'mp5.entity', 'pistolbullet', 'head', '2.0m', '45.0', '0.0', 'killed'],
+          // ein Tier: zählt nicht
+          [39, 'wolf2', 'you', 'N/A', 'N/A', 'leg', '1.2m', '12.0', '11.0', ''],
           [
             38,
             'you',

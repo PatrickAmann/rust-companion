@@ -3,11 +3,9 @@
 // hier immer als Text.
 import {
   IconBolt,
-  IconFlame,
   IconHelpCircle,
   IconInfoCircle,
   IconMap2,
-  IconPaw,
   IconRadar,
   IconRobot,
   IconServer2,
@@ -49,7 +47,7 @@ const PERIODS: { id: FightsPeriod; label: string; title: string }[] = [
 ];
 const SCOPES: { id: FightsScope; label: string; title: string }[] = [
   { id: 'players', label: 'Spieler', title: 'Kämpfe mit anderen Spielern' },
-  { id: 'env', label: 'Umwelt', title: 'Fallen, Geschütze, Tiere, NPCs und Feuer' },
+  { id: 'env', label: 'Umwelt', title: 'Fallen, Geschütze und NPCs' },
   { id: 'all', label: 'Alle', title: 'Spieler und Umwelt zusammen' },
 ];
 /** Länge eines frei eingegebenen Namens (wie `ASSIGN_NAME_MAX` im Hauptprozess) */
@@ -135,11 +133,9 @@ function Hits(props: { fight: FightSummary; data: FightHits | null | undefined }
   );
 }
 
-const CATEGORY_ICONS: Record<FightEnvCategory, typeof IconPaw> = {
+const CATEGORY_ICONS: Record<FightEnvCategory, typeof IconBolt> = {
   trap: IconBolt,
-  animal: IconPaw,
   npc: IconRobot,
-  fire: IconFlame,
   other: IconHelpCircle,
 };
 
@@ -407,7 +403,7 @@ function Opponents(props: {
 }
 
 function Sources(props: { list: FightSourceRow[] }) {
-  if (props.list.length === 0) return <div className="k">Noch keine Fallen, Tiere oder NPCs im Log.</div>;
+  if (props.list.length === 0) return <div className="k">Noch keine Fallen, Geschütze oder NPCs im Log.</div>;
   return (
     <table className="tbl ftbl" data-testid="fight-sources">
       <thead>
@@ -824,8 +820,8 @@ export function FightsView(props: {
           nur im Log, wenn du im Spiel <code>combatlog</code> in die Konsole (F1) tippst. Tipp: einmalig{' '}
           <code>bind f6 combatlog</code> eingeben, dann genügt nach einem Kampf ein Tastendruck. Das Spiel zeigt je
           Aufruf die letzten 30 Einträge, frühestens rund 15 s nach dem Treffer. Die App liest nur mit und gibt nichts
-          ins Spiel ein. Fallen, Geschütze, Tiere, NPCs und Feuer zählt sie ebenfalls mit; sie stehen unter{' '}
-          <b>„Umwelt“</b>, damit sie K/D und Kopftreffer unter „Spieler“ nicht verfälschen.
+          ins Spiel ein. Fallen, Geschütze und NPCs zählt sie ebenfalls mit; sie stehen unter <b>„Umwelt“</b>, damit sie
+          K/D und Kopftreffer unter „Spieler“ nicht verfälschen.
           {data && data.from === null && data.period === 'wipe'
             ? ' Die Wipe-Zeit des Servers kennt die App noch nicht (sie kommt mit der Verbindung): gezeigt wird alles Gespeicherte.'
             : ''}
@@ -840,7 +836,7 @@ export function FightsView(props: {
             'deaths',
             'Tode',
             t ? String(t.deaths) : '',
-            t ? (t.deaths === 0 ? 'keine erfasst' : 'durch Fallen, Tiere, NPCs') : '',
+            t ? (t.deaths === 0 ? 'keine erfasst' : 'durch Fallen, Geschütze, NPCs') : '',
           )}
           {tile('kills', 'Erlegt', t ? String(t.kills) : '', 'nur nach combatlog')}
           {tile('taken', 'Schaden kassiert', t ? whole(t.taken) : '', t ? `${t.hitsIn} Treffer auf dich` : '')}
@@ -849,7 +845,7 @@ export function FightsView(props: {
             'sources',
             'Quellen',
             data ? String(data.sources.length) : '',
-            data ? (data.sources.length > 0 ? 'Fallen, Tiere, NPCs, Feuer' : 'noch keine') : '',
+            data ? (data.sources.length > 0 ? 'Fallen, Geschütze, NPCs' : 'noch keine') : '',
           )}
         </div>
       ) : (
@@ -876,7 +872,7 @@ export function FightsView(props: {
             'kd',
             'K/D',
             t ? (t.deaths > 0 ? ONE.format(t.kills / t.deaths) : '–') : '',
-            scope === 'all' ? 'mit Fallen, Tieren, NPCs' : 'nur erfasste Kämpfe',
+            scope === 'all' ? 'mit Fallen, Geschützen, NPCs' : 'nur erfasste Kämpfe',
           )}
           {tile('damage', 'Schaden', t ? whole(t.dealt) : '', t ? `kassiert ${whole(t.taken)}` : '')}
           {tile(
@@ -907,14 +903,14 @@ export function FightsView(props: {
             {data.source === 'off'
               ? 'Die Auswertung ist aus'
               : scope === 'env'
-                ? 'Noch keine Begegnungen mit Fallen, Tieren oder NPCs in diesem Zeitraum'
+                ? 'Noch keine Begegnungen mit Fallen, Geschützen oder NPCs in diesem Zeitraum'
                 : 'Noch keine Kämpfe in diesem Zeitraum'}
           </div>
           <div className="k">
             {data.source === 'off'
               ? 'Die App liest das Log des Rust-Clients erst, wenn du es in den Einstellungen unter „Rust-Client auf diesem PC“ einschaltest. Sie liest nur, und nur auf diesem PC.'
               : scope === 'env'
-                ? 'Treffer von Geschütztürmen, Selbstschussanlagen, Tieren, NPCs und Feuer stehen im Log, sobald du im Spiel combatlog in die Konsole tippst. Ein Tod durch eine Falle erscheint von selbst.'
+                ? 'Treffer von Geschütztürmen, Selbstschussanlagen und NPCs stehen im Log, sobald du im Spiel combatlog in die Konsole tippst. Ein Tod durch eine Falle erscheint von selbst.'
                 : 'Ein Tod erscheint hier von selbst. Für Treffer und Kills nach einem Kampf im Spiel combatlog in die Konsole tippen.'}
           </div>
           {data.source === 'off' ? (
@@ -1001,12 +997,12 @@ export function FightsView(props: {
             {scope !== 'players' ? (
               <div className="panel">
                 <div className="ttl">
-                  Fallen, Tiere, NPCs <span>{data ? `${data.sources.length} · nach letzter Begegnung` : ''}</span>
+                  Fallen, Geschütze, NPCs <span>{data ? `${data.sources.length} · nach letzter Begegnung` : ''}</span>
                 </div>
                 {!data ? <SkelLines rows={3} /> : <Sources list={data.sources} />}
                 <div className="m">
-                  Namen nur für Bezeichnungen, die die App aus einem echten Log kennt; alles andere steht mit dem Namen
-                  aus dem Spiel unter „Sonstiges“. Treffer auf Bauteile und Kisten zählen nicht.
+                  Gezählt werden NPCs (Bradley, Hubschrauber, Wissenschaftler), Selbstschussanlagen, Geschütztürme,
+                  SAM-Stellungen und die Geschütze der Monumente. Tiere, Feuer, Bauteile und Kisten zählen nicht.
                 </div>
               </div>
             ) : null}

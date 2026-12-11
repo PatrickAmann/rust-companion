@@ -199,17 +199,14 @@ const skirmish = (at: number, who: string) => combatlog(at + 15_000, [[15, 'you'
 const who = (s: FightsState) => s.fights.map((f) => [f.opponent, f.named, f.assignment?.state ?? null]);
 
 describe('RCP-0050 Umweltquellen', () => {
-  it('[AK Tabelle] belegte Bezeichner mit Namen und Kategorie; Muster; Unbekanntes als „Sonstiges“; nichts sonst', () => {
+  it('[AK Tabelle] belegte Bezeichner mit Namen und Kategorie; Muster; Tiere, Feuer und Unbekanntes zählen nicht', () => {
     expect(Object.keys(ENV_SOURCES).sort()).toEqual(
       [
         'autoturret_deployed',
         'bradleyapc',
-        'fireball_small_shotgun',
         'guntrap.deployed',
         'industrial_autoturret_deployed',
-        'oilfireballsmall',
         'scientistnpc_bradley',
-        'wolf2',
       ].sort(),
     );
     expect(envSource('autoturret_deployed')).toEqual({
@@ -218,17 +215,36 @@ describe('RCP-0050 Umweltquellen', () => {
       category: 'trap',
     });
     expect(envSource('guntrap.deployed')).toMatchObject({ label: 'Selbstschussanlage', category: 'trap' });
-    expect(envSource('wolf2')).toMatchObject({ label: 'Wolf', category: 'animal' });
     expect(envSource('bradleyapc')).toMatchObject({ label: 'Bradley', category: 'npc' });
     expect(envSource('scientistnpc_bradley')).toMatchObject({ label: 'Wissenschaftler (Bradley)', category: 'npc' });
-    expect(envSource('oilfireballsmall')).toMatchObject({ category: 'fire' });
     // Muster
     expect(envSource('scientistnpc_heavy')).toMatchObject({ label: 'Wissenschaftler', category: 'npc' });
-    expect(envSource('fireball_large')).toMatchObject({ label: 'Feuer', category: 'fire' });
-    // Unbekanntes: bereinigter Rohname, keine geratene Kategorie
-    expect(envSource('boar_x.entity')).toEqual({ id: 'boar_x.entity', label: 'boar x', category: 'other' });
-    // kein Gegner
-    for (const t of ['', 'N/A', 'you', 'player_123', 'wall', 'wall.external.high.stone', 'roof.triangle', 'floor']) {
+    expect(envSource('autoturret_x')).toMatchObject({ label: 'Geschützturm', category: 'trap' });
+    expect(envSource('sam_site_turret_deployed')).toMatchObject({ label: 'SAM-Stellung', category: 'trap' });
+    expect(envSource('sentry.scientist.static')).toMatchObject({ label: 'Geschütz (Monument)', category: 'trap' });
+    expect(envSource('patrolhelicopter')).toMatchObject({ label: 'Patrouillenhubschrauber', category: 'npc' });
+    expect(envSource('ch47scientists.entity')).toMatchObject({ label: 'Chinook', category: 'npc' });
+    expect(envSource('npc_tunneldweller')).toMatchObject({ label: 'Tunnelbewohner', category: 'npc' });
+    expect(envSource('npc_bandit_guard')).toMatchObject({ label: 'NPC', category: 'npc' });
+    // kein Gegner: Spieler, Bauteile, Tiere, Feuer (auch mit Verursacher im Namen), alles Unbekannte
+    for (const t of [
+      '',
+      'N/A',
+      'you',
+      'player_123',
+      'wall',
+      'wall.external.high.stone',
+      'roof.triangle',
+      'floor',
+      'wolf2',
+      'bear',
+      'boar_x.entity',
+      'oilfireballsmall',
+      'fireball_small_shotgun',
+      'fireball_bradley_npc',
+      'sleepingbag_x',
+      'box.wooden.large',
+    ]) {
       expect(envSource(t), t).toBeUndefined();
     }
     expect(isBuildingPart('wallpaper_x')).toBe(false);
@@ -241,7 +257,7 @@ describe('RCP-0050 Umweltquellen', () => {
     expect(causeSource('fell from a great height')).toBeUndefined();
   });
 
-  it('[AK Bauteile] Bauteile, Objekte mit 100 Lebenspunkten oder mehr, `N/A` und `you died first` zählen nicht', async () => {
+  it('[AK Bauteile] Bauteile, Objekte, Tiere, Feuer, `N/A` und `you died first` zählen nicht', async () => {
     const s = setup();
     const at = T0 + 600_000;
     await s.append(
@@ -249,13 +265,15 @@ describe('RCP-0050 Umweltquellen', () => {
         [60, 'you', 'wall.external.high.stone', 'mp5.entity', 'generic', 500, 480],
         [59, 'you', 'roof.triangle', 'mp5.entity', 'generic', 1000, 1000],
         [58, 'you', 'box.wooden.large', 'mp5.entity', 'generic', 300, 280],
-        // ein unbekanntes Ziel, das in diesem Log einmal 100 Lebenspunkte zeigt: Objekt, alle seine Zeilen
         [57, 'you', 'sleepingbag_x', 'mp5.entity', 'generic', 100, 80],
         [56, 'you', 'sleepingbag_x', 'mp5.entity', 'generic', 80, 60],
         [55, 'you', 'N/A', 'N/A', 'generic', 358, 0, 'you died first ()'],
         [54, 'you', 'N/A', 'N/A', 'generic', 150, 0, 'you died first (killed)'],
-        // zählen: unbekanntes Tier mit wenigen Lebenspunkten, Bradley (bekannt, 1000), Geschütz auf mich
+        // Tiere und Feuer zählen nicht, in beiden Richtungen
         [50, 'you', 'boar_x', 'mp5.entity', 'generic', 80, 60],
+        [49, 'wolf2', 'you', 'N/A', 'leg', 80, 70],
+        [48, 'oilfireballsmall', 'you', 'N/A', 'generic', 70, 65],
+        // zählen: Bradley (1000 Lebenspunkte), Geschütz auf mich
         [40, 'you', 'bradleyapc', 'mp5.entity', 'generic', 1000, 990],
         [30, 'autoturret_deployed', 'you', 'python.entity', 'generic', 56.6, 36.5],
       ]),
@@ -265,7 +283,7 @@ describe('RCP-0050 Umweltquellen', () => {
       .from(fightHits)
       .all()
       .map((h) => h.opponent);
-    expect(stored.sort()).toEqual(['e:autoturret_deployed', 'e:boar_x', 'e:bradleyapc']);
+    expect(stored.sort()).toEqual(['e:autoturret_deployed', 'e:bradleyapc']);
   });
 
   it('[AK Kampfbildung] Umwelt-Gegner bilden Kämpfe wie Spieler; Liste, Quellen und Abzeichen je Kategorie', async () => {
@@ -275,24 +293,24 @@ describe('RCP-0050 Umweltquellen', () => {
       combatlog(at, [
         [120, 'autoturret_deployed', 'you', 'python.entity', 'generic', 100, 80],
         [110, 'autoturret_deployed', 'you', 'python.entity', 'generic', 80, 60],
-        [100, 'you', 'wolf2', 'mp5.entity', 'generic', 80, 40],
-        [99, 'wolf2', 'you', 'N/A', 'leg', 60, 50],
-        [98, 'you', 'wolf2', 'mp5.entity', 'head', 40, 0, 'killed'],
-        // mehr als 30 s später: ein neuer Kampf mit einem Wolf
-        [30, 'wolf2', 'you', 'N/A', 'leg', 50, 40],
+        [100, 'you', 'scientistnpc_bradley', 'mp5.entity', 'generic', 80, 40],
+        [99, 'scientistnpc_bradley', 'you', 'N/A', 'leg', 60, 50],
+        [98, 'you', 'scientistnpc_bradley', 'mp5.entity', 'head', 40, 0, 'killed'],
+        // mehr als 30 s später: ein neuer Kampf mit einem Wissenschaftler
+        [30, 'scientistnpc_bradley', 'you', 'N/A', 'leg', 50, 40],
         [20, 'you', E, 'mp5.entity', 'arm', 100, 80],
       ]),
     );
     const env = s.fights.read({ scope: 'env' });
     expect(env.fights.map((f) => [f.opponent, f.kind, f.source?.category, f.kills, f.hitsIn, f.hitsOut])).toEqual([
-      ['Wolf', 'env', 'animal', 0, 1, 0],
-      ['Wolf', 'env', 'animal', 1, 1, 2],
+      ['Wissenschaftler (Bradley)', 'env', 'npc', 0, 1, 0],
+      ['Wissenschaftler (Bradley)', 'env', 'npc', 1, 1, 2],
       ['Geschützturm', 'env', 'trap', 0, 2, 0],
     ]);
     expect(env.fights.every((f) => f.opponentKey === null && !f.canTrack && !f.canAssign)).toBe(true);
     expect(env.totals).toMatchObject({ kills: 1, deaths: 0, taken: 60, dealt: 80 });
     expect(env.sources.map((r) => [r.label, r.taken, r.dealt, r.kills, r.deaths])).toEqual([
-      ['Wolf', 20, 80, 1, 0],
+      ['Wissenschaftler (Bradley)', 20, 80, 1, 0],
       ['Geschützturm', 40, 0, 0, 0],
     ]);
     expect(env.opponents).toEqual([]);
@@ -308,7 +326,7 @@ describe('RCP-0050 Umweltquellen', () => {
     expect(all.totals).toMatchObject({ kills: 1, taken: 60, dealt: 100 });
     expect(s.fights.read({ scope: 'unsinn' }).scope).toBe('players');
     // aufgeklappt: die Gegenseite heißt wie die Quelle
-    expect(s.fights.hits(env.fights[1]!.id, 'wipe')).toMatchObject({ opponent: 'Wolf', total: 3 });
+    expect(s.fights.hits(env.fights[1]!.id, 'wipe')).toMatchObject({ opponent: 'Wissenschaftler (Bradley)', total: 3 });
   });
 
   it('[AK Tod] `killed by GunTrap` und `killed by entity` werden mit dem passenden Kampf ein Tod; unpassend nicht doppelt', async () => {
@@ -391,11 +409,9 @@ describe('RCP-0050 Umweltquellen', () => {
       ['Unbekannt #2', 1, 0, 95.2, 26.9],
       ['Buelo', 0, 1, 0, 66.6],
     ]);
-    // das Brandschrot auf mich steht unter „Umwelt“
-    expect(s.fights.read({ scope: 'env' }).fights.map((f) => [f.opponent, f.taken])).toEqual([
-      ['Feuer (Brandschrot)', 5],
-    ]);
-    expect(s.fights.read({ scope: 'all' }).totals).toMatchObject({ taken: 98.5, deaths: 1 });
+    // das Brandschrot auf mich zählt nirgends (Feuer ist keine Umweltquelle)
+    expect(s.fights.read({ scope: 'env' }).fights).toEqual([]);
+    expect(s.fights.read({ scope: 'all' }).totals).toMatchObject({ taken: 93.5, deaths: 1 });
   });
 
   it('[AK Bestand] das laufende Log noch einmal gelesen (Neustart nach dem Update): Spieler-Treffer nicht doppelt, Umwelt kommt dazu', async () => {
@@ -406,7 +422,7 @@ describe('RCP-0050 Umweltquellen', () => {
         [40, 'you', E, 'mp5.entity', 'arm', 100, 88],
         [39, 'autoturret_deployed', 'you', 'python.entity', 'generic', 100, 80],
         [30, E, 'you', 'm16a2.entity', 'head', 99, 72],
-        [20, 'wolf2', 'you', 'N/A', 'leg', 80, 70],
+        [20, 'bradleyapc', 'you', 'N/A', 'leg', 80, 70],
       ]),
     );
     // so stünde es nach RCP-0048 in der Datenbank: ohne Umwelt
@@ -420,7 +436,24 @@ describe('RCP-0050 Umweltquellen', () => {
       .all()
       .map((h) => h.opponent)
       .sort();
-    expect(opponents).toEqual(['31916853', '31916853', 'e:autoturret_deployed', 'e:wolf2']);
+    expect(opponents).toEqual(['31916853', '31916853', 'e:autoturret_deployed', 'e:bradleyapc']);
+  });
+
+  it('[AK Bestand] früher gespeicherte Tiere und Feuer erscheinen nicht mehr', async () => {
+    const s = setup();
+    const at = T0 + 600_000;
+    await s.append(combatlog(at, [[39, 'autoturret_deployed', 'you', 'python.entity', 'generic', 100, 80]]));
+    // so stand es vor der Einschränkung in der Datenbank
+    s.db.$client
+      .prepare(
+        'insert into fight_hits (relay_id, at, epoch, opponent, out, weapon, ammo, area, distance, old_hp, new_hp, info) ' +
+          "select relay_id, at + 1000, epoch, 'e:wolf2', out, 'N/A', ammo, area, distance, old_hp, new_hp, info from fight_hits",
+      )
+      .run();
+    const env = s.create().fights.read({ scope: 'env' });
+    expect(env.fights.map((f) => f.opponent)).toEqual(['Geschützturm']);
+    expect(env.sources.map((r) => r.label)).toEqual(['Geschützturm']);
+    expect(env.totals).toMatchObject({ taken: 20 });
   });
 });
 
@@ -757,13 +790,13 @@ describe('RCP-0050 Brücke', () => {
 });
 
 describe('RCP-0050 Probe-Log', () => {
-  it('die Probe schreibt ein Kampf-Log mit Geschützturm, Wolf und einem unbekannten Spieler', async () => {
+  it('die Probe schreibt ein Kampf-Log mit Geschützturm, Wissenschaftler, Wolf und einem unbekannten Spieler', async () => {
     const s = setup();
     const probe = createFakeRustLog();
     s.time.t = T0 + 2 * H;
     await s.append(probe.lines('env', T0 + H));
     const env = s.fights.read({ scope: 'env' });
-    expect(env.sources.map((r) => r.label).sort()).toEqual(['Geschützturm', 'Wolf']);
+    expect(env.sources.map((r) => r.label).sort()).toEqual(['Geschützturm', 'Wissenschaftler (Bradley)']);
     expect(s.fights.read().fights.map((f) => f.opponent)).toEqual(['Unbekannt #1']);
   });
 });

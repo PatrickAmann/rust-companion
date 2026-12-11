@@ -82,11 +82,6 @@ const PLAYER = 'player_';
 /** Präfix des Gegners für Umweltquellen in `fight_hits.opponent` (RCP-0050) */
 export const ENV = 'e:';
 /**
- * Ein unbekanntes Ziel eigener Treffer mit so vielen Lebenspunkten (oder mehr) ist ein Objekt, kein Gegner: Spieler
- * haben höchstens 100, Bauteile und Kisten deutlich mehr (RCP-0050)
- */
-export const OBJECT_HP = 100;
-/**
  * Stabile Kennung (RCP-0050): so viele Belege mit derselben SteamID, aus so vielen verschiedenen Verbindungen des
  * Clients, mindestens so weit auseinander, und kein Widerspruch. Erst dann gilt ein Name im ganzen Wipe.
  */
@@ -327,16 +322,8 @@ export function createFights(opts: {
   type NewHit = Omit<HitRow, 'id'>;
 
   /**
-   * Zeile des Kampf-Logs → Treffer; `undefined`: zählt nicht (Bauteil, Objekt, fremde Zeile). `objects`: unbekannte
-   * Ziele eigener Treffer, die in diesem Kampf-Log 100 Lebenspunkte oder mehr zeigen (RCP-0050)
-   */
-  function toHit(
-    row: CombatRow,
-    headerAt: number,
-    relayId: string,
-    epochAt: number,
-    objects: Set<string>,
-  ): NewHit | undefined {
+   * Zeile des Kampf-Logs → Treffer; `undefined`: zählt nicht (Bauteil, Objekt, Tier, fremde Zeile) */
+  function toHit(row: CombatRow, headerAt: number, relayId: string, epochAt: number): NewHit | undefined {
     const at = Math.round(headerAt - row.ago * 1000);
     const base = {
       relayId,
@@ -353,22 +340,20 @@ export function createFights(opts: {
     const player = (v: string) => (v.startsWith(PLAYER) && /^\d{1,12}$/.test(v.slice(PLAYER.length)) ? v.slice(7) : '');
     // eigene Schüsse nach dem eigenen Tod (am echten Log `you died first ()`, `you died first (killed)`)
     if (row.info.startsWith('you died first')) return undefined;
-    /** Umweltquelle (RCP-0050): bekannt, nach Muster oder „Sonstiges“; unbekannte Ziele mit vielen Lebenspunkten nicht */
-    const env = (token: string, out: boolean) => {
+    /** Umweltquelle (RCP-0050): nur NPCs, Fallen und Geschütze (Tabelle und Muster in `shared/fights.ts`) */
+    const env = (token: string) => {
       const src = envSource(token);
-      if (!src || src.id === ENTITY_SOURCE) return '';
-      if (out && src.category === 'other' && objects.has(token)) return '';
-      return ENV + token;
+      return !src || src.id === ENTITY_SOURCE ? '' : ENV + token;
     };
     if (row.attacker === 'you') {
-      const opponent = player(row.target) || env(row.target, true);
+      const opponent = player(row.target) || env(row.target);
       if (opponent) return { ...base, opponent, out: true };
       // ein Schuss, der an Deckung endete: kein Ziel, zählt nur als Vermerk am Kampf
       if (row.target === 'N/A' && row.info === 'projectile_los_detailed') return { ...base, opponent: '', out: true };
       return undefined;
     }
     if (row.target === 'you') {
-      const opponent = player(row.attacker) || env(row.attacker, false);
+      const opponent = player(row.attacker) || env(row.attacker);
       if (opponent) return { ...base, opponent, out: false };
     }
     return undefined;
@@ -568,10 +553,8 @@ export function createFights(opts: {
         continue;
       }
       const hits: NewHit[] = [];
-      const objects = new Set<string>();
-      for (const row of e.rows) if (row.attacker === 'you' && row.oldHp >= OBJECT_HP) objects.add(row.target);
       for (const row of e.rows) {
-        const hit = toHit(row, e.at, relayId, ep.at, objects);
+        const hit = toHit(row, e.at, relayId, ep.at);
         if (hit && usable(hit.at)) hits.push(hit);
       }
       if (hits.length > 0) tables.push({ at: e.at, hits });
@@ -827,6 +810,8 @@ export function createFights(opts: {
         cover.push(h);
         continue;
       }
+      // früher gespeicherte Quellen, die nicht mehr zählen (Tiere, Feuer, Unbekanntes)
+      if (isEnvId(h.opponent) && !envSource(h.opponent.slice(ENV.length))) continue;
       const key = `${h.epoch}:${h.opponent}`;
       let list = byKey.get(key);
       if (!list) byKey.set(key, (list = []));
