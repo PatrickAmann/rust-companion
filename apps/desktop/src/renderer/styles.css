@@ -943,6 +943,9 @@ h2.sub2 {
 .panel > .m {
   margin-top: 8px;
 }
+.panel.focused {
+  border-color: var(--text-accent);
+}
 .big {
   font-size: 20px;
   font-weight: 600;

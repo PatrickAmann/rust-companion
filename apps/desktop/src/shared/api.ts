@@ -196,6 +196,13 @@ export interface DesktopApi {
   trackPlayer(ref: string, group: string): Promise<ActionResult>;
   /** „Spieler hinzufügen“ (RCP-0046): SteamID64, Steam-Profiladresse, BM-ID, BM-Adresse oder Name */
   addTrackedPlayer(input: string, group: string): Promise<TrackerAddResult>;
+  /** Eigener Steam-Web-API-Schlüssel (RCP-0047): nur „hinterlegt/nicht hinterlegt“, nie der Wert */
+  steamKey(): Promise<SteamKeyState>;
+  /** Prüft den Schlüssel mit einer Anfrage und hinterlegt ihn */
+  setSteamKey(key: string): Promise<ActionResult>;
+  removeSteamKey(): Promise<ActionResult>;
+  /** Öffnet die Seite, auf der Steam den eigenen Schlüssel ausstellt (feste Adresse) */
+  openSteamKeys(): Promise<boolean>;
   /** Trackt einen Kandidaten aus der letzten Antwort von `addTrackedPlayer` (BM-Spieler-ID) */
   pickTrackedPlayer(playerId: string, group: string): Promise<ActionResult>;
   /** Entfernt einen Spieler aus einer Gruppe; `groupKey` `null`: aus allen */
@@ -302,6 +309,10 @@ export const CHANNELS = {
   assignBmServer: 'rc:bm-assign',
   trackPlayer: 'rc:tracker-track',
   addTrackedPlayer: 'rc:tracker-add',
+  steamKey: 'rc:steam-key',
+  setSteamKey: 'rc:steam-key-set',
+  removeSteamKey: 'rc:steam-key-remove',
+  openSteamKeys: 'rc:steam-key-open',
   pickTrackedPlayer: 'rc:tracker-pick',
   untrackPlayer: 'rc:tracker-untrack',
   removeTrackerGroup: 'rc:tracker-group-remove',
@@ -918,7 +929,17 @@ export interface TrackerLookup {
 export type TrackerAddResult =
   | { ok: true; tracked: true; text: string }
   | { ok: true; tracked: false; lookup: TrackerLookup }
-  | { ok: false; text: string };
+  /** `hint` `steamKey` (RCP-0047): ein eigener Steam-API-Schlüssel in den Einstellungen behebt das */
+  | { ok: false; text: string; hint?: 'steamKey' };
+
+/** Eigener Steam-Web-API-Schlüssel (RCP-0047): die Oberfläche erfährt nur, ob einer hinterlegt ist, nie den Wert */
+export interface SteamKeyState {
+  /** `false`: in dieser App gibt es die Steam Web API nicht (Tests ohne Netz) */
+  available: boolean;
+  key: boolean;
+  /** Steam hat den hinterlegten Schlüssel bei der letzten Anfrage abgelehnt */
+  rejected: boolean;
+}
 
 export interface TrackerGroup {
   /** Gruppenname in Kleinbuchstaben */

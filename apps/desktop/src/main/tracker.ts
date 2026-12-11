@@ -20,9 +20,10 @@ import type {
   TrackerState,
   TrackerWeek,
 } from '../shared/api.js';
-import { secureDelete, type Store } from './settings.js';
+import { scrubWal, secureDelete, type Store } from './settings.js';
+import type { SteamKeyLookup } from './steamkey.js';
 import type { SteamNames } from './steamname.js';
-import { BM_ID_RE, classifyInput, NAME_MAX, STEAM_ID_RE } from './trackerinput.js';
+import { BM_ID_RE, classifyInput, NAME_MAX, parseVanity, STEAM_ID_RE } from './trackerinput.js';
 
 /** Takt des Abrufs wie im Bot (`server(id)` je Minute) */
 export const POLL_MS = 60_000;
@@ -191,6 +192,20 @@ export interface DesktopTracker {
 const STEAM_LIMITED =
   'Steam lässt gerade keine Abfrage des Profilnamens zu (zu viele Anfragen von diesem Anschluss). Gib stattdessen den Namen im Spiel ein; die SteamID ist dafür nicht nötig.';
 
+/** Dasselbe, wenn die App einen eigenen Steam-API-Schlüssel kennt, aber keiner hinterlegt ist (RCP-0047) */
+const STEAM_LIMITED_NO_KEY =
+  'Steam lässt gerade keine Abfrage des Profilnamens zu (zu viele Anfragen von diesem Anschluss). Mit einem eigenen Steam-API-Schlüssel (Einstellungen → Steam) geht es trotzdem. Oder gib den Namen im Spiel ein; die SteamID ist dafür nicht nötig.';
+const STEAM_KEY_REJECTED =
+  'Steam lehnt den hinterlegten API-Schlüssel ab. Bitte den Schlüssel in den Einstellungen prüfen oder ersetzen; solange gib den Namen im Spiel ein.';
+const STEAM_KEY_LIMITED =
+  'Steam begrenzt gerade die Anfragen mit deinem API-Schlüssel (HTTP 429). Bitte später erneut versuchen oder den Namen im Spiel eingeben.';
+const STEAM_DOWN =
+  'Steam ist nicht erreichbar; der Profilname ließ sich nicht lesen. Später erneut versuchen oder nach dem Namen im Spiel suchen.';
+const VANITY_NO_KEY =
+  'Steam-Adressen mit eigenem Namen (…/id/<Name>) löst die App nur mit einem eigenen Steam-API-Schlüssel auf (Einstellungen → Steam). Ohne Schlüssel bitte die 17-stellige SteamID64 eingeben; sie steht in der Adresse …/profiles/<ID> und in den Steam-Kontodetails.';
+const VANITY_BAD =
+  'Das ist keine Steam-Adresse der Form …/id/<Name>: Der Name hat 2 bis 32 Zeichen aus Buchstaben, Ziffern, „_“ und „-“.';
+
 export function createTracker(opts: {
   db: Db;
   store: Store;
@@ -201,6 +216,11 @@ export function createTracker(opts: {
   api?: (token: string) => Battlemetrics;
   /** Öffentlicher Steam-Profilname zu einer SteamID (Ausweichweg der Suche per SteamID); ohne Angabe gibt es ihn nicht */
   steam?: SteamNames;
+  /**
+   * Eigener Steam-API-Schlüssel des Nutzers (RCP-0047): ist einer hinterlegt, kommt der Profilname von der Steam Web
+   * API (und nie von der Community-Seite), und Adressen …/id/<Name> lassen sich auflösen. Ohne Angabe: wie RCP-0046.
+   */
+  steamKey?: SteamKeyLookup;
   /** Login, Logout, Namenswechsel eines getrackten Spielers */
   onEvent: (e: TrackerEvent) => void;
   onChange: () => void;
@@ -255,13 +275,7 @@ export function createTracker(opts: {
   // Öffnen der Datenbank (RCP-0045), hier noch einmal, falls das Modul allein läuft (Tests)
   secureDelete(db, log);
   /** Leert das WAL: dort stünden sonst ältere Fassungen der Seite mit dem Token */
-  function scrub(): void {
-    try {
-      db.$client.pragma('wal_checkpoint(TRUNCATE)');
-    } catch (e) {
-      log('bm', `WAL nicht geleert: ${e instanceof Error ? e.name : 'Fehler'}`);
-    }
-  }
+  const scrub = () => scrubWal(db, log, 'bm');
   /** Zugang zur API, der sich bei jeder Anfrage (auch denen des Kerns) die Pause nach „Limit erreicht“ merkt */
   function guarded(inner: Battlemetrics): Battlemetrics {
     const watch =
@@ -826,7 +840,12 @@ export function createTracker(opts: {
 
     async add(raw, rawGroup) {
       if (!module || !port) return bad(OFF);
-      const input = classifyInput(raw);
+      const keys = opts.steamKey;
+      // Adresse …/id/<Name> (RCP-0047): nur mit hinterlegtem Schlüssel, und nur ein Name erwarteter Form
+      const vanity = keys ? parseVanity(raw) : null;
+      if (vanity && !keys?.has()) return { ok: false, text: VANITY_NO_KEY, hint: 'steamKey' };
+      if (vanity && vanity.name === null) return bad(VANITY_BAD);
+      const input = vanity ? ({ kind: 'vanity', name: vanity.name! } as const) : classifyInput(raw);
       if (input.kind === 'bad') return bad(input.text);
       if (cleanGroup(rawGroup) === null) return bad(GROUP_TEXT);
       if (input.kind === 'bm') return tracked(await trackRef(input.id, rawGroup, true));
@@ -855,43 +874,75 @@ export function createTracker(opts: {
           if (gone()) return bad(CHANGED);
           return offer(null, 'name', input.name, candidates);
         }
-        const direct = await matchSteam(api, input.steamId, mapping.bmId);
+        // mit hinterlegtem Schlüssel fragt die App nur die Steam Web API, nie die Community-Seite: auch nicht als
+        // Rückfall bei einem Fehler (ein abgelehnter Schlüssel soll auffallen)
+        const keyed = keys?.has() ?? false;
+        /** Fehler der Steam Web API als Meldung; Pause, Ablehnung und Log merkt sich `steamkey.ts` */
+        const keyFailure = (why: 'unknown' | 'rejected' | 'unavailable' | 'limited', unknown: string) =>
+          why === 'rejected'
+            ? ({ ok: false, text: STEAM_KEY_REJECTED, hint: 'steamKey' } as const)
+            : bad(why === 'limited' ? STEAM_KEY_LIMITED : why === 'unknown' ? unknown : STEAM_DOWN);
+        let steamId: string;
+        if (input.kind === 'vanity') {
+          if (!keys || !keyed) return { ok: false, text: VANITY_NO_KEY, hint: 'steamKey' };
+          const resolved = await keys.vanity(input.name);
+          if (gone()) return bad(CHANGED);
+          if (!resolved.ok) {
+            return keyFailure(
+              resolved.why,
+              'Steam kennt kein Profil mit dieser Adresse …/id/<Name>. Bitte die Schreibweise prüfen oder die SteamID64 eingeben.',
+            );
+          }
+          if (!STEAM_ID_RE.test(resolved.steamId)) return bad(STEAM_DOWN);
+          steamId = resolved.steamId;
+        } else steamId = input.steamId;
+        const direct = await matchSteam(api, steamId, mapping.bmId);
         if (gone()) return bad(CHANGED);
         if (direct.one !== undefined) {
           const result = await trackRef(direct.one, rawGroup, false);
-          if (result.ok || result.text.startsWith('Schon getrackt:')) remember(direct.one, input.steamId);
+          if (result.ok || result.text.startsWith('Schon getrackt:')) remember(direct.one, steamId);
           return tracked(result);
         }
         // mehrere Treffer werden nie von selbst getrackt, auch wenn Battlemetrics nur zu einem den Namen nennt
-        if (direct.many.length > 0) return offer(input.steamId, 'steam', '', direct.many);
+        if (direct.many.length > 0) return offer(steamId, 'steam', '', direct.many);
         // Ausweichweg: öffentlicher Steam-Profilname, dann Namenssuche auf dem zugeordneten Server
-        if (!opts.steam) return bad('Zu dieser SteamID kennt Battlemetrics mit diesem Token keinen Spieler.');
-        // Steam begrenzt Anfragen je Anschluss: in der Pause nicht erneut fragen (jede Anfrage verlängert sie)
-        if (now() < steamPausedUntil) return bad(STEAM_LIMITED);
-        const profile = await opts.steam.name(input.steamId);
-        if (gone()) return bad(CHANGED);
-        if (!profile.ok && profile.why === 'limited') {
-          steamPausedUntil = now() + profile.retryMs;
-          log('bm', `Steam begrenzt Anfragen (HTTP 429), Pause ${Math.round(profile.retryMs / 60_000)} min`);
-          return bad(STEAM_LIMITED);
+        const NO_NAME =
+          'Steam nennt zu dieser SteamID keinen Profilnamen (unbekannte ID oder kein öffentlicher Name). Suche stattdessen nach dem Namen im Spiel.';
+        let profileName: string;
+        if (keys && keyed) {
+          const profile = await keys.name(steamId);
+          if (gone()) return bad(CHANGED);
+          if (!profile.ok) return keyFailure(profile.why, NO_NAME);
+          profileName = profile.name;
+        } else {
+          if (!opts.steam) return bad('Zu dieser SteamID kennt Battlemetrics mit diesem Token keinen Spieler.');
+          // ohne eigenen Schlüssel hilft bei einem Limit der Community-Seite der Schlüssel (wenn die App ihn kennt)
+          const limitedResult = (): TrackerAddResult =>
+            keys ? { ok: false, text: STEAM_LIMITED_NO_KEY, hint: 'steamKey' } : bad(STEAM_LIMITED);
+          // Steam begrenzt Anfragen je Anschluss: in der Pause nicht erneut fragen (jede Anfrage verlängert sie)
+          if (now() < steamPausedUntil) return limitedResult();
+          const profile = await opts.steam.name(steamId);
+          if (gone()) return bad(CHANGED);
+          if (!profile.ok && profile.why === 'limited') {
+            steamPausedUntil = now() + profile.retryMs;
+            log('bm', `Steam begrenzt Anfragen (HTTP 429), Pause ${Math.round(profile.retryMs / 60_000)} min`);
+            return limitedResult();
+          }
+          if (!profile.ok) {
+            // nur die Art des Fehlers, nie die SteamID
+            if (profile.why === 'unavailable')
+              log('bm', `Steam-Profilname nicht lesbar (${profile.detail ?? 'unbekannt'})`);
+            return bad(profile.why === 'unknown' ? NO_NAME : STEAM_DOWN);
+          }
+          profileName = profile.name;
         }
-        if (!profile.ok) {
-          // nur die Art des Fehlers, nie die SteamID
-          if (profile.why === 'unavailable')
-            log('bm', `Steam-Profilname nicht lesbar (${profile.detail ?? 'unbekannt'})`);
-          return bad(
-            profile.why === 'unknown'
-              ? 'Steam nennt zu dieser SteamID keinen Profilnamen (unbekannte ID oder kein öffentlicher Name). Suche stattdessen nach dem Namen im Spiel.'
-              : 'Steam ist nicht erreichbar; der Profilname ließ sich nicht lesen. Später erneut versuchen oder nach dem Namen im Spiel suchen.',
-          );
-        }
-        const name = printable(profile.name, NAME_MAX);
+        const name = printable(profileName, NAME_MAX);
         if (name.length < 2) {
           return bad(`Der Steam-Name „${name}“ ist für eine Suche zu kurz. Suche stattdessen nach dem Namen im Spiel.`);
         }
         const candidates = await findByName(api, name, mapping.bmId);
         if (gone()) return bad(CHANGED);
-        return offer(input.steamId, 'steamName', name, candidates);
+        return offer(steamId, 'steamName', name, candidates);
       } catch (e) {
         if (!(e instanceof BattlemetricsError)) {
           log('bm', `Suche fehlgeschlagen: ${e instanceof Error ? e.name : 'Fehler'}`);

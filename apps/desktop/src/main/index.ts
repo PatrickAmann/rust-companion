@@ -37,6 +37,7 @@ import { dataDir, dataPaths } from './paths.js';
 import { nodeClientFiles } from './rustclient.js';
 import { createStore, secureDelete } from './settings.js';
 import { steamProfiles } from './steamname.js';
+import { STEAM_KEY_URL, steamWebApi } from './steamweb.js';
 import { BM_TOKEN_URL } from './tracker.js';
 import { githubReleases } from './update.js';
 import { createBatcher, isOwnSender, sendToWindows } from './windows.js';
@@ -457,6 +458,8 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
     battlemetrics: 'battlemetrics' in ports ? ports.battlemetrics : (token) => new BattlemetricsApi(token),
     // Steam-Profilname für die Suche per SteamID im Tracker (RCP-0046): nur auf Nutzeraktion; im Probe-Modus unecht
     steamNames: 'steamNames' in ports ? ports.steamNames : steamProfiles(),
+    // Steam Web API (RCP-0047): nur mit dem eigenen Schlüssel des Nutzers und nur auf seine Eingabe im Tracker
+    steamApi: 'steamApi' in ports ? ports.steamApi : steamWebApi(),
   });
   core = desktop;
   const area = (d: Electron.Display): Bounds => ({ ...d.workArea });
@@ -516,6 +519,13 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
       else void shell.openExternal(BM_TOKEN_URL);
       return true;
     },
+    steamKey: desktop.steamKey,
+    openSteamKeys: () => {
+      // feste Adresse aus `steamweb.ts`; aus der Oberfläche kommt keine
+      if (fake) opened.push(STEAM_KEY_URL);
+      else void shell.openExternal(STEAM_KEY_URL);
+      return true;
+    },
     viewer: (event) => {
       const sender = (event as { sender?: unknown }).sender;
       if (isOwnSender(sender, [mainWindow])) return 'main';
@@ -547,6 +557,8 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
             if (name === 'bmHistory') {
               return typeof arg === 'string' && desktop.tracker.feed(arg.slice(0, 12), fakeObserved(Date.now()));
             }
+            // Steam (RCP-0047): Limit der Community-Seite (`community`) oder der Web API (`api`) an- und abschalten
+            if (name === 'steamLimit') return ports.probe.steamLimit(arg === 'community' || arg === 'api' ? arg : null);
             // Hotkey gedrückt (RCP-0042): `false`, wenn die Kombination nicht angemeldet ist
             if (name === 'hotkey') return typeof arg === 'string' && !!probeHotkeys?.press(arg.slice(0, 40));
             // Probe-Zwischenablage (RCP-0043): nur ob und wie viel darin steht, nie der Inhalt
@@ -562,6 +574,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
                 releaseRequests: ports.probe.releaseRequests(),
                 bmRequests: ports.probe.bmRequests(),
                 steamRequests: ports.probe.steamRequests(),
+                steamApiRequests: ports.probe.steamApiRequests(),
               };
             }
             return null;

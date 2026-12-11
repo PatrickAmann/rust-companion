@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppInfo, AppState, AutoServerState, NotifySettings, UpdateState } from '../../shared/api.js';
 import { DATE, Notice, Skel, type Actions } from '../ui.js';
 import { onChangedReload } from '../changed.js';
@@ -250,6 +250,153 @@ function Battlemetrics() {
   );
 }
 
+/**
+ * Eigener Steam-Web-API-Schlüssel (RCP-0047): freiwillig, nur für den Profilnamen zu einer SteamID und für Adressen
+ * …/id/<Name> im Tracker. Die Oberfläche erfährt nur, ob einer hinterlegt ist. `focus` > 0: Sprung aus dem Tracker.
+ */
+function Steam(props: { focus: number }) {
+  const [state, setState] = useState<{ key: boolean; rejected: boolean }>();
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [note, setNote] = useState<Notice>();
+  const panel = useRef<HTMLDivElement>(null);
+  const loaded = state !== undefined;
+  const load = () =>
+    window.rc.steamKey().then(
+      (s) => setState({ key: s.key, rejected: s.rejected }),
+      () => undefined,
+    );
+  useEffect(() => {
+    void load();
+    // „abgelehnt“ stellt sich erst bei einer Anfrage aus dem Tracker heraus
+    return onChangedReload(load);
+  }, []);
+  useEffect(() => {
+    if (props.focus > 0 && loaded) panel.current?.scrollIntoView({ block: 'center' });
+  }, [props.focus, loaded]);
+  const fail = (e: unknown) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
+  const save = () => {
+    setNote(undefined);
+    setBusy(true);
+    window.rc
+      .setSteamKey(key)
+      .then((r) => {
+        setNote({ ok: r.ok, text: r.text ?? 'Schlüssel hinterlegt.' });
+        // das Feld leeren: der Schlüssel steht danach nur noch in der Datenbank
+        if (r.ok) setKey('');
+      }, fail)
+      .finally(() => {
+        setBusy(false);
+        void load();
+      });
+  };
+  const remove = () => {
+    setConfirm(false);
+    window.rc
+      .removeSteamKey()
+      .then((r) => setNote({ ok: r.ok, text: r.text ?? 'Schlüssel entfernt.' }), fail)
+      .finally(() => void load());
+  };
+  const has = state?.key ?? false;
+  return (
+    <div className={`panel${props.focus > 0 ? ' focused' : ''}`} data-testid="steam" ref={panel}>
+      <h2>Steam</h2>
+      <div className="k">
+        Freiwillig. Mit einem eigenen Steam-Web-API-Schlüssel findet „Spieler &amp; Tracker“ zu einer eingegebenen
+        SteamID zuverlässig den Profilnamen und löst Steam-Adressen mit eigenem Namen (…/id/&lt;Name&gt;) auf. Ohne
+        Schlüssel fragt die App dafür die öffentliche Profilseite, die Steam je Anschluss schnell begrenzt.
+      </div>
+      {state === undefined ? (
+        <div className="skelcol top-gap" data-testid="skeleton">
+          <Skel w="lg" />
+          <Skel w="md" />
+        </div>
+      ) : (
+        <>
+          <div className="kv wide top-gap">
+            <span>Schlüssel</span>
+            <span className={state.rejected ? 'warn' : has ? 'ok' : undefined} data-testid="steam-key-state">
+              {state.rejected ? 'hinterlegt, von Steam abgelehnt' : has ? 'hinterlegt' : 'nicht hinterlegt'}
+            </span>
+          </div>
+          <form
+            className="tform"
+            onSubmit={(e) => {
+              e.preventDefault();
+              save();
+            }}
+          >
+            <input
+              className="input"
+              type="password"
+              value={key}
+              maxLength={64}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={has ? 'Neuen Schlüssel eintragen, um den alten zu ersetzen' : 'Steam-Web-API-Schlüssel'}
+              aria-label="Steam-Web-API-Schlüssel"
+              data-testid="steam-key"
+              onChange={(e) => setKey(e.target.value)}
+            />
+            <button type="submit" className="btn sm pri" disabled={busy || !key.trim()} data-testid="steam-key-save">
+              {busy ? 'Prüfe …' : has ? 'Ersetzen' : 'Prüfen und speichern'}
+            </button>
+          </form>
+          <div className="acts">
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="steam-key-page"
+              onClick={() => void window.rc.openSteamKeys().catch(() => undefined)}
+            >
+              Schlüssel-Seite bei Steam öffnen
+            </button>
+            {has && confirm ? (
+              <>
+                <button
+                  type="button"
+                  className="btn sm danger"
+                  disabled={busy}
+                  data-testid="steam-key-remove-confirm"
+                  onClick={remove}
+                >
+                  Wirklich entfernen
+                </button>
+                <button type="button" className="btn sm" onClick={() => setConfirm(false)}>
+                  Abbrechen
+                </button>
+              </>
+            ) : has ? (
+              <button
+                type="button"
+                className="btn sm"
+                disabled={busy}
+                data-testid="steam-key-remove"
+                onClick={() => setConfirm(true)}
+              >
+                Schlüssel entfernen
+              </button>
+            ) : null}
+          </div>
+          {note ? (
+            <div className={`m ${note.ok ? 'ok' : 'warn'}`} role="status" data-testid="steam-key-note">
+              {note.text}
+            </div>
+          ) : null}
+          <div className="m">
+            Den Schlüssel stellt Steam auf der Seite „Web-API-Schlüssel“ aus (steamcommunity.com/dev/apikey, mit dem
+            eigenen Steam-Konto; Steam fragt dabei nach einem Domainnamen). Er liegt nur in der Datenbank im
+            Datenordner, nie im Log, und wird hier nicht wieder angezeigt. Beim Speichern prüft ihn eine Anfrage an
+            Steam. Die App nutzt ihn nur, wenn du im Tracker eine SteamID oder Steam-Adresse eingibst, und für nichts
+            anderes.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 const AUTO_STATUS: Record<AutoServerState['status'], string> = {
   off: '',
   ok: 'Die App beobachtet das Log des Rust-Clients.',
@@ -396,6 +543,8 @@ export function SettingsView(props: {
   reloadUpdate: () => void;
   notice: Notice | undefined;
   actions: Actions;
+  /** Zählt Sprünge aus dem Tracker zum Abschnitt „Steam“; 0 oder ohne Angabe: kein Sprung */
+  steamFocus?: number;
 }) {
   const { state, info, notice, actions } = props;
   const account = state?.account;
@@ -464,7 +613,7 @@ export function SettingsView(props: {
               <div className="m" data-testid="unlink-note">
                 Entfernen löscht Token, Zugangsdaten und Türcodes von diesem PC und meldet den Push-Empfang bei
                 Facepunch ab. Server, Geräte, Protokoll, Statistik, Marker, Basen, Kameralisten und der
-                Battlemetrics-Token bleiben auf diesem PC.
+                Battlemetrics-Token bleiben auf diesem PC. Auch ein hinterlegter Steam-Schlüssel bleibt.
               </div>
             </>
           ) : (
@@ -480,6 +629,7 @@ export function SettingsView(props: {
         </div>
         <Notifications fake={info?.fake ?? false} />
         <Battlemetrics />
+        <Steam focus={props.steamFocus ?? 0} />
         <RustClient />
         <div className="panel" data-testid="about">
           <h2>Über</h2>

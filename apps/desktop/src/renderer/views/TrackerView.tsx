@@ -610,23 +610,35 @@ function TrackForm(props: {
  * „Spieler hinzufügen“ (RCP-0046): eine Eingabezeile für SteamID, Name oder Battlemetrics-ID. Was eindeutig ist,
  * wird gleich getrackt; sonst zeigt die Liste darunter Kandidaten, und der Nutzer wählt.
  */
-function AddPlayer(props: { state: TrackerState; now: number; run: Run; notify: (n: Notice | undefined) => void }) {
+function AddPlayer(props: {
+  state: TrackerState;
+  now: number;
+  run: Run;
+  notify: (n: Notice | undefined) => void;
+  goSteamKey: () => void;
+}) {
   const { state, now } = props;
   const [text, setText] = useState('');
   const [group, setGroup] = useState(state.groups[0]?.name ?? '');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
+  /** Die Meldung nennt den eigenen Steam-API-Schlüssel als Abhilfe (RCP-0047) */
+  const [keyHint, setKeyHint] = useState(false);
   const [lookup, setLookup] = useState<TrackerLookup>();
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setProblem(undefined);
+    setKeyHint(false);
     props.notify(undefined);
     window.rc
       .addTrackedPlayer(text, group)
       .then(
         (r) => {
-          if (!r.ok) return setProblem(r.text);
+          if (!r.ok) {
+            setKeyHint(r.hint === 'steamKey');
+            return setProblem(r.text);
+          }
           if (!r.tracked) return setLookup(r.lookup);
           setLookup(undefined);
           setText('');
@@ -663,6 +675,14 @@ function AddPlayer(props: { state: TrackerState; now: number; run: Run; notify: 
       {problem ? (
         <div className="m warn" role="status" data-testid="add-problem">
           {problem}
+          {keyHint ? (
+            <>
+              {' '}
+              <button type="button" className="link inline" data-testid="add-steam-key" onClick={props.goSteamKey}>
+                Steam-Schlüssel in den Einstellungen hinterlegen
+              </button>
+            </>
+          ) : null}
         </div>
       ) : null}
       {lookup ? (
@@ -807,7 +827,13 @@ function Online(props: { state: TrackerState; now: number; run: Run }) {
   );
 }
 
-export function TrackerView(props: { name: string | undefined; goServers: () => void; goSettings: () => void }) {
+export function TrackerView(props: {
+  name: string | undefined;
+  goServers: () => void;
+  goSettings: () => void;
+  /** Sprung zum Abschnitt „Steam“ der Einstellungen (RCP-0047) */
+  goSteamKey: () => void;
+}) {
   const { data: state, reload } = useTracker();
   const now = useNow(15_000);
   const [notice, setNotice] = useState<Notice>();
@@ -918,7 +944,14 @@ export function TrackerView(props: { name: string | undefined; goServers: () => 
       <Notice notice={notice} />
       <div className="cols2">
         <div className="stack wide">
-          <AddPlayer key={state.relayId} state={state} now={now} run={run} notify={setNotice} />
+          <AddPlayer
+            key={state.relayId}
+            state={state}
+            now={now}
+            run={run}
+            notify={setNotice}
+            goSteamKey={props.goSteamKey}
+          />
           {state.groups.length === 0 ? (
             <div className="panel" data-testid="tracker-empty">
               <h2>

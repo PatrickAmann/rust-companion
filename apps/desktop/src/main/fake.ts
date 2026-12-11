@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { BattlemetricsError, type Battlemetrics } from '@rust-companion/core/battlemetrics/ports.js';
 import type { SteamNames } from './steamname.js';
+import type { SteamWebApi } from './steamweb.js';
 import {
   codeFromInput,
   RustPlusError,
@@ -129,6 +130,8 @@ export interface FakePorts {
   battlemetrics: (token: string) => Battlemetrics;
   /** Unechte Steam-Profilnamen (RCP-0046): kein Netz */
   steamNames: SteamNames;
+  /** Unechte Steam Web API (RCP-0047): kein Netz; nimmt nur Schlüssel an, die mit `probe` beginnen */
+  steamApi: SteamWebApi;
   /** Auslöser für Probe-Ereignisse (Rauchtest, Entwicklung) */
   probe: {
     /** Alarm-Push des Probe-Servers; `false`, solange niemand zuhört */
@@ -157,6 +160,10 @@ export interface FakePorts {
     bmRequests(): number;
     /** Zahl der Anfragen nach einem unechten Steam-Profilnamen */
     steamRequests(): number;
+    /** Zahl der Anfragen an die unechte Steam Web API */
+    steamApiRequests(): number;
+    /** Schaltet das Limit (HTTP 429) der unechten Community-Seite oder Web API an; `null`: beide aus */
+    steamLimit(which: 'community' | 'api' | null): boolean;
   };
   stop(): void;
 }
@@ -585,11 +592,18 @@ export async function createFakePorts(
   let releaseRequests = 0;
   const bm = createFakeBm(now);
   const steam = createFakeSteamNames();
+  const steamApi = createFakeSteamWeb();
   const probe: FakePorts['probe'] = {
     releaseRequests: () => releaseRequests,
     bm: () => bm.toggle(),
     bmRequests: () => bm.requests(),
     steamRequests: () => steam.requests(),
+    steamApiRequests: () => steamApi.requests(),
+    steamLimit(which) {
+      steam.limit(which === 'community');
+      steamApi.limit(which === 'api');
+      return true;
+    },
     alarm() {
       if (!listener) return false;
       listener({
@@ -648,6 +662,7 @@ export async function createFakePorts(
     release,
     battlemetrics: bm.api,
     steamNames: steam.names,
+    steamApi: steamApi.api,
     probe,
     stop: () => server.close(),
   };
@@ -701,17 +716,54 @@ const FAKE_BM_MATCHES: Record<string, string[]> = {
   [FAKE_STEAM.two]: ['900101', FAKE_BM_GUEST.id],
 };
 
-export function createFakeSteamNames(): { names: SteamNames; requests(): number } {
+export function createFakeSteamNames(): { names: SteamNames; requests(): number; limit(on: boolean): void } {
   let requests = 0;
+  let limited = false;
   return {
     names: {
       async name(steamId) {
         requests++;
+        // wie die Community-Seite bei zu vielen Anfragen von einem Anschluss (RCP-0047)
+        if (limited) return { ok: false, why: 'limited', retryMs: 60_000 };
         const name = FAKE_STEAM_NAMES[steamId];
         return name ? { ok: true, name } : { ok: false, why: 'unknown' };
       },
     },
     requests: () => requests,
+    limit: (on) => void (limited = on),
+  };
+}
+
+/** Schlüssel, den die unechte Steam Web API annimmt (alles, was mit `probe` beginnt; die Form erlaubt kein „-“) */
+export const FAKE_STEAM_KEY = 'probe0123456789abcdef0123456789ab';
+/** Name der Adresse …/id/<Name>, den die unechte Web API auflöst (zu `FAKE_STEAM.one`) */
+export const FAKE_STEAM_VANITY = 'noxx-probe';
+
+/** Unechte Steam Web API (RCP-0047): gleiche Namen wie die unechte Community-Seite, dazu eine auflösbare Adresse */
+export function createFakeSteamWeb(): { api: SteamWebApi; requests(): number; limit(on: boolean): void } {
+  let requests = 0;
+  let limited = false;
+  const check = (key: string) => {
+    requests++;
+    if (!key.startsWith('probe')) return { ok: false, why: 'rejected', detail: 'HTTP 403' } as const;
+    return limited ? ({ ok: false, why: 'limited', retryMs: 60_000 } as const) : null;
+  };
+  return {
+    api: {
+      async summary(key, steamId) {
+        const no = check(key);
+        if (no) return no;
+        const name = FAKE_STEAM_NAMES[steamId];
+        return name ? { ok: true, name } : { ok: false, why: 'unknown' };
+      },
+      async vanity(key, name) {
+        const no = check(key);
+        if (no) return no;
+        return name === FAKE_STEAM_VANITY ? { ok: true, steamId: FAKE_STEAM.one } : { ok: false, why: 'unknown' };
+      },
+    },
+    requests: () => requests,
+    limit: (on) => void (limited = on),
   };
 }
 

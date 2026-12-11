@@ -33,7 +33,9 @@ import { createStore } from './settings.js';
 import { listServers } from './servers.js';
 import { createStats, type DesktopStats } from './stats.js';
 import { createThrottle } from './throttle.js';
+import { createSteamKey, type DesktopSteamKey } from './steamkey.js';
 import type { SteamNames } from './steamname.js';
+import type { SteamWebApi } from './steamweb.js';
 import { createTracker, type DesktopTracker } from './tracker.js';
 import { createUpdateCheck, type ReleaseSource, type UpdateCheck } from './update.js';
 
@@ -77,6 +79,8 @@ export interface DesktopCore {
   update: UpdateCheck;
   /** Spieler und Tracker über Battlemetrics (siehe `tracker.ts`); `tick()` läuft über `watch()` */
   tracker: DesktopTracker;
+  /** Eigener Steam-Web-API-Schlüssel für den Tracker (siehe `steamkey.ts`) */
+  steamKey: DesktopSteamKey;
   /** Szenen, Regeln, Zeitpläne, Hotkeys, Oil-Rig-Timer (siehe `automation.ts`) */
   automation: AutomationApi;
   /** Basen mit Notizen und Türcodes (siehe `bases.ts`); `tick()` läuft über `watch()` */
@@ -123,6 +127,8 @@ export function createDesktopCore(opts: {
   battlemetrics?: (token: string) => Battlemetrics;
   /** Steam-Profilname zu einer SteamID für die Suche im Tracker (RCP-0046); ohne Angabe gibt es den Ausweichweg nicht */
   steamNames?: SteamNames;
+  /** Steam Web API mit dem eigenen Schlüssel des Nutzers (RCP-0047); ohne Angabe gibt es den Schlüssel nicht */
+  steamApi?: SteamWebApi;
   /** Globale Hotkeys (RCP-0042); ohne Angabe gibt es keine */
   hotkeys?: HotkeyPort;
   /** Zwischenablage für Türcodes (RCP-0043); ohne Angabe lässt sich nichts kopieren */
@@ -267,6 +273,8 @@ export function createDesktopCore(opts: {
     enemies: (relayId, at) => tracker.alarmLines(relayId, at),
     link,
   });
+  // Eigener Steam-API-Schlüssel (RCP-0047): nur für Profilname und Adresse im Tracker, auf Eingabe des Nutzers
+  const steamKey = createSteamKey({ db, store: createStore(db), now, log, api: opts.steamApi, onChange });
   // Battlemetrics-Modul des Kerns ohne Chat (RCP-0041): eigene Quelle, unabhängig von der Rust+-Verbindung
   const tracker: DesktopTracker = createTracker({
     db,
@@ -276,6 +284,7 @@ export function createDesktopCore(opts: {
     log,
     api: opts.battlemetrics,
     steam: opts.steamNames,
+    steamKey: steamKey.lookup,
     onEvent: (e) => activity.tracker(e),
     onChange,
   });
@@ -571,6 +580,7 @@ export function createDesktopCore(opts: {
       automation.stop();
       stats.stop();
       tracker.stop();
+      steamKey.stop();
       activity.stop();
       // erst abbestellen (höchstens 1,5 s), dann die Verbindung schließen
       await Promise.race([cameras.stop(), new Promise((r) => setTimeout(r, 1_500))]);
@@ -638,6 +648,7 @@ export function createDesktopCore(opts: {
     stats,
     cameras,
     tracker,
+    steamKey,
     bases,
     feedStats(samples) {
       const active = servers.active();

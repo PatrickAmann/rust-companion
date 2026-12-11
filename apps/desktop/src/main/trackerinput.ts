@@ -7,6 +7,11 @@ import { printable } from '@rust-companion/core/rustplus/ports.js';
 export const STEAM_ID_RE = /^7656119\d{10}$/;
 /** Battlemetrics-Spieler-ID, wie die App sie annimmt */
 export const BM_ID_RE = /^\d{1,12}$/;
+/**
+ * Name einer Steam-Adresse …/id/<Name> (RCP-0047). Annahme, nicht belegt: Steam erlaubt Buchstaben, Ziffern, „_“ und
+ * „-“; die App nimmt 2 bis 32 Zeichen an.
+ */
+export const VANITY_RE = /^[0-9A-Za-z_-]{2,32}$/;
 export const NAME_MIN = 3;
 export const NAME_MAX = 64;
 
@@ -50,4 +55,16 @@ export function classifyInput(raw: string): TrackerInput {
   const name = printable(text, NAME_MAX);
   if (name.length < NAME_MIN) return bad(`Für die Suche nach Namen bitte mindestens ${NAME_MIN} Zeichen eingeben.`);
   return { kind: 'name', name };
+}
+
+/**
+ * Steam-Adresse mit eigenem Namen `steamcommunity.com/id/<Name>` (RCP-0047): mit hinterlegtem Steam-API-Schlüssel
+ * löst die App sie auf. `null`: keine solche Adresse; `name: null`: eine, aber der Name hat nicht die erwartete Form
+ * (2 bis 32 Zeichen aus Buchstaben, Ziffern, „_“ und „-“) und geht deshalb in keine Anfrage.
+ */
+export function parseVanity(raw: string): { name: string | null } | null {
+  const m = /^(?:https?:\/\/)?(?:www\.)?steamcommunity\.com\/id\/(.*)$/i.exec(printable(raw, 300));
+  if (!m) return null;
+  const name = /^([^/?#]*)\/?(?:[?#].*)?$/.exec(m[1]!)?.[1] ?? '';
+  return { name: VANITY_RE.test(name) ? name : null };
 }

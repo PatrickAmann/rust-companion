@@ -63,6 +63,19 @@ export function secureDelete(db: Db, log: Log): boolean {
   }
 }
 
+/**
+ * Leert das WAL (`wal_checkpoint(TRUNCATE)`): dort stünden sonst ältere Fassungen einer Seite mit einem ersetzten
+ * oder gelöschten Geheimnis (Battlemetrics-Token, Steam-Schlüssel). Zusammen mit `secureDelete` bleibt kein Klartext
+ * in der Datei.
+ */
+export function scrubWal(db: Db, log: Log, area: string): void {
+  try {
+    db.$client.pragma('wal_checkpoint(TRUNCATE)');
+  } catch (e) {
+    log(area, `WAL nicht geleert: ${e instanceof Error ? e.name : 'Fehler'}`);
+  }
+}
+
 export interface Settings {
   get(): NotifySettings;
   /** Übernimmt nur bekannte Schalter mit Wahrheitswert; liefert den neuen Stand */

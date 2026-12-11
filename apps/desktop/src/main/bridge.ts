@@ -6,6 +6,7 @@ import { CAMERA_NAME_MAX, isCameraId, type DesktopCameras } from './cameras.js';
 import type { DesktopMap } from './map.js';
 import type { Minimap } from './minimap.js';
 import type { DesktopStats } from './stats.js';
+import type { DesktopSteamKey } from './steamkey.js';
 import type { DesktopTracker } from './tracker.js';
 import type { UpdateCheck } from './update.js';
 import type { BaseCodeSecret, BaseResult } from '../shared/bases.js';
@@ -70,6 +71,10 @@ export interface BridgeDeps {
     Partial<Pick<DesktopTracker, 'add' | 'pick'>>;
   /** Öffnet die Token-Seite von Battlemetrics; nimmt bewusst keine Adresse entgegen */
   openBmTokens?: () => boolean;
+  /** Eigener Steam-Web-API-Schlüssel (RCP-0047); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
+  steamKey?: Pick<DesktopSteamKey, 'state' | 'set' | 'remove'>;
+  /** Öffnet die Schlüssel-Seite von Steam; nimmt bewusst keine Adresse entgegen */
+  openSteamKeys?: () => boolean;
   /** Basen mit Notizen und Türcodes (RCP-0043); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
   bases?: Omit<DesktopBases, 'tick' | 'stop' | 'markerNames'>;
   /** Kennung des eigenen Fensters, aus dem der Aufruf kommt (`main`, `minimap`); sonst `undefined` */
@@ -407,6 +412,27 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
           ? tracker.move(playerId, groupKey, toGroup)
           : BAD_INPUT,
       ),
+    );
+  }
+  const steamKey = deps.steamKey;
+  if (steamKey) {
+    ipc.handle(
+      CHANNELS.steamKey,
+      guard(() => steamKey.state()),
+    );
+    // der Schlüssel ist ein Geheimnis: er geht nur hinein, keine Antwort enthält ihn
+    ipc.handle(
+      CHANNELS.setSteamKey,
+      guard((key) => (typeof key === 'string' && key.length <= 100 ? steamKey.set(key) : BAD_INPUT)),
+    );
+    ipc.handle(
+      CHANNELS.removeSteamKey,
+      guard(() => steamKey.remove()),
+    );
+    // ohne Argumente: was die Oberfläche mitschickt, wird nicht gelesen
+    ipc.handle(
+      CHANNELS.openSteamKeys,
+      guard(() => deps.openSteamKeys?.() ?? false),
     );
   }
   // Szenen, Regeln, Hotkeys, Oil-Rig-Timer (RCP-0042): hier Typen der Kennungen, den Inhalt prüft `automation.ts`

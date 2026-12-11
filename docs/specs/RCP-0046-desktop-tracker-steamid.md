@@ -94,3 +94,7 @@ Rückmeldung von Patrick nach dem ersten Blick: Der Weg über die SteamID sei zu
 - Die Eingabezeile ist auf den Namen ausgerichtet (Platzhalter „Name im Spiel, z. B. .psY“). Wer gerade online ist und als Einziger genau so heißt (Groß-/Kleinschreibung egal), wird sofort getrackt, ohne Anfrage an Battlemetrics. Teiltreffer und mehrdeutige Namen gehen wie bisher in die Auswahl, in der auch Offline-Spieler stehen. Abweichung vom Bot: der Bot trackt auch bei eindeutigem Teiltreffer in der Online-Liste; die App fragt dann nach, weil ihre Suche zusätzlich Offline-Spieler kennt.
 - Namenswechsel: Getrackt wird immer die Battlemetrics-Spieler-ID, nicht der Name. Ein getrackter Spieler bleibt nach einer Umbenennung getrackt, und der Wechsel steht im Protokoll (wie im Bot). Die SteamID ist dafür nicht nötig; sie bleibt eine Ergänzung.
 - Test: `[Nachtrag] Name eines Online-Spielers …` in `test/rcp-0046-desktop-tracker-steamid.test.ts`.
+
+## Nachtrag 2026-12-11: Steam Web API (RCP-0047)
+
+Im Test mit echtem Token lieferte der Abgleich nichts, und Steam beantwortete die Abfrage der Profilseite mit HTTP 429. RCP-0047 ergänzt deshalb einen eigenen Steam-Web-API-Schlüssel: Mit Schlüssel kommt der Profilname von der Web API statt von der Profilseite, und Adressen `…/id/<Name>` (oben Nicht-Ziel) werden aufgelöst. Ohne Schlüssel gilt diese Spec unverändert, bis auf die Meldungen beim Limit und bei solchen Adressen (Verweis auf den Schlüssel).

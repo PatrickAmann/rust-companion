@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|overview|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -1279,6 +1279,138 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const state = db.select().from(rustState).all();
       db.$client.close();
       expect(state.some((r) => r.value.includes(token))).toBe(false);
+    },
+    120_000,
+  );
+
+  // RCP-0047: eigener Steam-API-Schlüssel gegen die unechte Steam Web API des Probe-Modus (kein Netz)
+  it.skipIf(!!packagedApp)(
+    '[RCP-0047] Limit der Community-Seite mit Verweis, Schlüssel hinterlegen, SteamID und Adresse über die Web API, Schlüssel entfernen',
+    async () => {
+      const dataDir = tmp();
+      const { cdp } = await paired(dataDir);
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const nav = (view: string) => click(`nav button[data-view=${view}]`);
+      const probe = () =>
+        cdp.eval<{ steamRequests: number; steamApiRequests: number; opened: string[] }>('window.rc.probe("state")');
+      const key = 'probe0123456789abcdef0123456789ab';
+      const wrong = 'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF';
+      const steamId = '76561190000000101';
+      const pause = () => new Promise((r) => setTimeout(r, 2100));
+
+      // Battlemetrics-Token und Zuordnung über die Brücke (der Weg über die Oberfläche steht im Test zu RCP-0041)
+      expect(await cdp.eval('window.rc.setBmToken("probe-bm-token-0123456789").then((r) => r.ok)')).toBe(true);
+      expect(await cdp.eval('window.rc.assignBmServer("9000001").then((r) => r.ok)')).toBe(true);
+      expect(await cdp.eval('window.rc.steamKey()')).toEqual({ available: true, key: false, rejected: false });
+
+      // ohne Schlüssel und mit Limit der Community-Seite: die Meldung nennt den eigenen Schlüssel und führt hin
+      expect(await cdp.eval('window.rc.probe("steamLimit", "community")')).toBe(true);
+      await nav('tracker');
+      await cdp.waitFor('!!document.querySelector("[data-testid=add-input]")', 'Spieler hinzufügen');
+      await typeInto(cdp, '[data-testid=add-input]', steamId);
+      await click('[data-testid=add-submit]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=add-steam-key]")', 'Verweis auf den Schlüssel');
+      expect(await text('[data-testid=add-problem]')).toMatch(
+        /zu viele Anfragen von diesem Anschluss.*eigenen Steam-API-Schlüssel \(Einstellungen → Steam\)/,
+      );
+      expect(await probe()).toMatchObject({ steamRequests: 1, steamApiRequests: 0 });
+      await cdp.eval('document.querySelector("[data-testid=add-panel]").scrollIntoView()');
+      await shots(cdp, 'steam-limit-ohne-schluessel');
+      await click('[data-testid=add-steam-key]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=steam-key-state]")', 'Abschnitt Steam');
+      expect(await text('[data-testid=steam-key-state]')).toBe('nicht hinterlegt');
+      expect(await count('[data-testid=steam] [data-testid=skeleton]')).toBe(0);
+      // der Sprung hat den Abschnitt in den sichtbaren Bereich geholt
+      expect(
+        await cdp.eval(
+          '(() => { const r = document.querySelector("[data-testid=steam]").getBoundingClientRect(); return r.top >= 0 && r.top < window.innerHeight; })()',
+        ),
+      ).toBe(true);
+      await shots(cdp, 'einstellungen-steam');
+
+      // Schlüssel-Seite: feste Adresse; falscher Schlüssel abgelehnt; richtiger geprüft und hinterlegt
+      await click('[data-testid=steam-key-page]');
+      await cdp.waitFor('window.rc.probe("state").then((s) => s.opened.length === 1)', 'Schlüssel-Seite geöffnet');
+      expect((await probe()).opened).toEqual(['https://steamcommunity.com/dev/apikey']);
+      expect(await cdp.eval('document.querySelector("[data-testid=steam-key]").type')).toBe('password');
+      await typeInto(cdp, '[data-testid=steam-key]', wrong);
+      await click('[data-testid=steam-key-save]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=steam-key-note]")', 'Meldung zum Schlüssel');
+      expect(await text('[data-testid=steam-key-note]')).toBe(
+        'Steam lehnt den Schlüssel ab. Bitte den Schlüssel prüfen.',
+      );
+      expect(await text('[data-testid=steam-key-state]')).toBe('nicht hinterlegt');
+      await typeInto(cdp, '[data-testid=steam-key]', key);
+      await click('[data-testid=steam-key-save]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=steam-key-state]")?.innerText === "hinterlegt"',
+        'Schlüssel hinterlegt',
+      );
+      expect(await text('[data-testid=steam-key-note]')).toBe('Schlüssel geprüft und hinterlegt.');
+      expect(await cdp.eval('document.querySelector("[data-testid=steam-key]").value')).toBe('');
+      // keine Antwort der Brücke nennt den Schlüssel
+      expect(
+        await cdp.eval(
+          `Promise.all([window.rc.steamKey(), window.rc.tracker(), window.rc.settings(), window.rc.state(), window.rc.info()]).then((a) => JSON.stringify(a).includes(${JSON.stringify(key)}))`,
+        ),
+      ).toBe(false);
+      expect((await probe()).steamApiRequests).toBe(2);
+      await shots(cdp, 'einstellungen-steam-hinterlegt');
+
+      // SteamID: der Name kommt jetzt von der Web API, die Community-Seite (weiter im Limit) wird nicht gefragt
+      await nav('tracker');
+      await cdp.waitFor('!!document.querySelector("[data-testid=add-input]")', 'Spieler hinzufügen');
+      await pause();
+      await typeInto(cdp, '[data-testid=add-input]', steamId);
+      await click('[data-testid=add-submit]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=add-candidate]").length === 2', 'zwei Kandidaten');
+      expect(await text('[data-testid=add-note]')).toContain('Gefunden über den Steam-Namen „noxx“');
+      expect(await count('[data-testid=add-problem]')).toBe(0);
+      expect(await probe()).toMatchObject({ steamRequests: 1, steamApiRequests: 3 });
+      // Adresse …/id/<Name>: auflösen und weiter wie bei der SteamID (zwei Anfragen an die Web API)
+      await pause();
+      await typeInto(cdp, '[data-testid=add-input]', 'https://steamcommunity.com/id/noxx-probe');
+      await click('[data-testid=add-submit]');
+      await cdp.waitFor('window.rc.probe("state").then((s) => s.steamApiRequests === 5)', 'Adresse aufgelöst');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=add-candidate]").length === 2', 'zwei Kandidaten');
+      expect(await count('[data-testid=add-problem]')).toBe(0);
+      // nie von selbst getrackt
+      expect(await count('[data-testid=tracked]')).toBe(0);
+      // Limit der Web API: eigene Meldung, kein Rückfall auf die Community-Seite
+      expect(await cdp.eval('window.rc.probe("steamLimit", "api")')).toBe(true);
+      await pause();
+      await typeInto(cdp, '[data-testid=add-input]', steamId);
+      await click('[data-testid=add-submit]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=add-problem]")?.innerText.includes("mit deinem API-Schlüssel")',
+        'Limit der Web API',
+      );
+      expect((await probe()).steamRequests).toBe(1);
+
+      // Schlüssel entfernen: mit Bestätigung; danach nicht mehr in Datenbank und Log
+      await nav('settings');
+      await cdp.waitFor('!!document.querySelector("[data-testid=steam-key-remove]")', 'Schlüssel entfernen');
+      await click('[data-testid=steam-key-remove]');
+      await click('[data-testid=steam-key-remove-confirm]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=steam-key-state]")?.innerText === "nicht hinterlegt"',
+        'Schlüssel entfernt',
+      );
+      expect(await text('[data-testid=steam-key-note]')).toBe(
+        'Schlüssel entfernt. Die Steam Web API wird nicht mehr abgefragt.',
+      );
+      expect(await cdp.eval('window.rc.steamKey()')).toEqual({ available: true, key: false, rejected: false });
+      const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(logText).toContain('steam: Schlüssel hinterlegt');
+      expect(logText).toContain('steam: Schlüssel entfernt');
+      expect(logText).toContain('steam: Schlüssel nicht übernommen: HTTP 403');
+      for (const secret of [key, wrong, steamId]) expect(logText).not.toContain(secret);
+      const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
+      const state = db.select().from(rustState).all();
+      db.$client.close();
+      expect(state.some((r) => r.key === 'desktopSteamKey' || r.value.includes(key))).toBe(false);
     },
     120_000,
   );

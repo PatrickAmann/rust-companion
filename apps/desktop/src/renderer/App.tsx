@@ -96,6 +96,8 @@ export function App() {
   const [update, setUpdate] = useState<UpdateState>();
   /** Stelle, auf der die Karte öffnet (Sprung von einer Basis zu ihrem Marker); jede andere Wahl der Ansicht verwirft sie */
   const [mapFocus, setMapFocus] = useState<{ x: number; y: number }>();
+  /** Zählt Sprünge aus dem Tracker zum Abschnitt „Steam“ der Einstellungen (RCP-0047); 0: kein Sprung */
+  const [steamFocus, setSteamFocus] = useState(0);
   const loadUpdate = useCallback(() => window.rc.update().then(setUpdate, () => undefined), []);
   const reloadUpdate = useCallback(() => void loadUpdate(), [loadUpdate]);
   useEffect(() => {
@@ -191,6 +193,7 @@ export function App() {
   const select = (id: ViewId) => {
     setNotice(undefined);
     setMapFocus(undefined);
+    setSteamFocus(0);
     setView(id);
   };
 
@@ -291,6 +294,10 @@ export function App() {
               name={shown?.name}
               goServers={() => select('servers')}
               goSettings={() => select('settings')}
+              goSteamKey={() => {
+                select('settings');
+                setSteamFocus((n) => n + 1);
+              }}
             />
           ) : view === 'bases' ? (
             <BasesView
@@ -310,6 +317,7 @@ export function App() {
               reloadUpdate={reloadUpdate}
               notice={notice}
               actions={actions}
+              steamFocus={steamFocus}
             />
           ) : (
             <Placeholder title={current.label} />
