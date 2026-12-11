@@ -87,6 +87,8 @@ export interface MapItem extends MapItemInput {
   /** ms seit Epoche */
   createdAt: number;
   updatedAt: number;
+  /** Name der Basis, die mit diesem Marker verknüpft ist (RCP-0043); fehlt ohne Verknüpfung */
+  base?: string;
 }
 
 /** Steuerzeichen raus, Leerraum zusammengefasst, gekürzt (wie `printable` des Kerns, hier ohne dessen Abhängigkeiten) */

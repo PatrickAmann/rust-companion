@@ -18,6 +18,7 @@ import type { AccountSummary, AppState, DeviceResult, DevicesState, LinkResult, 
 import { createActivity, type Activity, type ActivityApi } from './activity.js';
 import { createAutomation, type Automation, type AutomationApi } from './automation.js';
 import { createAutoServer, type AutoServer } from './autoserver.js';
+import { createBases, type ClipboardPort, type DesktopBases } from './bases.js';
 import { createCameras, type CameraRecord, type DesktopCameras, type ThumbCache } from './cameras.js';
 import { createDevices, type DesktopDevices } from './devices.js';
 import type { HotkeyPort } from './hotkeys.js';
@@ -72,6 +73,8 @@ export interface DesktopCore {
   tracker: DesktopTracker;
   /** Szenen, Regeln, Zeitpläne, Hotkeys, Oil-Rig-Timer (siehe `automation.ts`) */
   automation: AutomationApi;
+  /** Basen mit Notizen und Türcodes (siehe `bases.ts`); `tick()` läuft über `watch()` */
+  bases: DesktopBases;
   /** Speist gestellte Team-Stände in die Statistik des aktiven Servers ein (Probe-Modus); `false` ohne bekannten Wipe */
   feedStats(samples: { at: number; team: unknown }[]): boolean;
   /** Legt einen Timer beliebiger Dauer für den aktiven Server an (Probe-Modus) */
@@ -113,6 +116,8 @@ export function createDesktopCore(opts: {
   battlemetrics?: (token: string) => Battlemetrics;
   /** Globale Hotkeys (RCP-0042); ohne Angabe gibt es keine */
   hotkeys?: HotkeyPort;
+  /** Zwischenablage für Türcodes (RCP-0043); ohne Angabe lässt sich nichts kopieren */
+  clipboard?: ClipboardPort;
 }): DesktopCore {
   const { db, auth, push, relay, log, onChange } = opts;
   const now = opts.now ?? Date.now;
@@ -250,6 +255,22 @@ export function createDesktopCore(opts: {
     cache: opts.mapCache,
     onChange,
     stats,
+    bases: (relayId, wipe) => bases.markerNames(relayId, wipe),
+  });
+  // Basen mit Notizen und Türcodes (RCP-0043): ohne Zugang zu Benachrichtigungen und Protokoll
+  const bases: DesktopBases = createBases({
+    db,
+    store: createStore(db),
+    now,
+    log,
+    active: () => servers.active(),
+    wipe: wipeOf,
+    cameras: (relayId) => {
+      const state = cameras.read();
+      return state.relayId === relayId ? state.cameras.map((c) => ({ id: c.id, name: c.name })) : [];
+    },
+    clipboard: opts.clipboard,
+    onChange,
   });
 
   const mapItems = createMapItems({ db, now });
@@ -465,6 +486,8 @@ export function createDesktopCore(opts: {
     },
     async stop() {
       stopped = true;
+      // ein kopierter Türcode verschwindet aus der Zwischenablage (höchstens 0,5 s warten)
+      await Promise.race([bases.stop(), new Promise((r) => setTimeout(r, 500))]);
       automation.stop();
       stats.stop();
       tracker.stop();
@@ -529,6 +552,7 @@ export function createDesktopCore(opts: {
     stats,
     cameras,
     tracker,
+    bases,
     feedStats(samples) {
       const active = servers.active();
       const wipe = active && wipeOf(active.relayId);
@@ -548,6 +572,8 @@ export function createDesktopCore(opts: {
       // Battlemetrics: `tick()` fragt höchstens alle 60 s und nur mit Token und aktivem Server
       tracker.tick().catch(failed('Battlemetrics'));
       automation.tick();
+      // Zwischenablage nach einem kopierten Türcode leeren
+      void bases.tick();
       // nur bei bestätigter Verbindung: steht bloß der WebSocket zum Relay, fragt die App nichts
       if (!servers.active() || !link.connected()) return;
       overview.read().catch(failed('Beobachten'));

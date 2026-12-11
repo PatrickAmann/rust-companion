@@ -1,5 +1,6 @@
 import {
   IconAlarm,
+  IconBuildingCastle,
   IconChartBar,
   IconChevronDown,
   IconLayoutDashboard,
@@ -16,6 +17,7 @@ import type { AppInfo, AppState, UpdateState } from '../shared/api.js';
 import { useAlarms } from './alarms.js';
 import { DATE, type Actions, type Notice } from './ui.js';
 import { AlarmsView } from './views/AlarmsView.js';
+import { BasesView } from './views/BasesView.js';
 import { DevicesView } from './views/DevicesView.js';
 import { MapView } from './views/MapView.js';
 import { MinimapView } from './views/MinimapView.js';
@@ -28,7 +30,8 @@ import { TrackerView } from './views/TrackerView.js';
 
 const POLL_MS = 3_000;
 
-type ViewId = 'servers' | 'overview' | 'map' | 'minimap' | 'devices' | 'alarms' | 'stats' | 'tracker' | 'settings';
+type ViewId =
+  'servers' | 'overview' | 'map' | 'minimap' | 'devices' | 'alarms' | 'stats' | 'tracker' | 'bases' | 'settings';
 
 interface NavItem {
   id: ViewId;
@@ -45,6 +48,7 @@ const ACTIVE_NAV: NavItem[] = [
   { id: 'alarms', label: 'Alarme & Timer', icon: IconAlarm },
   { id: 'stats', label: 'Session-Statistik', icon: IconChartBar },
   { id: 'tracker', label: 'Spieler & Tracker', icon: IconRadar },
+  { id: 'bases', label: 'Basen', icon: IconBuildingCastle },
 ];
 const SETTINGS_NAV: NavItem = { id: 'settings', label: 'Einstellungen', icon: IconSettings };
 const ALL_NAV = [SERVER_NAV, ...ACTIVE_NAV, SETTINGS_NAV];
@@ -89,6 +93,8 @@ export function App() {
   const [target, setTarget] = useState<number>();
   const alarms = useAlarms();
   const [update, setUpdate] = useState<UpdateState>();
+  /** Stelle, auf der die Karte öffnet (Sprung von einer Basis zu ihrem Marker); jede andere Wahl der Ansicht verwirft sie */
+  const [mapFocus, setMapFocus] = useState<{ x: number; y: number }>();
   const reloadUpdate = useCallback(() => {
     window.rc.update().then(setUpdate, () => undefined);
   }, []);
@@ -181,6 +187,7 @@ export function App() {
   const current = ALL_NAV.find((n) => n.id === view) ?? SERVER_NAV;
   const select = (id: ViewId) => {
     setNotice(undefined);
+    setMapFocus(undefined);
     setView(id);
   };
 
@@ -251,6 +258,7 @@ export function App() {
               name={shown?.name}
               goServers={() => select('servers')}
               goMinimap={() => select('minimap')}
+              focus={mapFocus}
             />
           ) : view === 'minimap' ? (
             <MinimapView goMap={() => select('map')} />
@@ -275,6 +283,16 @@ export function App() {
               name={shown?.name}
               goServers={() => select('servers')}
               goSettings={() => select('settings')}
+            />
+          ) : view === 'bases' ? (
+            <BasesView
+              key={shown?.id ?? 0}
+              name={shown?.name}
+              goServers={() => select('servers')}
+              goMap={(at) => {
+                select('map');
+                setMapFocus(at);
+              }}
             />
           ) : view === 'settings' ? (
             <SettingsView

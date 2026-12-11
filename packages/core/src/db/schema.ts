@@ -268,3 +268,44 @@ export const bmObserved = sqliteTable(
   },
   (t) => [index('bm_observed_player_idx').on(t.bmPlayerId, t.bmId, t.end)],
 );
+
+/**
+ * Basen der Desktop-App (RCP-0043): je Server und Wipe ein Name, eine freie Notiz, optional ein eigener
+ * Kartenmarker (`map_items.id`) und Verweise auf Geräte (Entity-IDs) und Kameras (Kennungen).
+ */
+export const bases = sqliteTable(
+  'bases',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    relayId: text('relay_id').notNull(),
+    wipe: text('wipe').notNull(),
+    name: text('name').notNull(),
+    note: text('note').notNull().default(''),
+    /** Eigener Marker der Karte; gibt es ihn nicht mehr, gilt die Basis als nicht verknüpft */
+    markerId: integer('marker_id'),
+    devices: text('devices', { mode: 'json' }).$type<string[]>().notNull().default([]),
+    cameras: text('cameras', { mode: 'json' }).$type<string[]>().notNull().default([]),
+    /** `own` (nur ich) oder `team` (vorgesehen für den Companion-Server) */
+    visibility: text('visibility').notNull().default('own'),
+    /** ms seit Epoche */
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [index('bases_relay_idx').on(t.relayId, t.wipe)],
+);
+
+/** Türcodes einer Basis (RCP-0043). `code` ist ein Geheimnis: nur hier, nie im Log oder in Meldungen. */
+export const baseCodes = sqliteTable(
+  'base_codes',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    baseId: integer('base_id')
+      .notNull()
+      .references(() => bases.id, { onDelete: 'cascade' }),
+    label: text('label').notNull(),
+    code: text('code').notNull(),
+    /** ms seit Epoche */
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('base_codes_base_idx').on(t.baseId)],
+);

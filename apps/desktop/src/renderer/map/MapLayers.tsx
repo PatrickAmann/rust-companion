@@ -1,7 +1,7 @@
 // Ebenen der Karte über dem Bild: Raster und Zonen als SVG, Beschriftungen und Marker als HTML. Alles liegt in
 // Koordinaten des skalierten Bilds und bewegt sich mit ihm; gezeichnet wird nur, was im Fenster `win` liegt
 // (sichtbarer Ausschnitt plus Rand, in Stufen), damit auch große Karten bei starkem Zoom wenige Knoten haben.
-import { IconSkull } from '@tabler/icons-react';
+import { IconHome2, IconSkull } from '@tabler/icons-react';
 import { memo, useMemo, type CSSProperties } from 'react';
 import {
   MEMBER_COLORS,
@@ -35,6 +35,8 @@ const NO_HEAT: MapHeatCell[] = [];
 export interface ShownItem extends MapItemInput {
   /** `null`: Entwurf, noch nicht gespeichert */
   id: number | null;
+  /** Name der verknüpften Basis (RCP-0043): der Marker trägt dann ein kleines Kennzeichen */
+  base?: string;
 }
 
 /** Ausschnitt in Pixeln des skalierten Bilds */
@@ -331,10 +333,17 @@ export const MapLayers = memo(function MapLayers(props: {
                 style={at(p)}
                 data-item={i.id ?? 'draft'}
                 data-testid="map-item"
-                title={i.note || undefined}
+                title={
+                  [i.base !== undefined ? `Basis „${i.base}“` : '', i.note].filter(Boolean).join(' · ') || undefined
+                }
               >
                 <span className="pin" style={{ background: color }}>
                   <Glyph size={14} stroke={2} aria-hidden="true" />
+                  {i.base !== undefined ? (
+                    <span className="basebadge" data-testid="map-base-badge" aria-label="Basis">
+                      <IconHome2 size={9} stroke={2.5} aria-hidden="true" />
+                    </span>
+                  ) : null}
                 </span>
                 <span className="nm">{i.name || 'Neuer Marker'}</span>
               </button>

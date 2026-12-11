@@ -7,6 +7,7 @@ import type {
   SceneInput,
   SceneRunResult,
 } from './automation.js';
+import type { BaseCodeInput, BaseCodeSecret, BaseContext, BaseInput, BaseResult, BasesState } from './bases.js';
 import type { MapItem, MapItemInput } from './mapitems.js';
 
 export interface AppInfo {
@@ -211,6 +212,20 @@ export interface DesktopApi {
   setAutomationOptions(patch: Partial<AutomationOptions>): Promise<AutomationOptions>;
   /** Hebt die Pause der globalen Bremse auf */
   resumeRules(): Promise<ActionResult>;
+  /** Basen des aktiven Servers und des laufenden Wipes (RCP-0043); ohne Werte von Türcodes */
+  bases(): Promise<BasesState>;
+  saveBase(ctx: BaseContext, id: number | null, input: BaseInput): Promise<BaseResult>;
+  deleteBase(ctx: BaseContext, id: number): Promise<ActionResult>;
+  /** Der Wert eines Türcodes geht nur hinein; `code` = `null` lässt ihn beim Ändern stehen */
+  saveBaseCode(ctx: BaseContext, baseId: number, codeId: number | null, input: BaseCodeInput): Promise<ActionResult>;
+  deleteBaseCode(ctx: BaseContext, baseId: number, codeId: number): Promise<ActionResult>;
+  /** „Code zeigen“: die einzige Antwort der Brücke mit einem Geheimnis, für genau einen Code, nur im Hauptfenster */
+  revealBaseCode(ctx: BaseContext, baseId: number, codeId: number): Promise<BaseCodeSecret>;
+  /** Kopiert im Hauptprozess in die Zwischenablage (der Wert kommt nicht in die Oberfläche); sie wird später geleert */
+  copyBaseCode(ctx: BaseContext, baseId: number, codeId: number): Promise<ActionResult>;
+  /** Übernimmt Name und Notiz der Basen des letzten Wipes, nie die Codes */
+  adoptBases(ctx: BaseContext): Promise<ActionResult>;
+  dropPreviousBases(ctx: BaseContext): Promise<ActionResult>;
   /** Nur im Probe-Modus (`AppInfo.fake`): löst Probe-Ereignisse aus bzw. liest gezählte Benachrichtigungen */
   probe(name: string, arg?: unknown): Promise<unknown>;
   /** Die App soll eine Ansicht öffnen (Klick auf eine Benachrichtigung) */
@@ -294,6 +309,15 @@ export const CHANNELS = {
   setOilRig: 'rc:oilrig-set',
   setAutomationOptions: 'rc:automation-options',
   resumeRules: 'rc:rules-resume',
+  bases: 'rc:bases',
+  saveBase: 'rc:base-save',
+  deleteBase: 'rc:base-delete',
+  saveBaseCode: 'rc:base-code-save',
+  deleteBaseCode: 'rc:base-code-delete',
+  revealBaseCode: 'rc:base-code-reveal',
+  copyBaseCode: 'rc:base-code-copy',
+  adoptBases: 'rc:bases-adopt',
+  dropPreviousBases: 'rc:bases-drop-previous',
   probe: 'rc:probe',
   navigate: 'rc:navigate',
   speak: 'rc:speak',

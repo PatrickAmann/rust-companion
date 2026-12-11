@@ -65,7 +65,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     const dataDir = tmp();
     const { cdp } = await launch(dataDir);
     expect(await cdp.eval('document.title')).toBe('rust-companion');
-    expect(await cdp.eval('document.querySelectorAll("nav button").length')).toBe(9);
+    expect(await cdp.eval('document.querySelectorAll("nav button").length')).toBe(10);
     expect(await cdp.eval('document.querySelector("nav button.on").dataset.view')).toBe('servers');
     expect(await cdp.eval('document.querySelectorAll("[data-testid=server]").length')).toBe(0);
     expect(await cdp.eval('document.querySelector("[data-testid=pair-hint]").innerText')).toContain(
@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|alarms|assignBmServer|autoServer|automation|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|createTimer|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|overview|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|runScene|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|overview|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -2108,6 +2108,147 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await click('[data-testid=devices-tab-rules]');
       await cdp.waitFor('!!document.querySelector("[data-testid=rule-problem]")', 'Regel ohne Szene');
       expect(await text('[data-testid=rule-problem]')).toBe('Die Szene gibt es nicht mehr.');
+    },
+    120_000,
+  );
+
+  // RCP-0043: Basen mit Notizen und Türcodes. Der Code ist ein erfundener Probe-Wert; die Zwischenablage ist die der Probe.
+  it.skipIf(!!packagedApp)(
+    '[RCP-0043] Basis anlegen, Code hinzufügen, verdeckt, anzeigen, kopieren (Probe-Zwischenablage), Basis löschen',
+    async () => {
+      const PROBE_CODE = '90517326';
+      const dataDir = tmp();
+      const app = await paired(dataDir);
+      const { cdp } = app;
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const inDom = () =>
+        cdp.eval<boolean>(`document.documentElement.outerHTML.includes(${JSON.stringify(PROBE_CODE)})`);
+      const clip = () => cdp.eval<{ filled: boolean; length: number }>('window.rc.probe("clipboard")');
+
+      await click('nav button[data-view=bases]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=bases-empty]")', 'leere Ansicht Basen');
+      expect(await text('[data-testid=bases-sub]')).toContain('0 von 20 in diesem Wipe');
+      expect(await text('[data-testid=bases-sub]')).toContain('kommt mit dem Companion-Server');
+      await shots(cdp, 'basen-leer');
+
+      // ein eigener Marker der Karte, mit dem die Basis verknüpft wird
+      await cdp.waitFor('window.rc.map().then((m) => m.status === "ok")', 'Karte geladen', 30_000);
+      expect(
+        await cdp.eval(`window.rc.map().then((m) => window.rc.saveMapItem({ relayId: m.relayId, wipe: m.map.wipe }, null, {
+          kind: "marker", name: "Zuhause", note: "", color: "green", icon: "home",
+          x: m.map.mapSize / 2, y: m.map.mapSize / 2, x2: null, y2: null, radius: null, visibility: "own",
+        })).then((r) => r.ok)`),
+      ).toBe(true);
+
+      // Basis anlegen
+      await click('[data-testid=base-new-empty]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=base-form]")', 'Formular Basis');
+      expect(await cdp.eval('document.querySelector("[data-testid=base-save]").disabled')).toBe(true);
+      await typeInto(cdp, '[data-testid=base-name]', 'Hauptbasis');
+      await typeInto(cdp, '[data-testid=base-note]', 'Eingang im Norden.\nTC im Keller.');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=base-marker] option").length === 2', 'Marker wählbar');
+      await cdp.eval(`(() => {
+        const el = document.querySelector("[data-testid=base-marker]");
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, el.options[1].value);
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await click('[data-testid=base-device][data-entity="4711"]');
+      await shots(cdp, 'basen-formular');
+      await click('[data-testid=base-save]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=base-detail]")', 'Basis angelegt');
+      expect(await text('[data-testid=base-title]')).toBe('Hauptbasis');
+      expect(await text('[data-testid=base-marker-line]')).toContain('Marker „Zuhause“');
+      expect(await text('[data-testid=base-note-text]')).toBe('Eingang im Norden.\nTC im Keller.');
+      expect(await text('[data-testid=base-refs]')).toContain('Licht Base');
+      expect(await text('[data-testid=codes-empty]')).toBe('Noch kein Code eingetragen.');
+
+      // Code hinzufügen: nur Ziffern, danach verdeckt
+      await click('[data-testid=code-new]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=code-form]")', 'Formular Code');
+      await typeInto(cdp, '[data-testid=code-label]', 'Haupttor');
+      await typeInto(cdp, '[data-testid=code-value]', '12');
+      expect(await cdp.eval('document.querySelector("[data-testid=code-save]").disabled')).toBe(true);
+      expect(await cdp.eval('document.querySelector("[data-testid=code-value]").type')).toBe('password');
+      await typeInto(cdp, '[data-testid=code-value]', PROBE_CODE);
+      await cdp.waitFor('document.querySelector("[data-testid=code-save]")?.disabled === false', 'Speichern');
+      await click('[data-testid=code-save]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=code-row]").length === 1', 'Code angelegt');
+      expect(await text('[data-testid=code-name]')).toBe('Haupttor');
+      expect(await text('[data-testid=code-shown]')).toBe('••••');
+      expect(await inDom()).toBe(false);
+      // der regelmäßige Stand trägt den Wert nicht
+      expect(await cdp.eval(`window.rc.bases().then((s) => JSON.stringify(s).includes("${PROBE_CODE}"))`)).toBe(false);
+      expect(await cdp.eval('window.rc.bases().then((s) => s.bases[0].codes.map((c) => c.label))')).toEqual([
+        'Haupttor',
+      ]);
+      await shots(cdp, 'basen-verdeckt');
+
+      // anzeigen und wieder verdecken
+      await click('[data-testid=code-toggle]');
+      await cdp.waitFor('document.querySelector("[data-testid=code-shown]")?.dataset.open === "true"', 'angezeigt');
+      expect(await text('[data-testid=code-shown]')).toBe(PROBE_CODE);
+      expect(await text('[data-testid=code-row]')).toContain('s verdeckt');
+      await shots(cdp, 'basen-angezeigt');
+      await click('[data-testid=code-toggle]');
+      await cdp.waitFor('document.querySelector("[data-testid=code-shown]")?.dataset.open === "false"', 'verdeckt');
+      expect(await inDom()).toBe(false);
+      // Verlassen der Ansicht verdeckt ebenfalls
+      await click('[data-testid=code-toggle]');
+      await cdp.waitFor('document.querySelector("[data-testid=code-shown]")?.dataset.open === "true"', 'angezeigt');
+      await click('nav button[data-view=overview]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-overview]")', 'Übersicht');
+      expect(await inDom()).toBe(false);
+      await click('nav button[data-view=bases]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=code-row]")', 'zurück in Basen');
+      expect(await text('[data-testid=code-shown]')).toBe('••••');
+
+      // kopieren: der Wert geht im Hauptprozess in die Probe-Zwischenablage, nicht in die Oberfläche
+      expect(await clip()).toEqual({ filled: false, length: 0 });
+      await click('[data-testid=code-copy]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=notice]")', 'Meldung');
+      expect(await text('[data-testid=notice]')).toBe('Code kopiert. Die Zwischenablage wird in 30 Sekunden geleert.');
+      expect(await clip()).toEqual({ filled: true, length: PROBE_CODE.length });
+      expect(await inDom()).toBe(false);
+
+      // Sprung zur Karte: der Marker trägt das Kennzeichen der Basis
+      await click('[data-testid=base-go-map]');
+      await cdp.waitFor(
+        '!!document.querySelector("[data-testid=map-base-badge]")',
+        'Kennzeichen auf der Karte',
+        30_000,
+      );
+      expect(await cdp.eval('window.rc.map().then((m) => m.items.map((i) => i.base))')).toEqual(['Hauptbasis']);
+      await shots(cdp, 'basen-karte');
+      expect(await inDom()).toBe(false);
+
+      // Basis löschen, mit Rückfrage
+      await click('nav button[data-view=bases]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=base-delete]")', 'Basis');
+      await click('[data-testid=base-delete]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=base-delete-confirm]")', 'Rückfrage');
+      expect(await text('[data-testid=base-detail]')).toContain('mit Notiz und 1 Code löschen?');
+      await click('[data-testid=base-delete-confirm]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=bases-empty]")', 'Basis gelöscht');
+      expect(await inDom()).toBe(false);
+      expect(await cdp.eval('window.rc.map().then((m) => m.items.map((i) => i.base ?? null))')).toEqual([null]);
+
+      // weder Benachrichtigungen noch Ereignisse noch das Probe-Protokoll kennen den Code
+      const probe = await cdp.eval<string>(
+        'Promise.all([window.rc.probe("state"), window.rc.events({ limit: 100 }), window.rc.alarms()]).then((x) => JSON.stringify(x))',
+      );
+      expect(probe.includes(PROBE_CODE)).toBe(false);
+      // beim Beenden leert die App die Zwischenablage; danach steht der Code weder im Log noch in der Datenbank
+      const output = app.output();
+      await app.stop();
+      expect(output.includes(PROBE_CODE)).toBe(false);
+      const log = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(log).toContain('startet');
+      expect(log.includes(PROBE_CODE)).toBe(false);
+      for (const f of readdirSync(dataDir)) {
+        if (!f.startsWith('rust-companion.sqlite')) continue;
+        expect(readFileSync(path.join(dataDir, f)).includes(Buffer.from(PROBE_CODE))).toBe(false);
+      }
     },
     120_000,
   );

@@ -595,9 +595,9 @@ export const MapCanvas = forwardRef<
   /** Einträge, wie sie gerade aussehen: mit den Angaben aus dem offenen Formular, der Verschiebung und dem Entwurf */
   const shown = useMemo((): ShownItem[] => {
     const out: ShownItem[] = state.items.map((i) => {
-      if (editing?.id === i.id) return { ...editing.input, id: i.id };
-      if (moving?.id === i.id) return shifted({ ...inputOf(i), id: i.id }, moving.d, geo.mapSize);
-      return { ...inputOf(i), id: i.id };
+      if (editing?.id === i.id) return { ...editing.input, id: i.id, base: i.base };
+      if (moving?.id === i.id) return shifted({ ...inputOf(i), id: i.id, base: i.base }, moving.d, geo.mapSize);
+      return { ...inputOf(i), id: i.id, base: i.base };
     });
     if (editing && editing.id === null) out.push({ ...editing.input, id: null });
     return out;

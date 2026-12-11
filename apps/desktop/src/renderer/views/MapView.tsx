@@ -43,7 +43,16 @@ export function layerNote(layer: MapLayer, data: MapState & { map: MapInfo }): s
   return `${data.items.length} von ${ITEMS_MAX}`;
 }
 
-export function MapView(props: { name: string | undefined; goServers: () => void; goMinimap: () => void }) {
+/** Zoom (Bildschirmpixel je Meter) beim Sprung aus der Ansicht „Basen“ zu einem Marker */
+const FOCUS_ZOOM = 0.3;
+
+export function MapView(props: {
+  name: string | undefined;
+  goServers: () => void;
+  goMinimap: () => void;
+  /** Die Karte öffnet auf dieser Stelle (Sprung von einer Basis zu ihrem Marker, RCP-0043) */
+  focus?: { x: number; y: number };
+}) {
   const handle = useMap();
   const { data, error } = handle;
   const canvas = useRef<MapCanvasHandle>(null);
@@ -153,7 +162,9 @@ export function MapView(props: { name: string | undefined; goServers: () => void
             state={{ ...data, map }}
             imageUrl={handle.imageUrl}
             layers={data.layers}
-            initialView={remembered?.id === map.id ? remembered.view : null}
+            initialView={
+              props.focus ? { ...props.focus, zoom: FOCUS_ZOOM } : remembered?.id === map.id ? remembered.view : null
+            }
             onView={(view) => (remembered = { id: map.id, view })}
             reload={handle.reload}
             tracks={tracks}

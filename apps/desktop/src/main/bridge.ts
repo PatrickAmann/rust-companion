@@ -1,14 +1,17 @@
 import type { ActivityApi } from './activity.js';
 import type { AutomationApi } from './automation.js';
 import type { AutoServer } from './autoserver.js';
+import type { DesktopBases } from './bases.js';
 import { CAMERA_NAME_MAX, isCameraId, type DesktopCameras } from './cameras.js';
 import type { DesktopMap } from './map.js';
 import type { Minimap } from './minimap.js';
 import type { DesktopStats } from './stats.js';
 import type { DesktopTracker } from './tracker.js';
 import type { UpdateCheck } from './update.js';
+import type { BaseCodeSecret, BaseResult } from '../shared/bases.js';
 import {
   CHANNELS,
+  type ActionResult,
   type AppInfo,
   type AppState,
   type DeviceResult,
@@ -65,6 +68,8 @@ export interface BridgeDeps {
   tracker?: Omit<DesktopTracker, 'tick' | 'feed' | 'stop' | 'alarmLines'>;
   /** Öffnet die Token-Seite von Battlemetrics; nimmt bewusst keine Adresse entgegen */
   openBmTokens?: () => boolean;
+  /** Basen mit Notizen und Türcodes (RCP-0043); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
+  bases?: Omit<DesktopBases, 'tick' | 'stop' | 'markerNames'>;
   /** Kennung des eigenen Fensters, aus dem der Aufruf kommt (`main`, `minimap`); sonst `undefined` */
   viewer: (event: unknown) => string | undefined;
   /** Nur im Probe-Modus vorhanden: Auslöser für den Rauchtest */
@@ -447,6 +452,104 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
     CHANNELS.resumeRules,
     guard(() => auto.resumeRules()),
   );
+  // Basen mit Notizen und Türcodes (RCP-0043): nur für das Hauptfenster. Die Minimap bekommt weder den Stand noch
+  // einen Code. Typen der Kennungen hier; Inhalt, Längen und Zugehörigkeit zu Server und Wipe prüft `bases.ts`.
+  const bases = deps.bases;
+  if (bases) {
+    const REFUSED = { ok: false as const, text: 'Nur im Hauptfenster.' };
+    const BAD = { ok: false as const, text: 'Ungültige Eingabe.' };
+    const mainOnly =
+      <T>(fn: (...args: unknown[]) => T, refused: T) =>
+      (event: unknown, ...args: unknown[]): T => {
+        if (!deps.trusted(event)) throw new Error('Aufruf nicht erlaubt');
+        return deps.viewer(event) === 'main' ? fn(...args) : refused;
+      };
+    const isCtx = (v: unknown): v is { relayId: string; wipe: string } => isMapContext(v);
+    ipc.handle(
+      CHANNELS.bases,
+      mainOnly(() => bases.state(), {
+        server: null,
+        relayId: null,
+        wipe: null,
+        bases: [],
+        previous: 0,
+        choices: { markers: [], devices: [], cameras: [] },
+      }),
+    );
+    ipc.handle(
+      CHANNELS.saveBase,
+      mainOnly<BaseResult>(
+        (ctx, id, input) =>
+          isCtx(ctx) && (id === null || isItemId(id)) && isInput(input)
+            ? bases.save({ relayId: ctx.relayId, wipe: ctx.wipe }, id, input)
+            : BAD,
+        REFUSED,
+      ),
+    );
+    ipc.handle(
+      CHANNELS.deleteBase,
+      mainOnly<ActionResult>(
+        (ctx, id) => (isCtx(ctx) && isItemId(id) ? bases.remove({ relayId: ctx.relayId, wipe: ctx.wipe }, id) : BAD),
+        REFUSED,
+      ),
+    );
+    // der Code ist ein Geheimnis: er geht nur hinein, die Antwort enthält ihn nicht
+    ipc.handle(
+      CHANNELS.saveBaseCode,
+      mainOnly<ActionResult>(
+        (ctx, baseId, codeId, input) =>
+          isCtx(ctx) && isItemId(baseId) && (codeId === null || isItemId(codeId)) && isInput(input)
+            ? bases.saveCode({ relayId: ctx.relayId, wipe: ctx.wipe }, baseId, codeId, input)
+            : BAD,
+        REFUSED,
+      ),
+    );
+    ipc.handle(
+      CHANNELS.deleteBaseCode,
+      mainOnly<ActionResult>(
+        (ctx, baseId, codeId) =>
+          isCtx(ctx) && isItemId(baseId) && isItemId(codeId)
+            ? bases.removeCode({ relayId: ctx.relayId, wipe: ctx.wipe }, baseId, codeId)
+            : BAD,
+        REFUSED,
+      ),
+    );
+    // „Code zeigen“: die einzige Antwort mit einem Geheimnis, für genau einen Code
+    ipc.handle(
+      CHANNELS.revealBaseCode,
+      mainOnly<BaseCodeSecret>(
+        (ctx, baseId, codeId) =>
+          isCtx(ctx) && isItemId(baseId) && isItemId(codeId)
+            ? bases.reveal({ relayId: ctx.relayId, wipe: ctx.wipe }, baseId, codeId)
+            : BAD,
+        REFUSED,
+      ),
+    );
+    ipc.handle(
+      CHANNELS.copyBaseCode,
+      mainOnly<ActionResult | Promise<ActionResult>>(
+        (ctx, baseId, codeId) =>
+          isCtx(ctx) && isItemId(baseId) && isItemId(codeId)
+            ? bases.copy({ relayId: ctx.relayId, wipe: ctx.wipe }, baseId, codeId)
+            : BAD,
+        REFUSED,
+      ),
+    );
+    ipc.handle(
+      CHANNELS.adoptBases,
+      mainOnly<ActionResult>(
+        (ctx) => (isCtx(ctx) ? bases.adopt({ relayId: ctx.relayId, wipe: ctx.wipe }) : BAD),
+        REFUSED,
+      ),
+    );
+    ipc.handle(
+      CHANNELS.dropPreviousBases,
+      mainOnly<ActionResult>(
+        (ctx) => (isCtx(ctx) ? bases.dropPrevious({ relayId: ctx.relayId, wipe: ctx.wipe }) : BAD),
+        REFUSED,
+      ),
+    );
+  }
   const probe = deps.probe;
   if (probe) {
     ipc.handle(

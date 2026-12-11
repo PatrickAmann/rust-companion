@@ -286,6 +286,8 @@ export function createMap(opts: {
     mapDeaths(relayId: string, wipe: string, mapSize: number): MapDeath[];
     pathOptions(): MapPathOptions;
   };
+  /** Namen der Basen je verknüpftem Marker (RCP-0043): die Karte zeigt dort ein Kennzeichen. Nie Türcodes. */
+  bases?: (relayId: string, wipe: string) => Map<number, string>;
 }): DesktopMap {
   const { db, servers, now, log, store, cache, onChange } = opts;
   const link = opts.link ?? plainLink(servers);
@@ -480,6 +482,7 @@ export function createMap(opts: {
       const meta = current.meta;
       const live = connection.connected && connectionId !== undefined;
       if (live) refreshMarkers(relayId);
+      const baseNames = opts.bases?.(relayId, meta.wipe);
       return {
         ...base,
         status: 'ok',
@@ -515,7 +518,10 @@ export function createMap(opts: {
           : [],
         markers: live && markers?.relayId === relayId ? markers.list : [],
         deaths: opts.stats?.mapDeaths(relayId, meta.wipe, meta.mapSize) ?? [],
-        items: items.list(scopeOf(meta)),
+        items: items.list(scopeOf(meta)).map((i) => {
+          const name = i.kind === 'marker' ? baseNames?.get(i.id) : undefined;
+          return name === undefined ? i : { ...i, base: name };
+        }),
       };
     },
   };

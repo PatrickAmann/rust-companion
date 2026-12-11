@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   globalShortcut,
   ipcMain,
@@ -21,6 +22,7 @@ import { FacepunchRelay, useProtoFile } from '@rust-companion/core/rustplus/rela
 import { CHANNELS } from '../shared/api.js';
 import { fileLog } from './applog.js';
 import { AUTO_TICK_MS } from './autoserver.js';
+import type { ClipboardPort } from './bases.js';
 import { registerBridge } from './bridge.js';
 import { createCameraRecorder } from './camera-record.js';
 import { fileThumbCache } from './cameras.js';
@@ -330,9 +332,23 @@ if (!app.requestSingleInstanceLock()) {
       unregister: (hotkey) => globalShortcut.unregister(hotkey),
       unregisterAll: () => globalShortcut.unregisterAll(),
     };
+    // Zwischenablage für Türcodes (RCP-0043). Im Probe-Modus bleibt die echte Zwischenablage unberührt.
+    let probeClip = '';
+    const clip: ClipboardPort = fake
+      ? {
+          read: async () => probeClip,
+          write: async (text) => void (probeClip = text),
+          clear: () => void (probeClip = ''),
+        }
+      : {
+          read: () => clipboard.readText(),
+          write: (text) => clipboard.writeText(text),
+          clear: () => clipboard.clear(),
+        };
     const desktop = createDesktopCore({
       db,
       hotkeys,
+      clipboard: clip,
       auth: ports.auth,
       push: ports.push,
       relay: ports.relay,
@@ -404,6 +420,7 @@ if (!app.requestSingleInstanceLock()) {
         else void shell.openExternal(url);
         return true;
       },
+      bases: desktop.bases,
       tracker: desktop.tracker,
       openBmTokens: () => {
         // feste Adresse aus `tracker.ts`; aus der Oberfläche kommt keine
@@ -444,6 +461,8 @@ if (!app.requestSingleInstanceLock()) {
               }
               // Hotkey gedrückt (RCP-0042): `false`, wenn die Kombination nicht angemeldet ist
               if (name === 'hotkey') return typeof arg === 'string' && !!probeHotkeys?.press(arg.slice(0, 40));
+              // Probe-Zwischenablage (RCP-0043): nur ob und wie viel darin steht, nie der Inhalt
+              if (name === 'clipboard') return { filled: probeClip !== '', length: probeClip.length };
               if (name === 'state') {
                 return {
                   shown,

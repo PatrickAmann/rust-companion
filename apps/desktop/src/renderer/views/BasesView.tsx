@@ -1,0 +1,795 @@
+// Ansicht „Basen“ (RCP-0043): Notizen und Türcodes je Basis, je Server und Wipe.
+// Türcodes sind Geheimnisse: Der Stand der Ansicht trägt nur ihre Bezeichnungen. Ein Wert kommt erst auf Klick
+// („Anzeigen“) für genau einen Code in die Oberfläche und verschwindet nach `REVEAL_MS`, beim Verlassen der
+// Ansicht, beim Verstecken des Fensters und bei jedem Wechsel von Basis, Server oder Wipe. Kopiert wird im
+// Hauptprozess; der kopierte Wert kommt nicht hierher.
+import {
+  IconBuildingCastle,
+  IconCopy,
+  IconEye,
+  IconEyeOff,
+  IconKey,
+  IconMapPin,
+  IconPencil,
+  IconPlus,
+  IconServer2,
+  IconTrash,
+} from '@tabler/icons-react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import type { ActionResult } from '../../shared/api.js';
+import {
+  BASE_NAME_MAX,
+  BASE_NOTE_MAX,
+  BASES_MAX,
+  CODE_LABEL_MAX,
+  CODE_MAX,
+  CODE_MIN,
+  CODES_MAX,
+  REVEAL_MS,
+  type BaseContext,
+  type BaseInput,
+  type BasesState,
+  type BaseSummary,
+} from '../../shared/bases.js';
+import { Notice, SkelLines, type Notice as NoticeData } from '../ui.js';
+
+const POLL_MS = 5_000;
+const HIDDEN = '••••';
+const CODE_PATTERN = new RegExp(`^\\d{${CODE_MIN},${CODE_MAX}}$`);
+
+type Run = (action: Promise<ActionResult>, onOk?: () => void) => void;
+
+/** Angezeigte Codes: nur im Speicher dieser Ansicht, je Code mit Ablaufzeit */
+function useRevealed(scope: string) {
+  const [shown, setShown] = useState<Record<number, { code: string; until: number }>>({});
+  const [now, setNow] = useState(() => Date.now());
+  /** Zählt jedes Verdecken: eine Antwort, die danach eintrifft, wird verworfen */
+  const epoch = useRef(0);
+  const hideAll = useCallback(() => {
+    epoch.current++;
+    setShown({});
+  }, []);
+  // Wechsel von Basis, Server oder Wipe und das Verlassen der Ansicht verdecken alles
+  useEffect(() => hideAll, [scope, hideAll]);
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') hideAll();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [hideAll]);
+  const any = Object.keys(shown).length > 0;
+  useEffect(() => {
+    if (!any) return;
+    const timer = setInterval(() => {
+      const t = Date.now();
+      setNow(t);
+      setShown((old) => {
+        const next = Object.fromEntries(Object.entries(old).filter(([, v]) => v.until > t));
+        return Object.keys(next).length === Object.keys(old).length ? old : next;
+      });
+    }, 500);
+    return () => clearInterval(timer);
+  }, [any]);
+  return {
+    shown,
+    now,
+    epoch,
+    hideAll,
+    show: (id: number, code: string) => {
+      setNow(Date.now());
+      setShown((old) => ({ ...old, [id]: { code, until: Date.now() + REVEAL_MS } }));
+    },
+    hide: (id: number) =>
+      setShown((old) => {
+        const next = { ...old };
+        delete next[id];
+        return next;
+      }),
+  };
+}
+
+function BaseForm(props: {
+  state: BasesState;
+  base: BaseSummary | undefined;
+  busy: boolean;
+  onSave: (input: BaseInput) => void;
+  onCancel: () => void;
+}) {
+  const { state, base } = props;
+  const [name, setName] = useState(base?.name ?? '');
+  const [note, setNote] = useState(base?.note ?? '');
+  const [markerId, setMarkerId] = useState<number | null>(base?.marker?.id ?? null);
+  const [devices, setDevices] = useState<string[]>(base?.devices.map((d) => d.entityId) ?? []);
+  const [cameras, setCameras] = useState<string[]>(base?.cameras.map((c) => c.id) ?? []);
+  // Marker, die schon zu einer anderen Basis gehören, stehen nicht zur Wahl
+  const taken = new Set(state.bases.filter((b) => b.id !== base?.id).flatMap((b) => (b.marker ? [b.marker.id] : [])));
+  const markers = state.choices.markers.filter((m) => !taken.has(m.id));
+  // gespeicherte Verweise, die es nicht mehr gibt, bleiben abwählbar
+  const deviceRows = [
+    ...state.choices.devices,
+    ...(base?.devices.filter((d) => !state.choices.devices.some((c) => c.entityId === d.entityId)) ?? []),
+  ];
+  const cameraRows = [
+    ...state.choices.cameras,
+    ...(base?.cameras.filter((d) => !state.choices.cameras.some((c) => c.id === d.id)) ?? []),
+  ];
+  const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    props.onSave({ name, note, markerId, devices, cameras });
+  };
+  return (
+    <form className="panel baseform" onSubmit={submit} data-testid="base-form">
+      <h2>
+        <IconBuildingCastle size={16} stroke={1.75} aria-hidden="true" />
+        {base ? 'Basis bearbeiten' : 'Basis anlegen'}
+      </h2>
+      <label className="fld">
+        <span className="k">Name</span>
+        <input
+          className="input"
+          value={name}
+          maxLength={BASE_NAME_MAX}
+          placeholder="z. B. Hauptbasis"
+          data-testid="base-name"
+          autoFocus
+          onChange={(e) => setName(e.target.value)}
+        />
+      </label>
+      <label className="fld">
+        <span className="k">Notiz</span>
+        <textarea
+          className="input"
+          value={note}
+          maxLength={BASE_NOTE_MAX}
+          rows={5}
+          placeholder="Freier Text. Türcodes gehören nicht hierher, sondern in die Liste der Codes."
+          data-testid="base-note"
+          onChange={(e) => setNote(e.target.value)}
+        />
+      </label>
+      <label className="fld">
+        <span className="k">Marker auf der Karte</span>
+        <select
+          className="input"
+          value={markerId ?? ''}
+          data-testid="base-marker"
+          onChange={(e) => setMarkerId(e.target.value === '' ? null : Number(e.target.value))}
+        >
+          <option value="">Nicht verknüpft</option>
+          {markers.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.name}
+              {m.grid ? ` (${m.grid})` : ''}
+            </option>
+          ))}
+        </select>
+        <span className="m">
+          {markers.length === 0
+            ? 'Noch kein freier eigener Marker in diesem Wipe: Setze auf der Karte einen Marker an der Basis und verknüpfe ihn dann hier.'
+            : 'Die Position der Basis ist die ihres Markers; die Karte zeigt dort ein Kennzeichen.'}
+        </span>
+      </label>
+      {deviceRows.length > 0 ? (
+        <div className="fld">
+          <span className="k">Geräte dieser Basis (nur Zuordnung)</span>
+          <div className="basechecks">
+            {deviceRows.map((d) => (
+              <label className="layer" key={d.entityId}>
+                <input
+                  type="checkbox"
+                  checked={devices.includes(d.entityId)}
+                  data-testid="base-device"
+                  data-entity={d.entityId}
+                  onChange={() => setDevices((l) => toggle(l, d.entityId))}
+                />
+                <span>
+                  {d.name}
+                  <span className="m"> · {d.type ?? 'nicht mehr gekoppelt'}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {cameraRows.length > 0 ? (
+        <div className="fld">
+          <span className="k">Kameras dieser Basis (nur Zuordnung)</span>
+          <div className="basechecks">
+            {cameraRows.map((c) => (
+              <label className="layer" key={c.id}>
+                <input
+                  type="checkbox"
+                  checked={cameras.includes(c.id)}
+                  data-testid="base-camera"
+                  data-camera={c.id}
+                  onChange={() => setCameras((l) => toggle(l, c.id))}
+                />
+                <span>
+                  {c.name ?? c.id}
+                  <span className="m"> · {c.name === null ? 'nicht mehr eingetragen' : `Kennung ${c.id}`}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      <div className="devform">
+        <button type="submit" className="btn sm pri" disabled={props.busy || !name.trim()} data-testid="base-save">
+          Speichern
+        </button>
+        <button type="button" className="btn sm" onClick={props.onCancel}>
+          Abbrechen
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** Formular eines Türcodes; beim Ändern bleibt der Wert stehen, wenn das Feld leer bleibt */
+function CodeForm(props: {
+  label: string;
+  editing: boolean;
+  busy: boolean;
+  onSave: (label: string, code: string | null) => void;
+  onCancel: () => void;
+}) {
+  const [label, setLabel] = useState(props.label);
+  const [code, setCode] = useState('');
+  const value = code.trim();
+  const valid = label.trim() !== '' && (CODE_PATTERN.test(value) || (props.editing && value === ''));
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    props.onSave(label, value === '' ? null : value);
+  };
+  return (
+    <form className="devform codeform" onSubmit={submit} data-testid="code-form">
+      <input
+        className="input"
+        value={label}
+        maxLength={CODE_LABEL_MAX}
+        placeholder="Bezeichnung, z. B. Haupttor"
+        aria-label="Bezeichnung"
+        data-testid="code-label"
+        autoFocus
+        onChange={(e) => setLabel(e.target.value)}
+        onKeyDown={(e) => e.key === 'Escape' && props.onCancel()}
+      />
+      <input
+        className="input code"
+        type="password"
+        inputMode="numeric"
+        value={code}
+        maxLength={CODE_MAX}
+        autoComplete="off"
+        spellCheck={false}
+        placeholder={props.editing ? 'Neuer Code (leer: bleibt)' : `Code (${CODE_MIN}–${CODE_MAX} Ziffern)`}
+        aria-label="Code"
+        data-testid="code-value"
+        onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+        onKeyDown={(e) => e.key === 'Escape' && props.onCancel()}
+      />
+      <button type="submit" className="btn sm pri" disabled={props.busy || !valid} data-testid="code-save">
+        Speichern
+      </button>
+      <button type="button" className="btn sm" onClick={props.onCancel}>
+        Abbrechen
+      </button>
+    </form>
+  );
+}
+
+function Codes(props: { ctx: BaseContext; base: BaseSummary; busy: boolean; run: Run; fail: (text: string) => void }) {
+  const { ctx, base, run } = props;
+  const secrets = useRevealed(`${ctx.relayId}|${ctx.wipe}|${base.id}`);
+  const [mode, setMode] = useState<{ kind: 'add' } | { kind: 'edit' | 'remove'; id: number }>();
+  const reveal = (id: number) => {
+    const asked = secrets.epoch.current;
+    window.rc.revealBaseCode(ctx, base.id, id).then(
+      (r) => {
+        // inzwischen verdeckt (Ansicht verlassen, Fenster versteckt, andere Basis): die Antwort wird verworfen
+        if (asked !== secrets.epoch.current) return;
+        if (r.ok) secrets.show(id, r.code);
+        else props.fail(r.text);
+      },
+      () => props.fail('Der Code ließ sich nicht lesen.'),
+    );
+  };
+  return (
+    <div className="panel" data-testid="base-codes">
+      <h2>
+        <IconKey size={16} stroke={1.75} aria-hidden="true" />
+        Türcodes
+      </h2>
+      <div className="k">
+        Codes bleiben verdeckt, bis du sie anzeigst, und werden nach {REVEAL_MS / 1000} Sekunden wieder verdeckt. Sie
+        stehen nur in der Datenbank im Datenordner, nie im Log oder in Benachrichtigungen.
+      </div>
+      {base.codes.length === 0 && mode?.kind !== 'add' ? (
+        <div className="empty" data-testid="codes-empty">
+          Noch kein Code eingetragen.
+        </div>
+      ) : null}
+      {base.codes.map((c) => {
+        const open = secrets.shown[c.id];
+        if (mode?.kind === 'edit' && mode.id === c.id) {
+          return (
+            <div className="line" key={c.id}>
+              <CodeForm
+                label={c.label}
+                editing
+                busy={props.busy}
+                onCancel={() => setMode(undefined)}
+                onSave={(label, code) => {
+                  secrets.hide(c.id);
+                  run(window.rc.saveBaseCode(ctx, base.id, c.id, { label, code }), () => setMode(undefined));
+                }}
+              />
+            </div>
+          );
+        }
+        return (
+          <div className="line coderow" key={c.id} data-testid="code-row" data-code={c.id}>
+            <div className="grow">
+              <div className="devname" data-testid="code-name">
+                {c.label}
+              </div>
+              {open ? (
+                <div className="m">wird in {Math.max(1, Math.ceil((open.until - secrets.now) / 1000))} s verdeckt</div>
+              ) : null}
+            </div>
+            <span
+              className={`codeval${open ? ' open' : ''}`}
+              data-testid="code-shown"
+              data-open={open ? 'true' : 'false'}
+              aria-label={open ? undefined : 'Code verdeckt'}
+            >
+              {open ? open.code : HIDDEN}
+            </span>
+            {mode?.kind === 'remove' && mode.id === c.id ? (
+              <div className="devacts">
+                <button
+                  type="button"
+                  className="btn sm danger"
+                  disabled={props.busy}
+                  data-testid="code-delete-confirm"
+                  onClick={() => {
+                    secrets.hide(c.id);
+                    run(window.rc.deleteBaseCode(ctx, base.id, c.id), () => setMode(undefined));
+                  }}
+                >
+                  Code löschen
+                </button>
+                <button type="button" className="btn sm" onClick={() => setMode(undefined)}>
+                  Abbrechen
+                </button>
+              </div>
+            ) : (
+              <div className="devacts">
+                <button
+                  type="button"
+                  className="link"
+                  data-testid="code-toggle"
+                  onClick={() => (open ? secrets.hide(c.id) : reveal(c.id))}
+                >
+                  {open ? (
+                    <IconEyeOff size={14} stroke={1.75} aria-hidden="true" />
+                  ) : (
+                    <IconEye size={14} stroke={1.75} aria-hidden="true" />
+                  )}
+                  {open ? 'Verdecken' : 'Anzeigen'}
+                </button>
+                <button
+                  type="button"
+                  className="link"
+                  data-testid="code-copy"
+                  title="In die Zwischenablage; sie wird danach von selbst geleert"
+                  onClick={() => run(window.rc.copyBaseCode(ctx, base.id, c.id))}
+                >
+                  <IconCopy size={14} stroke={1.75} aria-hidden="true" />
+                  Kopieren
+                </button>
+                <button
+                  type="button"
+                  className="link"
+                  aria-label={`${c.label} bearbeiten`}
+                  title="Bearbeiten"
+                  data-testid="code-edit"
+                  onClick={() => setMode({ kind: 'edit', id: c.id })}
+                >
+                  <IconPencil size={14} stroke={1.75} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="link"
+                  aria-label={`${c.label} löschen`}
+                  title="Löschen"
+                  data-testid="code-delete"
+                  onClick={() => setMode({ kind: 'remove', id: c.id })}
+                >
+                  <IconTrash size={14} stroke={1.75} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {mode?.kind === 'add' ? (
+        <div className="line">
+          <CodeForm
+            label=""
+            editing={false}
+            busy={props.busy}
+            onCancel={() => setMode(undefined)}
+            onSave={(label, code) =>
+              run(window.rc.saveBaseCode(ctx, base.id, null, { label, code }), () => setMode(undefined))
+            }
+          />
+        </div>
+      ) : base.codes.length >= CODES_MAX ? (
+        <div className="m">Mehr als {CODES_MAX} Codes je Basis nimmt die App nicht auf.</div>
+      ) : (
+        <div className="acts flat">
+          <button type="button" className="btn sm" data-testid="code-new" onClick={() => setMode({ kind: 'add' })}>
+            <IconPlus size={14} stroke={1.75} aria-hidden="true" />
+            Code hinzufügen
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Detail(props: {
+  ctx: BaseContext;
+  base: BaseSummary;
+  busy: boolean;
+  run: Run;
+  fail: (text: string) => void;
+  onEdit: () => void;
+  onDeleted: () => void;
+  goMap: (at: { x: number; y: number }) => void;
+}) {
+  const { ctx, base, run } = props;
+  const [removing, setRemoving] = useState(false);
+  const marker = base.marker;
+  return (
+    <div className="stack wide" data-testid="base-detail" data-base={base.id}>
+      <div className="panel">
+        <div className="basehead">
+          <div className="grow">
+            <div className="basename sel" data-testid="base-title">
+              {base.name}
+            </div>
+            <div className="k" data-testid="base-marker-line">
+              {marker
+                ? `Marker „${marker.name}“${marker.grid ? ` · ${marker.grid}` : ''}`
+                : 'Nicht mit einem Marker verknüpft'}
+              {' · '}nur für mich sichtbar
+            </div>
+          </div>
+          {marker ? (
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="base-go-map"
+              onClick={() => props.goMap({ x: marker.x, y: marker.y })}
+            >
+              <IconMapPin size={14} stroke={1.75} aria-hidden="true" />
+              Auf der Karte zeigen
+            </button>
+          ) : null}
+        </div>
+        {base.note ? (
+          <div className="basenote sel" data-testid="base-note-text">
+            {base.note}
+          </div>
+        ) : (
+          <div className="m">Keine Notiz.</div>
+        )}
+        {removing ? (
+          <div className="devform">
+            <span className="k grow">
+              Basis „{base.name}“ mit Notiz und {base.codes.length === 1 ? '1 Code' : `${base.codes.length} Codes`}{' '}
+              löschen? Das lässt sich nicht rückgängig machen.
+            </span>
+            <button
+              type="button"
+              className="btn sm danger"
+              disabled={props.busy}
+              data-testid="base-delete-confirm"
+              onClick={() => run(window.rc.deleteBase(ctx, base.id), props.onDeleted)}
+            >
+              Löschen
+            </button>
+            <button type="button" className="btn sm" onClick={() => setRemoving(false)}>
+              Abbrechen
+            </button>
+          </div>
+        ) : (
+          <div className="devacts">
+            <button type="button" className="link" data-testid="base-edit" onClick={props.onEdit}>
+              <IconPencil size={14} stroke={1.75} aria-hidden="true" />
+              Bearbeiten
+            </button>
+            <button type="button" className="link" data-testid="base-delete" onClick={() => setRemoving(true)}>
+              <IconTrash size={14} stroke={1.75} aria-hidden="true" />
+              Löschen
+            </button>
+          </div>
+        )}
+      </div>
+      <Codes key={base.id} ctx={ctx} base={base} busy={props.busy} run={run} fail={props.fail} />
+      {base.devices.length > 0 || base.cameras.length > 0 ? (
+        <div className="panel" data-testid="base-refs">
+          <h2>Geräte und Kameras dieser Basis</h2>
+          {base.devices.map((d) => (
+            <div className="line" key={`d${d.entityId}`} data-testid="base-ref">
+              <div className="grow">{d.name}</div>
+              <span className="k">{d.type ?? 'nicht mehr gekoppelt'}</span>
+            </div>
+          ))}
+          {base.cameras.map((c) => (
+            <div className="line" key={`c${c.id}`} data-testid="base-ref">
+              <div className="grow">{c.name ?? c.id}</div>
+              <span className="k">
+                {c.name === null ? 'Kamera, nicht mehr eingetragen' : `Kamera · Kennung ${c.id}`}
+              </span>
+            </div>
+          ))}
+          <div className="m">Nur eine Zuordnung: Schalten und Ansehen bleiben unter „Geräte &amp; Kameras“.</div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function BasesView(props: {
+  name: string | undefined;
+  goServers: () => void;
+  goMap: (at: { x: number; y: number }) => void;
+}) {
+  const [state, setState] = useState<BasesState>();
+  const [notice, setNotice] = useState<NoticeData>();
+  const [busy, setBusy] = useState(false);
+  const [selected, setSelected] = useState<number>();
+  const [mode, setMode] = useState<'view' | 'new' | 'edit'>('view');
+  const [dropping, setDropping] = useState(false);
+  const reload = useCallback(() => {
+    window.rc.bases().then(setState, () => undefined);
+  }, []);
+  useEffect(() => {
+    reload();
+    const off = window.rc.onChanged(reload);
+    const timer = setInterval(reload, POLL_MS);
+    return () => {
+      off();
+      clearInterval(timer);
+    };
+  }, [reload]);
+
+  const run: Run = (action, onOk) => {
+    setBusy(true);
+    setNotice(undefined);
+    action
+      .then(
+        (r) => {
+          if (r.ok) onOk?.();
+          setNotice(r.ok ? (r.text ? { ok: true, text: r.text } : undefined) : { ok: false, text: r.text });
+        },
+        () => setNotice({ ok: false, text: 'Das hat nicht geklappt. Bitte noch einmal versuchen.' }),
+      )
+      .finally(() => {
+        setBusy(false);
+        reload();
+      });
+  };
+  const head = (sub: string, action?: boolean) => (
+    <div className="head">
+      <div>
+        <h1>Basen</h1>
+        <div className="sub" data-testid="bases-sub">
+          {sub}
+        </div>
+      </div>
+      {action ? (
+        <button
+          type="button"
+          className="btn"
+          data-testid="base-new"
+          onClick={() => {
+            setNotice(undefined);
+            setMode('new');
+          }}
+        >
+          <IconPlus size={16} stroke={1.75} aria-hidden="true" />
+          Basis anlegen
+        </button>
+      ) : null}
+    </div>
+  );
+
+  if (!state) {
+    return (
+      <section data-testid="view-bases">
+        {head(props.name ?? 'Notizen und Türcodes je Basis')}
+        <div className="panel">
+          <SkelLines rows={4} />
+        </div>
+      </section>
+    );
+  }
+  if (state.relayId === null) {
+    return (
+      <section data-testid="view-bases">
+        {head('Notizen und Türcodes je Basis')}
+        <div className="panel soon">
+          <IconServer2 size={28} stroke={1.5} aria-hidden="true" />
+          <div className="newsrv-title">Kein aktiver Server</div>
+          <div className="k">Kopple einen Server oder wähle einen aus.</div>
+          <button type="button" className="btn" onClick={props.goServers}>
+            Zu den Servern
+          </button>
+        </div>
+      </section>
+    );
+  }
+  if (state.wipe === null) {
+    return (
+      <section data-testid="view-bases">
+        {head(state.server ?? '')}
+        <div className="panel soon" data-testid="bases-nowipe">
+          <IconBuildingCastle size={28} stroke={1.5} aria-hidden="true" />
+          <div className="newsrv-title">Der Wipe dieses Servers ist noch nicht bekannt</div>
+          <div className="k">
+            Basen gehören zu einem Wipe. Sobald die App einmal mit dem Server verbunden war, lassen sich hier Basen
+            anlegen.
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const ctx: BaseContext = { relayId: state.relayId, wipe: state.wipe };
+  const current = state.bases.find((b) => b.id === selected) ?? state.bases[0];
+  const full = state.bases.length >= BASES_MAX;
+  const sub = `${state.server ?? ''} · ${state.bases.length} von ${BASES_MAX} in diesem Wipe · Teilen mit dem Team kommt mit dem Companion-Server`;
+  return (
+    <section data-testid="view-bases">
+      {head(sub, mode === 'view' && !full)}
+      <Notice notice={notice} />
+      {state.previous > 0 ? (
+        <div className="panel baseprev" data-testid="bases-previous">
+          <div className="grow">
+            <div className="devname">
+              Aus dem letzten Wipe {state.previous === 1 ? 'lässt sich 1 Basis' : `lassen sich ${state.previous} Basen`}{' '}
+              übernehmen
+            </div>
+            <div className="k">
+              Übernommen werden Name und Notiz. Türcodes nie: Sie gelten nach dem Wipe nicht mehr und werden dabei
+              gelöscht.
+            </div>
+          </div>
+          {dropping ? (
+            <>
+              <button
+                type="button"
+                className="btn sm danger"
+                disabled={busy}
+                data-testid="bases-drop-confirm"
+                onClick={() => run(window.rc.dropPreviousBases(ctx), () => setDropping(false))}
+              >
+                Endgültig löschen
+              </button>
+              <button type="button" className="btn sm" onClick={() => setDropping(false)}>
+                Abbrechen
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn sm pri"
+                disabled={busy}
+                data-testid="bases-adopt"
+                onClick={() => run(window.rc.adoptBases(ctx))}
+              >
+                Übernehmen
+              </button>
+              <button type="button" className="btn sm" data-testid="bases-drop" onClick={() => setDropping(true)}>
+                Alte Basen löschen
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
+      {mode !== 'view' ? (
+        <BaseForm
+          key={mode === 'edit' ? current?.id : 'new'}
+          state={state}
+          base={mode === 'edit' ? current : undefined}
+          busy={busy}
+          onCancel={() => setMode('view')}
+          onSave={(input) => {
+            setBusy(true);
+            setNotice(undefined);
+            window.rc
+              .saveBase(ctx, mode === 'edit' && current ? current.id : null, input)
+              .then(
+                (r) => {
+                  if (r.ok) {
+                    setSelected(r.id);
+                    setMode('view');
+                  } else setNotice({ ok: false, text: r.text });
+                },
+                () => setNotice({ ok: false, text: 'Das hat nicht geklappt. Bitte noch einmal versuchen.' }),
+              )
+              .finally(() => {
+                setBusy(false);
+                reload();
+              });
+          }}
+        />
+      ) : state.bases.length === 0 || !current ? (
+        <div className="panel soon" data-testid="bases-empty">
+          <IconBuildingCastle size={28} stroke={1.5} aria-hidden="true" />
+          <div className="newsrv-title">Noch keine Basis in diesem Wipe</div>
+          <div className="k">
+            Halte je Basis eine Notiz und die Türcodes fest. Codes bleiben verdeckt, bis du sie anzeigst.
+          </div>
+          <button type="button" className="btn pri" data-testid="base-new-empty" onClick={() => setMode('new')}>
+            <IconPlus size={16} stroke={1.75} aria-hidden="true" />
+            Basis anlegen
+          </button>
+        </div>
+      ) : (
+        <div className="basegrid">
+          <div className="panel baselist" role="tablist" aria-label="Basen" data-testid="base-list">
+            {state.bases.map((b) => (
+              <button
+                type="button"
+                key={b.id}
+                role="tab"
+                aria-selected={b.id === current.id}
+                className={`baserow${b.id === current.id ? ' on' : ''}`}
+                data-testid="base-row"
+                data-base={b.id}
+                onClick={() => {
+                  setNotice(undefined);
+                  setSelected(b.id);
+                }}
+              >
+                <span className="devname">{b.name}</span>
+                <span className="m">
+                  {[
+                    b.marker?.grid ?? null,
+                    b.codes.length === 1 ? '1 Code' : `${b.codes.length} Codes`,
+                    b.devices.length === 0 ? null : b.devices.length === 1 ? '1 Gerät' : `${b.devices.length} Geräte`,
+                    b.cameras.length === 0 ? null : b.cameras.length === 1 ? '1 Kamera' : `${b.cameras.length} Kameras`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </button>
+            ))}
+          </div>
+          <Detail
+            key={current.id}
+            ctx={ctx}
+            base={current}
+            busy={busy}
+            run={run}
+            fail={(text) => setNotice({ ok: false, text })}
+            onEdit={() => {
+              setNotice(undefined);
+              setMode('edit');
+            }}
+            onDeleted={() => setSelected(undefined)}
+            goMap={props.goMap}
+          />
+        </div>
+      )}
+    </section>
+  );
+}
