@@ -649,8 +649,8 @@ function AddPlayer(props: { state: TrackerState; now: number; run: Run; notify: 
           value={text}
           maxLength={200}
           spellCheck={false}
-          placeholder="SteamID, Name oder Battlemetrics-ID"
-          aria-label="SteamID, Name oder Battlemetrics-ID"
+          placeholder="Name im Spiel, z. B. .psY"
+          aria-label="Name im Spiel, SteamID oder Battlemetrics-ID"
           data-testid="add-input"
           onChange={(e) => setText(e.target.value)}
         />
@@ -715,9 +715,9 @@ function AddPlayer(props: { state: TrackerState; now: number; run: Run; notify: 
         </div>
       ) : null}
       <div className="m">
-        SteamID64 (17 Ziffern) oder Steam-Profiladresse, Name im Spiel, Battlemetrics-ID oder -Adresse des Spielers.
-        Adressen werden nur gelesen, nie aufgerufen. Wer gerade online ist, lässt sich rechts mit einem Klick tracken.{' '}
-        {state.tracked} von {state.maxTracked} Spielern getrackt.
+        Name im Spiel genügt: Wer gerade online ist und als Einziger genau so heißt, wird sofort getrackt, sonst
+        erscheint eine Auswahl (auch Offline-Spieler). Namenswechsel folgen von selbst. Ebenfalls möglich: SteamID64,
+        Steam-Profiladresse, Battlemetrics-ID oder -Adresse. {state.tracked} von {state.maxTracked} Spielern getrackt.
       </div>
     </div>
   );

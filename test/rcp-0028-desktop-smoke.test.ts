@@ -1097,7 +1097,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
 
       // tracken per ID (offline) über „Spieler hinzufügen“ (RCP-0046: die Zeile ist immer da)
       expect(await cdp.eval('document.querySelector("[data-testid=add-input]").placeholder')).toBe(
-        'SteamID, Name oder Battlemetrics-ID',
+        'Name im Spiel, z. B. .psY',
       );
       await typeInto(cdp, '[data-testid=add-group]', 'Nachbarn Ost');
       await typeInto(cdp, '[data-testid=add-input]', 'https://www.battlemetrics.com/players/900104');

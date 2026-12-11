@@ -825,6 +825,14 @@ export function createTracker(opts: {
       if (input.kind === 'bad') return bad(input.text);
       if (cleanGroup(rawGroup) === null) return bad(GROUP_TEXT);
       if (input.kind === 'bm') return tracked(await trackRef(input.id, rawGroup, true));
+      if (input.kind === 'name') {
+        // Wie `!rust track <Name>` im Bot: wer gerade online ist und als Einziger genau so heißt (Groß-/Kleinschreibung
+        // egal), wird ohne Umweg getrackt. Getrackt wird die Battlemetrics-ID, Namenswechsel folgen also von selbst.
+        // Teiltreffer gehen in die Auswahl (dort stehen auch Offline-Spieler).
+        const wanted = input.name.toLowerCase();
+        const exact = (current()?.players ?? []).filter((p) => p.name.toLowerCase() === wanted);
+        if (exact.length === 1) return tracked(await trackRef(exact[0]!.id, rawGroup, true));
+      }
       const server = active();
       const mapping = server && mappingOf(server.relayId);
       if (!mapping) return bad('Dem aktiven Server ist kein Battlemetrics-Server zugeordnet. Bitte zuerst zuordnen.');

@@ -86,3 +86,11 @@ Nichts hiervon ist gelaufen; Patrick prüft es mit seinem Token (Einstellungen �
 - Die Tabelle der getrackten Spieler bekommt bei schmaler linker Spalte und einem Offline-Spieler mit Wochenwert einen waagerechten Rollbalken (lange Statusspalte „offline · seit …“); das war vor dieser Spec so und ist nicht angefasst.
 - Namen mit Sonderzeichen, die Battlemetrics in der Suche besonders behandelt (Anführungszeichen, Platzhalter), sind nicht ausprobiert; die App schickt den Text URL-kodiert.
 - Unter Windows nicht angesehen; `dist:win` und der Rauchtest der gepackten App sind nicht gelaufen.
+
+## Nachtrag 2026-12-11: Name genügt
+
+Rückmeldung von Patrick nach dem ersten Blick: Der Weg über die SteamID sei zu umständlich; im Bot reiche `!rust track .psY`.
+
+- Die Eingabezeile ist auf den Namen ausgerichtet (Platzhalter „Name im Spiel, z. B. .psY“). Wer gerade online ist und als Einziger genau so heißt (Groß-/Kleinschreibung egal), wird sofort getrackt, ohne Anfrage an Battlemetrics. Teiltreffer und mehrdeutige Namen gehen wie bisher in die Auswahl, in der auch Offline-Spieler stehen. Abweichung vom Bot: der Bot trackt auch bei eindeutigem Teiltreffer in der Online-Liste; die App fragt dann nach, weil ihre Suche zusätzlich Offline-Spieler kennt.
+- Namenswechsel: Getrackt wird immer die Battlemetrics-Spieler-ID, nicht der Name. Ein getrackter Spieler bleibt nach einer Umbenennung getrackt, und der Wechsel steht im Protokoll (wie im Bot). Die SteamID ist dafür nicht nötig; sie bleibt eine Ergänzung.
+- Test: `[Nachtrag] Name eines Online-Spielers …` in `test/rcp-0046-desktop-tracker-steamid.test.ts`.

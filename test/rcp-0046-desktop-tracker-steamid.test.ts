@@ -681,6 +681,30 @@ describe('RCP-0046 Namenssuche und Kandidaten', () => {
     });
   });
 
+  it('[Nachtrag] Name eines Online-Spielers: genau ein exakter Treffer wird ohne Suche getrackt (wie `!rust track <Name>`)', async () => {
+    const s = await ready();
+    s.bm.state.online = [
+      { id: '4243', name: '.psY', sessionStart: T0 - 30 * MIN },
+      { id: '4250', name: 'Doppelt', sessionStart: T0 - 20 * MIN },
+      { id: '4251', name: 'doppelt', sessionStart: T0 - 10 * MIN },
+    ];
+    s.time.t += POLL_MS;
+    await s.tracker.tick();
+    const before = s.bm.calls.players;
+    // Groß-/Kleinschreibung egal, keine Namenssuche bei Battlemetrics
+    expect(await s.tracker.add(' .PSY ', 'Nachbarn')).toMatchObject({ ok: true, tracked: true });
+    expect(s.bm.calls.players).toBe(before);
+    expect(s.tracker.state().groups.flatMap((g) => g.members.map((m) => m.id))).toContain('4243');
+    // zwei Spieler heißen so: Auswahl statt Raten
+    s.time.t += USER_MIN_MS;
+    s.bm.state.found = [found('4250', 'Doppelt'), found('4251', 'doppelt')];
+    expect(lookupOf(await s.add('doppelt')).candidates).toHaveLength(2);
+    // Teiltreffer: Auswahl (dort stehen auch Offline-Spieler)
+    s.time.t += USER_MIN_MS;
+    s.bm.state.found = [found('4243', '.psY'), found('4999', '.psYcho')];
+    expect(lookupOf(await s.add('.ps')).via).toBe('name');
+  });
+
   it('[AK Takt] Mindestabstand zwischen zwei Suchen; eine laufende Suche sperrt die nächste; BM-ID braucht keine Suche', async () => {
     const s = await ready();
     s.bm.state.found = [found('4242', 'Fern')];
