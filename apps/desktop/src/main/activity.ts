@@ -20,6 +20,7 @@ import { createChatCommands } from './chatcommands.js';
 import type { DeviceSignal } from './devices.js';
 import { createJournal, type JournalEntry } from './journal.js';
 import { createNotifications, type Notifier } from './notify.js';
+import { createPushGate } from './rules.js';
 import { createSettings, createStore } from './settings.js';
 import { diffTeam } from './teamwatch.js';
 import { createTimers, TIMER_MINUTES_MAX } from './timers.js';
@@ -124,7 +125,10 @@ export function createActivity(opts: {
   lastTeam: (relayId: string, maxAge: number) => TeamMemberSummary[] | undefined;
   /** Zeilen des Battlemetrics-Moduls zu einem Alarm („Getrackte Gegner online“, RCP-0041); ohne Angabe keine */
   enemies?: (relayId: string, at: number) => string[];
-  /** Smart Alarm, dessen Auslösung kein Raid-Alarm ist (Oil-Rig-Empfänger, RCP-0042): kein Eintrag, keine Meldung */
+  /**
+   * Smart Alarm, dessen Auslösung kein Raid-Alarm ist (Oil-Rig-Empfänger, RCP-0042). Still ist nur sein Broadcast und
+   * ein Push, der zeitlich zu diesem Broadcast gehört (siehe `createPushGate`); nie ein Push allein wegen seines Titels.
+   */
   quietAlarm?: (relayId: string, entityId: string) => boolean;
 }): Activity {
   const { db, servers, now, log, onChange, lastTeam } = opts;
@@ -138,6 +142,7 @@ export function createActivity(opts: {
     self: () => servers.playerId(),
   });
   let stopped = false;
+  const pushGate = createPushGate({ now });
   let recent: RecentAlarm[] = [];
   /** Voriger Team-Stand; gehört zu genau einer Verbindung */
   let teamSnap: { key: string; members: TeamMemberSummary[] } | undefined;
@@ -494,6 +499,8 @@ export function createActivity(opts: {
     api,
     start: () => timers.start(),
     stop() {
+      // zurückgehaltene Pushes zuerst freigeben: sie stehen dann noch als Raid-Alarm im Protokoll
+      pushGate.stop();
       stopped = true;
       timers.stop();
     },
@@ -505,19 +512,33 @@ export function createActivity(opts: {
       if (!db.select().from(serverTable).where(eq(serverTable.relayId, relayId)).get()) {
         return log('app', 'Alarm-Push für einen unbekannten Server verworfen');
       }
-      // gehört der Push eindeutig zu Empfängern, die kein Raid-Alarm sind, bleibt er still
-      const named = alarmDevices(relayId, printable(title, 60));
-      if (named.size > 0 && [...named].every((id) => opts.quietAlarm?.(relayId, id))) return;
-      alarm(relayId, {
+      const signal: AlarmSignal = {
         source: 'push',
         title: printable(title, 60) || 'Alarm',
         message: printable(message, 200),
-      });
+      };
+      // Zurückhalten (höchstens 2 s) lohnt nur, wenn der Broadcast eines stillen Empfängers überhaupt kommen kann:
+      // bestätigte Verbindung zu genau diesem Server und dort ein solcher Empfänger. Sonst ist jeder Push ein Raid-Alarm.
+      const canHold =
+        !!opts.quietAlarm &&
+        up() &&
+        servers.active()?.relayId === relayId &&
+        db
+          .select()
+          .from(deviceTable)
+          .where(eq(deviceTable.relayId, relayId))
+          .all()
+          .some((r) => r.type === 'Smart Alarm' && opts.quietAlarm!(relayId, r.entityId));
+      // Trägt der Push den Namen eines gewöhnlichen Smart Alarms (und keines stillen), ist er sicher ein Raid-Alarm:
+      // der Name macht einen Push nie still, wohl aber sofort laut
+      const named = [...alarmDevices(relayId, signal.title)];
+      if (named.length > 0 && !named.some((id) => opts.quietAlarm?.(relayId, id))) return alarm(relayId, signal);
+      pushGate.push(relayId, canHold, (quiet) => void (quiet || alarm(relayId, signal)));
     },
     device(s) {
       if (stopped) return;
       if (s.type === 'alarm') {
-        if (opts.quietAlarm?.(s.relayId, s.entityId)) return;
+        if (opts.quietAlarm?.(s.relayId, s.entityId)) return pushGate.broadcast(s.relayId);
         return alarm(s.relayId, { source: 'broadcast', entityId: s.entityId, label: printable(s.name, 60) || 'Alarm' });
       }
       const base = { relayId: s.relayId, kind: 'device' as const };

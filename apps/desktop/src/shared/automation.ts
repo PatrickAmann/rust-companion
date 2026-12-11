@@ -54,6 +54,8 @@ export interface SceneSummary {
   hotkey: string | null;
   /** `active`: angemeldet; `failed`: das System hat die Kombination abgelehnt (anderes Programm); `none`: ohne Hotkey */
   hotkeyState: 'none' | 'active' | 'failed';
+  /** Ein früher gespeicherter Hotkey genügt den Regeln nicht mehr und wurde entfernt (bis zum nächsten Speichern) */
+  hotkeyLost: boolean;
   last: RunNote | null;
   /** Wird gerade ausgeführt */
   running: boolean;
@@ -157,9 +159,10 @@ export type HotkeyResult = { ok: true; hotkey: string } | { ok: false; text: str
 
 /**
  * Prüft eine Tastenkombination und bringt sie in die feste Form `Ctrl+Alt+Shift+<Taste>` (zugleich ein gültiger
- * Electron-Accelerator). Erlaubt sind Buchstaben und Ziffern mit mindestens zwei der Tasten Strg/Alt/Umschalt,
- * F1–F12 mit mindestens einer und F13–F24 auch allein. Einzelne Tasten und alles Übrige sind abgelehnt: die App
- * würde dem Spiel (und allen anderen Programmen) sonst Tasten wegnehmen.
+ * Electron-Accelerator). Erlaubt ist nur, was beim Spielen und Tippen nicht von selbst entsteht:
+ * F13–F24 (auch allein), F1–F12 nur zusammen mit Strg (zusätzlich Alt oder Umschalt erlaubt), Buchstaben und Ziffern
+ * nur mit Strg, Alt und Umschalt zugleich. Strg+Alt allein ist auf deutschen Tastaturen AltGr (`@`, `€`), Alt oder
+ * Umschalt mit einer Bewegungstaste drückt man im Spiel ständig: beides bliebe sonst systemweit an der App hängen.
  */
 export function parseHotkey(raw: unknown): HotkeyResult {
   const bad = (text: string): HotkeyResult => ({ ok: false, text });
@@ -176,10 +179,9 @@ export function parseHotkey(raw: unknown): HotkeyResult {
     return bad('Nur Buchstaben, Ziffern und F1 bis F24 lassen sich belegen.');
   }
   if (f) {
-    if (Number(f[1]) <= 12 && mods.size === 0) return bad('F1 bis F12 nur zusammen mit Strg, Alt oder Umschalt.');
-    if (key === 'F4' && mods.has('Alt') && mods.size === 1) return bad('Alt+F4 schließt Fenster und bleibt frei.');
-  } else if (mods.size < 2) {
-    return bad('Buchstaben und Ziffern nur mit mindestens zwei der Tasten Strg, Alt und Umschalt.');
+    if (Number(f[1]) <= 12 && !mods.has('Ctrl')) return bad('F1 bis F12 nur zusammen mit Strg.');
+  } else if (mods.size < 3) {
+    return bad('Buchstaben und Ziffern nur mit Strg, Alt und Umschalt zusammen.');
   }
   return { ok: true, hotkey: [...MODS.filter((m) => mods.has(m)), key].join('+') };
 }

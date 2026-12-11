@@ -37,6 +37,8 @@ export interface GameTimeSample {
   sunrise: number;
   sunset: number;
   phase: 'day' | 'night';
+  /** Die Antwort enthielt `time`, `sunrise` und `sunset` als Zahlen (fehlende Felder zählen sonst als 0) */
+  complete: boolean;
 }
 
 export interface GameTime {
@@ -90,7 +92,8 @@ export function createGameTime(opts: {
     const prev = last;
     last = current;
     try {
-      opts.onSample?.({ ...current, sunrise, sunset });
+      const complete = [t.time, t.sunrise, t.sunset].every((v) => typeof v === 'number' && Number.isFinite(v));
+      opts.onSample?.({ ...current, sunrise, sunset, complete });
     } catch (e) {
       log('time', `Probe melden fehlgeschlagen: ${String(e)}`);
     }

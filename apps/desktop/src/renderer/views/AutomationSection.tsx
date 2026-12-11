@@ -201,8 +201,9 @@ function SceneForm(props: {
           <div className="k">Globaler Hotkey (optional)</div>
           <HotkeyField value={hotkey} onChange={setHotkey} />
           <div className="m">
-            Wirkt auch, wenn Rust im Vordergrund ist: Die App erhält nur den Tastendruck, ins Spiel geht nichts. Die
-            Kombination steht dann keinem anderen Programm mehr zur Verfügung, auch dem Spiel nicht.
+            Erlaubt sind Strg + Alt + Umschalt + Buchstabe oder Ziffer, Strg + F1 bis F12 und F13 bis F24. Wirkt auch,
+            wenn Rust im Vordergrund ist: Die App erhält nur den Tastendruck, ins Spiel geht nichts. Die Kombination
+            steht dann keinem anderen Programm mehr zur Verfügung, auch dem Spiel nicht.
           </div>
         </>
       ) : null}
@@ -247,8 +248,14 @@ function SceneCard(props: { scene: SceneSummary; handle: AutomationHandle; onEdi
         <div className="k" data-testid="scene-hotkey">
           <kbd className="hk">{hotkeyLabel(scene.hotkey)}</kbd>{' '}
           {scene.hotkeyState === 'failed' ? (
-            <span className="warn">nicht angemeldet: von einem anderen Programm belegt</span>
+            <span className="warn">nicht angemeldet: von einem anderen Programm belegt (neuer Versuch alle 5 min)</span>
           ) : null}
+        </div>
+      ) : null}
+      {scene.hotkeyLost ? (
+        <div className="m warn" data-testid="scene-hotkey-lost">
+          Der frühere Hotkey dieser Szene ist nicht mehr erlaubt und wurde entfernt. Unter „Bearbeiten“ lässt sich ein
+          neuer aufnehmen.
         </div>
       ) : null}
       {confirm ? (
@@ -636,18 +643,22 @@ function RuleForm(props: {
         )}
       </div>
       <div className="sentence sub">
-        <span className="k">Frühestens wieder nach</span>
-        <input
-          className="input num"
-          type="number"
-          min={COOLDOWN_MIN}
-          max={COOLDOWN_MAX}
-          value={d.cooldown}
-          aria-label="Abklingzeit in Sekunden"
-          data-testid="rule-cooldown"
-          onChange={(e) => put({ cooldown: e.target.value })}
-        />
-        <span className="k">Sekunden</span>
+        {d.trigger === 'clock' ? null : (
+          <>
+            <span className="k">Frühestens wieder nach</span>
+            <input
+              className="input num"
+              type="number"
+              min={COOLDOWN_MIN}
+              max={COOLDOWN_MAX}
+              value={d.cooldown}
+              aria-label="Abklingzeit in Sekunden"
+              data-testid="rule-cooldown"
+              onChange={(e) => put({ cooldown: e.target.value })}
+            />
+            <span className="k">Sekunden</span>
+          </>
+        )}
         <label className="layer">
           <input
             type="checkbox"
@@ -706,7 +717,8 @@ function RuleRow(props: { rule: RuleSummary; handle: AutomationHandle; onEdit: (
           ) : (
             <Last last={rule.last} never="Noch nie ausgelöst" />
           )}
-          {' · '}Abklingzeit {rule.cooldownSec} s{rule.notify ? ' · mit Benachrichtigung' : ''}
+          {rule.trigger.type === 'clock' ? '' : ` · Abklingzeit ${rule.cooldownSec} s`}
+          {rule.notify ? ' · mit Benachrichtigung' : ''}
         </div>
         {confirm ? (
           <div className="devform">

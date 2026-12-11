@@ -38,6 +38,8 @@ export interface Hotkeys {
   /** Bringt die Anmeldungen auf diesen Stand (Kombination → Kennung); schon angemeldete bleiben, wie sie sind */
   sync(wanted: Map<string, number>): void;
   state(hotkey: string): 'active' | 'failed' | 'none';
+  /** Versucht abgelehnte Anmeldungen erneut; `true`, wenn sich dabei etwas geändert hat */
+  retry(): boolean;
   /** Meldet alle ab */
   stop(): void;
 }
@@ -92,6 +94,20 @@ export function createHotkeys(opts: {
         }
         entries.set(hotkey, { id, ok });
       }
+    },
+    retry() {
+      if (stopped) return false;
+      let changed = false;
+      for (const [hotkey, entry] of entries) {
+        if (entry.ok) continue;
+        try {
+          entry.ok = port.register(hotkey, () => press(hotkey));
+        } catch (e) {
+          opts.onError(e);
+        }
+        changed ||= entry.ok;
+      }
+      return changed;
     },
     state: (hotkey) => {
       const entry = entries.get(hotkey);

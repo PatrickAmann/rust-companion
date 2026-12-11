@@ -34,18 +34,34 @@ export function clockDue(since: number, now: number, minute: number, days: reado
   return occ.at > since && occ.at <= now && now - occ.at <= CLOCK_LATE_MS && days.includes(occ.day);
 }
 
-export interface PhaseWatch {
-  /** Nimmt eine Probe auf; liefert die neue Phase, wenn sie gegenüber einer frischen vorigen Probe gewechselt hat */
-  feed(s: { relayId: string; at: number; time: number; sunrise: number; sunset: number }): 'day' | 'night' | null;
+export interface PhaseSample {
+  relayId: string;
+  at: number;
+  time: number;
+  sunrise: number;
+  sunset: number;
+  /** `false`: der Antwort fehlte ein Feld (es stünde hier als 0) */
+  complete?: boolean;
 }
 
-/** Übergang Tag/Nacht: der erste Stand (Start, Serverwechsel, Lücke) wird nur übernommen */
+export interface PhaseWatch {
+  /** Nimmt eine Probe auf; liefert die neue Phase, wenn sie gegenüber einer frischen vorigen Probe gewechselt hat */
+  feed(s: PhaseSample): 'day' | 'night' | null;
+}
+
+/**
+ * Übergang Tag/Nacht: der erste Stand (Start, Serverwechsel, Lücke) wird nur übernommen. Eine unvollständige Probe
+ * und eine Uhrzeit von genau 0 (so sähe ein fehlendes Feld aus) verwerfen den Stand, statt als Mitternacht zu gelten.
+ */
 export function createPhaseWatch(): PhaseWatch {
   let last: { relayId: string; at: number; phase: 'day' | 'night' } | undefined;
   return {
     feed(s) {
       const sane =
-        [s.time, s.sunrise, s.sunset].every((v) => Number.isFinite(v) && v >= 0 && v <= 24) && s.sunrise < s.sunset;
+        s.complete !== false &&
+        s.time !== 0 &&
+        [s.time, s.sunrise, s.sunset].every((v) => Number.isFinite(v) && v >= 0 && v <= 24) &&
+        s.sunrise < s.sunset;
       if (!sane) {
         last = undefined;
         return null;
@@ -55,6 +71,83 @@ export function createPhaseWatch(): PhaseWatch {
       last = { relayId: s.relayId, at: s.at, phase };
       if (!prev || prev.relayId !== s.relayId || s.at <= prev.at || s.at - prev.at > PHASE_GAP_MS) return null;
       return prev.phase === phase ? null : phase;
+    },
+  };
+}
+
+/** Ein Alarm-Push gehört zum Broadcast eines stillen Empfängers (Oil Rig), wenn dieser höchstens so lange zurückliegt */
+export const QUIET_WINDOW_MS = 10_000;
+/** Kommt der Push vor dem Broadcast, wartet er höchstens so lange auf ihn */
+export const PUSH_HOLD_MS = 2_000;
+
+export interface PushGate {
+  /** Ein stiller Empfänger hat sich über die Verbindung gemeldet */
+  broadcast(relayId: string): void;
+  /**
+   * Ein Alarm-Push ist da. `decide(true)`: er gehört zu einem stillen Empfänger. Ohne passenden Broadcast kommt
+   * `decide(false)` sofort oder, mit `canHold`, nach höchstens `PUSH_HOLD_MS`.
+   */
+  push(relayId: string, canHold: boolean, decide: (quiet: boolean) => void): void;
+  /** Gibt zurückgehaltene Pushes als „nicht still“ frei */
+  stop(): void;
+}
+
+/**
+ * Ordnet Alarm-Pushes den Broadcasts stiller Empfänger zu, nur über die Zeit und nie über den Namen: Ein Push ist
+ * still, wenn in den 10 s davor oder (zurückgehalten) in den 2 s danach ein solcher Broadcast kam. Jeder Broadcast
+ * deckt höchstens einen Push; alles andere bleibt ein Raid-Alarm.
+ */
+export function createPushGate(opts: {
+  now: () => number;
+  /** Ruft `fn` nach `ms` auf und liefert das Abbrechen (Tests ersetzen es) */
+  later?: (fn: () => void, ms: number) => () => void;
+}): PushGate {
+  const later =
+    opts.later ??
+    ((fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      timer.unref();
+      return () => clearTimeout(timer);
+    });
+  /** Zeitpunkte noch nicht zugeordneter Broadcasts je Server */
+  const credits = new Map<string, number[]>();
+  let parked: { relayId: string; decide: (quiet: boolean) => void; cancel: () => void }[] = [];
+  return {
+    broadcast(relayId) {
+      const waiting = parked.find((h) => h.relayId === relayId);
+      if (waiting) {
+        parked = parked.filter((h) => h !== waiting);
+        waiting.cancel();
+        return waiting.decide(true);
+      }
+      credits.set(relayId, [...(credits.get(relayId) ?? []), opts.now()]);
+    },
+    push(relayId, canHold, decide) {
+      const t = opts.now();
+      const fresh = (credits.get(relayId) ?? []).filter((at) => t >= at && t - at <= QUIET_WINDOW_MS);
+      if (fresh.length > 0) {
+        credits.set(relayId, fresh.slice(1));
+        return decide(true);
+      }
+      credits.delete(relayId);
+      if (!canHold) return decide(false);
+      const entry = {
+        relayId,
+        decide,
+        cancel: later(() => {
+          parked = parked.filter((h) => h !== entry);
+          decide(false);
+        }, PUSH_HOLD_MS),
+      };
+      parked.push(entry);
+    },
+    stop() {
+      const open = parked;
+      parked = [];
+      for (const h of open) {
+        h.cancel();
+        h.decide(false);
+      }
     },
   };
 }

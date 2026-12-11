@@ -4,12 +4,17 @@ process.env.TZ = 'Europe/Berlin';
 
 import { describe, expect, it } from 'vitest';
 import {
+  ALARM_DEDUPE_MS,
   createAutomation,
   GRACE_MS,
   HOTKEY_COOLDOWN_MS,
+  HOTKEY_RETRY_MS,
   PAUSE_MS,
+  QUEUE_WAIT_MS,
   RULES_PER_MINUTE,
   SCENE_GAP_MS,
+  STAND_FRESH_MS,
+  SWITCHES_PER_MINUTE,
 } from '../apps/desktop/src/main/automation.js';
 import { registerBridge } from '../apps/desktop/src/main/bridge.js';
 import { createDesktopCore } from '../apps/desktop/src/main/core.js';
@@ -20,9 +25,12 @@ import {
   AWAY_DWELL_MS,
   clockDue,
   createPhaseWatch,
+  createPushGate,
   lastOccurrence,
   nearest,
   presenceStep,
+  PUSH_HOLD_MS,
+  QUIET_WINDOW_MS,
   type Presence,
 } from '../apps/desktop/src/main/rules.js';
 import { createStore } from '../apps/desktop/src/main/settings.js';
@@ -42,6 +50,7 @@ import {
   type RuleInput,
 } from '../apps/desktop/src/shared/automation.js';
 import { openDb } from '../packages/core/src/db/index.js';
+import type { PushNotification } from '../packages/core/src/rustplus/ports.js';
 
 const T0 = Date.parse('2026-12-10T12:00:00Z');
 const R1 = 'relay-1';
@@ -115,6 +124,16 @@ function setup(o: { taken?: string[]; noHotkeys?: boolean; db?: ReturnType<typeo
   const notes: Notice[] = [];
   const said: string[] = [];
   const timers: { id: number; relayId: string; name: string; endsAt: number }[] = [];
+  /** Zurückgestellte Aufrufe (gehaltener Push, wartende Szene): laufen erst mit `elapse` */
+  const laters: { fn: () => void; ms: number; open: boolean }[] = [];
+  /** Lässt die offenen Fristen ablaufen */
+  const elapse = () => {
+    for (const l of laters.splice(0)) if (l.open) l.fn();
+  };
+  /** Alle Gerätestände gelten als eben gelesen */
+  const refresh = () => {
+    for (const d of env.devices) d.at = time.t;
+  };
   const port = memoryHotkeys(o.taken);
   let changes = 0;
   const auto = createAutomation({
@@ -130,7 +149,10 @@ function setup(o: { taken?: string[]; noHotkeys?: boolean; db?: ReturnType<typeo
       calls.push(`${relayId} ${entityId} ${on ? 'an' : 'aus'}`);
       const replaced = await env.onSwitch?.(entityId, on);
       if (replaced) return replaced;
-      env.devices.find((d) => d.entityId === entityId)!.on = on;
+      Object.assign(
+        env.devices.find((d) => d.entityId === entityId)!,
+        { on, at: time.t },
+      );
       return { ok: true };
     },
     markers: () => env.markers,
@@ -148,6 +170,11 @@ function setup(o: { taken?: string[]; noHotkeys?: boolean; db?: ReturnType<typeo
     async sleep(ms) {
       sleeps.push(ms);
       await env.onSleep?.();
+    },
+    later(fn, ms) {
+      const entry = { fn, ms, open: true };
+      laters.push(entry);
+      return () => void (entry.open = false);
     },
   });
   const api = auto.api;
@@ -181,6 +208,9 @@ function setup(o: { taken?: string[]; noHotkeys?: boolean; db?: ReturnType<typeo
     said,
     timers,
     port,
+    laters,
+    elapse,
+    refresh,
     scene,
     rule,
     started,
@@ -190,36 +220,47 @@ function setup(o: { taken?: string[]; noHotkeys?: boolean; db?: ReturnType<typeo
 }
 
 describe('RCP-0042 Tastenkombinationen', () => {
-  it('[AK Hotkeys] nur Kombinationen mit Modifikator bzw. F13–F24, in fester Form', () => {
-    expect(parseHotkey('Ctrl+Alt+K')).toEqual({ ok: true, hotkey: 'Ctrl+Alt+K' });
+  it('[AK Hotkeys] nur was beim Spielen und Tippen nicht von selbst entsteht, in fester Form', () => {
+    expect(parseHotkey('Ctrl+Alt+Shift+K')).toEqual({ ok: true, hotkey: 'Ctrl+Alt+Shift+K' });
     // Reihenfolge der Modifikatoren wird vereinheitlicht
-    expect(parseHotkey('Shift+Ctrl+7')).toEqual({ ok: true, hotkey: 'Ctrl+Shift+7' });
-    expect(parseHotkey('Alt+F9')).toEqual({ ok: true, hotkey: 'Alt+F9' });
+    expect(parseHotkey('Shift+Alt+Ctrl+7')).toEqual({ ok: true, hotkey: 'Ctrl+Alt+Shift+7' });
+    expect(parseHotkey('Ctrl+F9')).toEqual({ ok: true, hotkey: 'Ctrl+F9' });
+    expect(parseHotkey('Shift+Ctrl+F1')).toEqual({ ok: true, hotkey: 'Ctrl+Shift+F1' });
+    expect(parseHotkey('Ctrl+Alt+F4')).toEqual({ ok: true, hotkey: 'Ctrl+Alt+F4' });
     expect(parseHotkey('F13')).toEqual({ ok: true, hotkey: 'F13' });
-    expect(parseHotkey('F24')).toEqual({ ok: true, hotkey: 'F24' });
+    expect(parseHotkey('Shift+F24')).toEqual({ ok: true, hotkey: 'Shift+F24' });
     for (const bad of [
       'K', // einzelne Taste: würde dem Spiel fehlen
       'Shift+K', // Großbuchstabe im Chat
-      'Ctrl+C', // ein Modifikator reicht bei Buchstaben nicht
+      'Ctrl+C',
       'Alt+1',
-      'F5', // F1–F12 nur mit Modifikator
+      'Alt+Shift+W', // Laufen mit gedrückter Alt- und Umschalttaste
+      'Ctrl+Shift+W', // Ducken und Sprinten zugleich
+      'Ctrl+Shift+A',
+      'Ctrl+Alt+Q', // AltGr+Q ist auf deutscher Tastatur das @
+      'Ctrl+Alt+E',
+      'Ctrl+Alt+7',
+      'F5',
+      'Alt+F1',
+      'Shift+F1',
+      'Alt+Shift+F2',
       'Alt+F4',
       'F25',
       'F0',
-      'Ctrl+Alt+Space',
-      'Ctrl+Alt+Tab',
-      'Ctrl+Ctrl+K',
-      'Super+Alt+K',
-      'CommandOrControl+Alt+K',
-      'ctrl+alt+k',
-      'Ctrl+Alt+',
-      'Ctrl+Alt+KK',
-      'Ctrl + Alt + K',
+      'Ctrl+Alt+Shift+Space',
+      'Ctrl+Alt+Shift+Tab',
+      'Ctrl+Ctrl+Alt+Shift+K',
+      'Super+Alt+Shift+K',
+      'CommandOrControl+Alt+Shift+K',
+      'ctrl+alt+shift+k',
+      'Ctrl+Alt+Shift+',
+      'Ctrl+Alt+Shift+KK',
+      'Ctrl + Alt + Shift + K',
       '',
       'x'.repeat(41),
       null,
       7,
-      ['Ctrl+Alt+K'],
+      ['Ctrl+Alt+Shift+K'],
     ]) {
       expect(parseHotkey(bad), String(bad)).toMatchObject({ ok: false });
     }
@@ -230,6 +271,7 @@ describe('RCP-0042 Tastenkombinationen', () => {
     const ev = (o: Partial<Parameters<typeof hotkeyFromEvent>[0]>) =>
       hotkeyFromEvent({ ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, key: '', code: '', ...o });
     expect(ev({ ctrlKey: true, altKey: true, key: 'k', code: 'KeyK' })).toBe('Ctrl+Alt+K');
+    expect(ev({ ctrlKey: true, altKey: true, shiftKey: true, key: 'K', code: 'KeyK' })).toBe('Ctrl+Alt+Shift+K');
     // deutsche Tastatur: die Taste an der Stelle von „Y“ trägt das Z
     expect(ev({ ctrlKey: true, shiftKey: true, key: 'Z', code: 'KeyY' })).toBe('Ctrl+Shift+Z');
     expect(ev({ ctrlKey: true, shiftKey: true, key: '!', code: 'Digit1' })).toBe('Ctrl+Shift+1');
@@ -244,7 +286,7 @@ describe('RCP-0042 Tastenkombinationen', () => {
 
   it('[AK Hotkeys] Port: Abklingzeit je Kombination, abgelehnte Anmeldung, Abmelden', () => {
     const time = { t: T0 };
-    const port = memoryHotkeys(['Ctrl+Alt+X']);
+    const port = memoryHotkeys(['Ctrl+Alt+Shift+X']);
     const pressed: number[] = [];
     const keys = createHotkeys({
       port,
@@ -255,21 +297,21 @@ describe('RCP-0042 Tastenkombinationen', () => {
     });
     keys.sync(
       new Map([
-        ['Ctrl+Alt+K', 1],
-        ['Ctrl+Alt+X', 2],
+        ['Ctrl+Alt+Shift+K', 1],
+        ['Ctrl+Alt+Shift+X', 2],
       ]),
     );
-    expect(keys.state('Ctrl+Alt+K')).toBe('active');
-    expect(keys.state('Ctrl+Alt+X')).toBe('failed');
+    expect(keys.state('Ctrl+Alt+Shift+K')).toBe('active');
+    expect(keys.state('Ctrl+Alt+Shift+X')).toBe('failed');
     expect(keys.state('F13')).toBe('none');
-    expect(port.registered()).toEqual(['Ctrl+Alt+K']);
-    port.press('Ctrl+Alt+K');
-    port.press('Ctrl+Alt+K');
+    expect(port.registered()).toEqual(['Ctrl+Alt+Shift+K']);
+    port.press('Ctrl+Alt+Shift+K');
+    port.press('Ctrl+Alt+Shift+K');
     time.t += 2_999;
-    port.press('Ctrl+Alt+K');
+    port.press('Ctrl+Alt+Shift+K');
     expect(pressed).toEqual([1]);
     time.t += 1;
-    port.press('Ctrl+Alt+K');
+    port.press('Ctrl+Alt+Shift+K');
     expect(pressed).toEqual([1, 1]);
     // andere Zuordnung: alte Kombination ab, neue an
     keys.sync(new Map([['F13', 3]]));
@@ -299,6 +341,7 @@ describe('RCP-0042 Szenen', () => {
         ],
         hotkey: null,
         hotkeyState: 'none',
+        hotkeyLost: false,
         last: null,
         running: false,
       },
@@ -322,7 +365,7 @@ describe('RCP-0042 Szenen', () => {
       [{ name: 'Neu', steps: [{ entityId: '10', on: true }] }, 'Gerät 10 ist kein Smart Switch dieses Servers.'],
       [{ name: 'Neu', steps: [{ entityId: '99', on: true }] }, 'Gerät 99 ist kein Smart Switch dieses Servers.'],
       [{ name: 'abend 2', steps: [step] }, 'Eine Szene mit diesem Namen gibt es schon.'],
-      [{ name: 'Neu', steps: [step], hotkey: 'K' }, expect.stringContaining('mindestens zwei')],
+      [{ name: 'Neu', steps: [step], hotkey: 'K' }, expect.stringContaining('Strg, Alt und Umschalt zusammen')],
     ] as const) {
       expect(save(input), JSON.stringify(input)).toEqual({ ok: false, text });
     }
@@ -453,7 +496,9 @@ describe('RCP-0042 Szenen', () => {
       expect(await s.api.runScene(R1, id), what).toEqual({ ok: false, text });
       // nach dem Abbruch ging keine Anfrage mehr hinaus, schon gar nicht an den anderen Server
       expect(s.calls, what).toEqual([`${R1} 1 an`]);
-      expect(s.events.at(-1)!.text, what).toBe(`Szene „Alle“: ${text}`);
+      // beim Beenden schreibt die App nichts mehr (die Datenbank kann schon zu sein)
+      if (what === 'beendet') expect(s.events).toEqual([]);
+      else expect(s.events.at(-1)!.text, what).toBe(`Szene „Alle“: ${text}`);
     }
   });
 });
@@ -538,7 +583,7 @@ describe('RCP-0042 Regeln', () => {
     s.env.markers = [];
     expect(s.api.state().rules[5]!.problem).toBe('Den Marker gibt es nicht mehr (gelöscht oder neuer Wipe).');
     s.env.devices = s.env.devices.filter((d) => d.entityId !== '1');
-    expect(s.api.state().rules[1]!.problem).toBe('Den Schalter gibt es in der App nicht mehr.');
+    expect(s.api.state().rules[1]!.problem).toContain('Den Schalter gibt es in der App nicht mehr');
     expect(s.api.deleteRule(R1, id)).toEqual({ ok: true });
     expect(s.api.deleteRule(R1, id)).toMatchObject({ ok: false });
     expect(s.api.state().rules).toHaveLength(6);
@@ -595,7 +640,7 @@ describe('RCP-0042 Regeln', () => {
     expect(s.calls).toEqual([`${R1} 3 an`, `${R1} 1 an`, `${R1} 3 an`]);
   });
 
-  it('[AK Regeln] bestimmter Alarm, irgendein Alarm, Push nach Namen; ausgeschaltete Regel', async () => {
+  it('[AK Regeln] bestimmter Alarm nur per Broadcast, irgendein Alarm auch per Push; ausgeschaltete Regel', async () => {
     const s = setup();
     s.rule({ trigger: { type: 'alarm', entityId: '10' }, action: { type: 'switch', entityId: '1', on: true } });
     s.rule({ trigger: { type: 'alarm', entityId: null }, action: { type: 'switch', entityId: '2', on: true } });
@@ -610,21 +655,30 @@ describe('RCP-0042 Regeln', () => {
     await until(() => s.ruleEvents().length === 1, 'irgendein Alarm');
     expect(s.calls).toEqual([`${R1} 2 an`]);
     expect(s.ruleEvents()).toEqual(['Regel (Alarm): Tor eingeschaltet']);
-    // Push mit dem Namen des Smart Alarms
+    // Push mit dem Namen eines Smart Alarms: der Titel sagt nicht, welches Gerät es war; die Regel für
+    // „Alarm Kern“ läuft nicht
+    s.time.t += 61_000;
+    s.env.devices[1]!.on = false;
     s.auto.pushAlarm(R1, 'Alarm Kern');
-    await until(() => s.ruleEvents().length === 2, 'Alarm Kern');
-    expect(s.calls).toEqual([`${R1} 2 an`, `${R1} 1 an`]);
-    // Push eines anderen Servers: nichts
+    await until(() => s.ruleEvents().length === 2, 'Push');
+    expect(s.ruleEvents()[1]).toBe('Regel (Alarm): Tor eingeschaltet');
+    expect(s.calls).toEqual([`${R1} 2 an`, `${R1} 2 an`]);
+    // erst der Broadcast von „Alarm Kern“ löst dessen Regel aus
+    s.auto.alarm(R1, '10');
+    await until(() => s.ruleEvents().length === 3, 'Alarm Kern');
+    expect(s.ruleEvents()[2]).toBe('Regel (Alarm „Alarm Kern“): Licht eingeschaltet');
+    // Push und Broadcast eines anderen Servers: nichts
     s.time.t += 61_000;
     s.auto.pushAlarm('relay-2', 'Alarm Kern');
     s.auto.alarm('relay-2', '10');
     await sleep(20);
-    expect(s.ruleEvents()).toHaveLength(2);
-    // Push mit frei gewähltem Titel: nur „irgendein Alarm“; passt der Zustand schon, wird nicht geschaltet
+    expect(s.ruleEvents()).toHaveLength(3);
+    // passt der Zustand schon (frischer Stand), wird nicht geschaltet
+    s.refresh();
     s.auto.pushAlarm(R1, 'Jemand an der Tür');
-    await until(() => s.ruleEvents().length === 3, 'freier Titel');
-    expect(s.ruleEvents()[2]).toBe('Regel (Alarm): Tor war schon an');
-    expect(s.calls).toHaveLength(2);
+    await until(() => s.ruleEvents().length === 4, 'freier Titel');
+    expect(s.ruleEvents()[3]).toBe('Regel (Alarm): Tor war schon an');
+    expect(s.calls).toHaveLength(3);
   });
 
   it('[AK Sicherheitsnetz] Schonzeit nach dem Start, keine Verbindung, anderer Server, vor dem Start: nichts wird geschaltet', async () => {
@@ -751,7 +805,12 @@ describe('RCP-0042 Tag und Nacht', () => {
     s.started();
     const feed = (time: number) => {
       s.time.t += 30_000;
-      s.auto.gameTime({ ...sample(s.time.t, time), connectionId: 1, phase: time >= 7 && time < 20 ? 'day' : 'night' });
+      s.auto.gameTime({
+        ...sample(s.time.t, time),
+        connectionId: 1,
+        phase: time >= 7 && time < 20 ? 'day' : 'night',
+        complete: true,
+      });
     };
     feed(19.5);
     feed(19.9);
@@ -855,7 +914,7 @@ describe('RCP-0042 Zeitpläne', () => {
     await sleep(10);
     expect(late.calls).toEqual([]);
     expect(late.api.state().rules[0]!.last).toBeNull();
-    // fällt die Uhrzeit in die Schonzeit, schaltet die Regel nicht
+    // fällt die Uhrzeit in die Schonzeit, bleibt sie vorgemerkt und läuft gleich danach (höchstens 90 s später)
     const grace = setup();
     grace.rule({
       trigger: { type: 'clock', minute: 18 * 60 + 30, days: [4] },
@@ -867,7 +926,11 @@ describe('RCP-0042 Zeitpläne', () => {
     grace.auto.tick();
     await sleep(10);
     expect(grace.calls).toEqual([]);
-    expect(grace.api.state().rules[0]!.last!.text).toBe('Nicht ausgeführt: Schonzeit nach dem Start der App.');
+    expect(grace.api.state().rules[0]!.last).toBeNull();
+    grace.time.t = at - 10_000 + GRACE_MS;
+    grace.auto.tick();
+    await until(() => grace.ruleEvents().length === 1, 'nach der Schonzeit');
+    expect(grace.calls).toEqual([`${R1} 1 an`]);
   });
 });
 
@@ -983,27 +1046,27 @@ describe('RCP-0042 Spielernähe', () => {
 
 describe('RCP-0042 Globale Hotkeys', () => {
   it('[AK Hotkeys] Standard: keine; zuweisen meldet an, Konflikt und fremd belegte Kombination werden gemeldet', () => {
-    const s = setup({ taken: ['Ctrl+Alt+X'] });
+    const s = setup({ taken: ['Ctrl+Alt+Shift+X'] });
     s.auto.start();
     const a = s.scene('A', [['1', true]]);
     expect(s.port.registered()).toEqual([]);
     expect(s.api.state()).toMatchObject({ hotkeys: true, scenes: [{ hotkey: null, hotkeyState: 'none' }] });
     const step = [{ entityId: '1', on: true }];
-    expect(s.api.saveScene(R1, a, { name: 'A', steps: step, hotkey: 'Alt+Ctrl+K' })).toEqual({ ok: true });
-    expect(s.port.registered()).toEqual(['Ctrl+Alt+K']);
-    expect(s.api.state().scenes[0]).toMatchObject({ hotkey: 'Ctrl+Alt+K', hotkeyState: 'active' });
+    expect(s.api.saveScene(R1, a, { name: 'A', steps: step, hotkey: 'Shift+Alt+Ctrl+K' })).toEqual({ ok: true });
+    expect(s.port.registered()).toEqual(['Ctrl+Alt+Shift+K']);
+    expect(s.api.state().scenes[0]).toMatchObject({ hotkey: 'Ctrl+Alt+Shift+K', hotkeyState: 'active' });
     // dieselbe Kombination für eine zweite Szene
-    expect(s.api.saveScene(R1, null, { name: 'B', steps: step, hotkey: 'Ctrl+Alt+K' })).toEqual({
+    expect(s.api.saveScene(R1, null, { name: 'B', steps: step, hotkey: 'Ctrl+Alt+Shift+K' })).toEqual({
       ok: false,
       text: 'Die Tastenkombination gehört schon zur Szene „A“.',
     });
     // vom System abgelehnt: gespeichert, aber als fehlgeschlagen gezeigt
-    expect(s.api.saveScene(R1, null, { name: 'B', steps: step, hotkey: 'Ctrl+Alt+X' })).toEqual({
+    expect(s.api.saveScene(R1, null, { name: 'B', steps: step, hotkey: 'Ctrl+Alt+Shift+X' })).toEqual({
       ok: true,
-      text: 'Gespeichert. Die Tastenkombination ließ sich nicht anmelden (von einem anderen Programm belegt?).',
+      text: expect.stringContaining('Die Tastenkombination ließ sich nicht anmelden'),
     });
-    expect(s.api.state().scenes[1]).toMatchObject({ hotkey: 'Ctrl+Alt+X', hotkeyState: 'failed' });
-    for (const bad of ['K', 'Ctrl+C', 'F5', 'Ctrl+Alt+Enter', 7]) {
+    expect(s.api.state().scenes[1]).toMatchObject({ hotkey: 'Ctrl+Alt+Shift+X', hotkeyState: 'failed' });
+    for (const bad of ['K', 'Ctrl+C', 'F5', 'Ctrl+Alt+K', 'Ctrl+Alt+Shift+Enter', 7]) {
       expect(s.api.saveScene(R1, null, { name: 'C', steps: step, hotkey: bad })).toMatchObject({ ok: false });
     }
     // Hotkey entfernen bzw. Szene löschen meldet ab
@@ -1018,8 +1081,8 @@ describe('RCP-0042 Globale Hotkeys', () => {
   it('[AK Hotkeys] Druck führt die Szene aus und meldet das Ergebnis; Abklingzeit; Ton einstellbar', async () => {
     const s = setup();
     s.auto.start();
-    s.scene('Tor zu', [['2', true]], 'Ctrl+Alt+K');
-    expect(s.port.press('Ctrl+Alt+K')).toBe(true);
+    s.scene('Tor zu', [['2', true]], 'Ctrl+Alt+Shift+K');
+    expect(s.port.press('Ctrl+Alt+Shift+K')).toBe(true);
     await until(() => s.notes.length === 1, 'Rückmeldung');
     expect(s.calls).toEqual([`${R1} 2 an`]);
     // Standard: Benachrichtigung ohne Ton
@@ -1030,20 +1093,20 @@ describe('RCP-0042 Globale Hotkeys', () => {
     });
     // gehaltene Taste: innerhalb der Abklingzeit nichts
     s.env.devices[1]!.on = false;
-    s.port.press('Ctrl+Alt+K');
+    s.port.press('Ctrl+Alt+Shift+K');
     s.time.t += HOTKEY_COOLDOWN_MS - 1;
-    s.port.press('Ctrl+Alt+K');
+    s.port.press('Ctrl+Alt+Shift+K');
     await sleep(20);
     expect(s.calls).toHaveLength(1);
     s.time.t += 1;
     expect(s.api.setOptions({ hotkeySound: true })).toMatchObject({ hotkeyNotify: true, hotkeySound: true });
-    s.port.press('Ctrl+Alt+K');
+    s.port.press('Ctrl+Alt+Shift+K');
     await until(() => s.notes.length === 2, 'zweite Rückmeldung');
     expect(s.notes[1]!.silent).toBe(false);
     // ohne Verbindung: die Rückmeldung sagt es
     s.time.t += HOTKEY_COOLDOWN_MS;
     s.env.connected = false;
-    s.port.press('Ctrl+Alt+K');
+    s.port.press('Ctrl+Alt+Shift+K');
     await until(() => s.notes.length === 3, 'dritte Rückmeldung');
     expect(s.notes[2]!.body).toBe('Nicht ausgeführt: Relay nicht erreichbar.');
     // Rückmeldung aus
@@ -1051,7 +1114,7 @@ describe('RCP-0042 Globale Hotkeys', () => {
     s.time.t += HOTKEY_COOLDOWN_MS;
     s.api.setOptions({ hotkeyNotify: false });
     s.env.devices[1]!.on = false;
-    s.port.press('Ctrl+Alt+K');
+    s.port.press('Ctrl+Alt+Shift+K');
     await until(() => s.calls.length === 3, 'dritte Schaltung');
     await sleep(10);
     expect(s.notes).toHaveLength(3);
@@ -1060,18 +1123,18 @@ describe('RCP-0042 Globale Hotkeys', () => {
   it('[AK Hotkeys] angemeldet sind nur die Hotkeys des aktiven Servers; `stop()` meldet alle ab', () => {
     const s = setup();
     s.auto.start();
-    s.scene('A', [['1', true]], 'Ctrl+Alt+K');
-    expect(s.port.registered()).toEqual(['Ctrl+Alt+K']);
+    s.scene('A', [['1', true]], 'Ctrl+Alt+Shift+K');
+    expect(s.port.registered()).toEqual(['Ctrl+Alt+Shift+K']);
     s.env.active = { relayId: 'relay-2', name: 'Server Zwei' };
     s.auto.tick();
     expect(s.port.registered()).toEqual([]);
     s.env.active = { relayId: R1, name: 'Server Eins' };
     s.auto.tick();
-    expect(s.port.registered()).toEqual(['Ctrl+Alt+K']);
+    expect(s.port.registered()).toEqual(['Ctrl+Alt+Shift+K']);
     s.auto.stop();
     expect(s.port.registered()).toEqual([]);
     // nach dem Ende tut ein Druck nichts mehr
-    expect(s.port.press('Ctrl+Alt+K')).toBe(false);
+    expect(s.port.press('Ctrl+Alt+Shift+K')).toBe(false);
     expect(s.calls).toEqual([]);
   });
 
@@ -1193,13 +1256,13 @@ describe('RCP-0042 Oil-Rig-Timer', () => {
 describe('RCP-0042 Speicher und Brücke', () => {
   it('[AK Speicher] Szenen, Regeln und Einstellungen überstehen den Neustart; Unlesbares fällt weg', () => {
     const s = setup();
-    const sceneId = s.scene('Abend', [['1', true]], 'Ctrl+Alt+K');
+    const sceneId = s.scene('Abend', [['1', true]], 'Ctrl+Alt+Shift+K');
     s.rule({ trigger: { type: 'alarm', entityId: '10' }, action: { type: 'scene', sceneId } });
     s.api.setOilRig(R1, '11', 'small');
     s.api.setOptions({ oilMinutes: 12 });
     const again = setup({ db: s.db });
     expect(again.api.state()).toMatchObject({
-      scenes: [{ id: sceneId, name: 'Abend', hotkey: 'Ctrl+Alt+K' }],
+      scenes: [{ id: sceneId, name: 'Abend', hotkey: 'Ctrl+Alt+Shift+K' }],
       rules: [{ text: 'Wenn der Alarm „Alarm Kern“ auslöst, dann Szene „Abend“ ausführen', enabled: true }],
       oilRigs: [{ entityId: '11', kind: 'small' }],
       options: { oilMinutes: 12, oilWarn: [10, 5] },
@@ -1240,7 +1303,11 @@ describe('RCP-0042 Speicher und Brücke', () => {
     });
     const cleaned = setup({ db: s.db });
     expect(cleaned.api.state()).toMatchObject({
-      scenes: [{ id: 4, name: 'Ok', last: { at: 1, ok: true, text: 'x' } }],
+      // der unerlaubte Hotkey fällt weg, die Szene bleibt (mit Hinweis)
+      scenes: [
+        { id: 3, name: 'Gut', hotkey: null, hotkeyLost: true },
+        { id: 4, name: 'Ok', hotkeyLost: false, last: { at: 1, ok: true, text: 'x' } },
+      ],
       rules: [],
       oilRigs: [],
       options: { hotkeyNotify: true, hotkeySound: false, oilMinutes: 15, oilWarn: [10, 5] },
@@ -1352,6 +1419,13 @@ describe('RCP-0042 im Kern der App (Probe-Relay)', () => {
       const relayId = core.devices().relayId!;
       await until(() => core.devices().devices.every((d) => d.state !== 'pending'), 'Geräte gelesen');
       const auto = core.automation;
+      const alarmOn = () => core.devices().devices.find((d) => d.entityId === '4712')!.on;
+      /** Eine Minute später hat die App den Smart Alarm neu gelesen (wieder „bereit“): der nächste Broadcast zählt */
+      const alarmReady = async () => {
+        offset.ms += 61_000;
+        core.watch();
+        await until(() => core.state().connection.connected && alarmOn() === false, 'Alarm wieder bereit');
+      };
       // 4711 schaltbar, 4714 im Spiel zerstört
       expect(
         auto.saveScene(relayId, null, {
@@ -1360,7 +1434,7 @@ describe('RCP-0042 im Kern der App (Probe-Relay)', () => {
             { entityId: '4711', on: true },
             { entityId: '4714', on: true },
           ],
-          hotkey: 'Ctrl+Alt+K',
+          hotkey: 'Ctrl+Alt+Shift+K',
         }),
       ).toEqual({ ok: true });
       const scene = auto.state().scenes[0]!;
@@ -1384,9 +1458,7 @@ describe('RCP-0042 im Kern der App (Probe-Relay)', () => {
       await sleep(50);
       expect(core.devices().devices.find((d) => d.entityId === '4711')!.on).toBe(true);
       expect(auto.state().rules[0]!.last!.text).toBe('Nicht ausgeführt: Schonzeit nach dem Start der App.');
-      offset.ms += 61_000;
-      core.watch();
-      await until(() => core.state().connection.connected, 'weiter verbunden');
+      await alarmReady();
       expect(ports.probe.alarm()).toBe(true);
       await until(() => auto.state().rules[0]!.last?.ok === true, 'Regel lief');
       expect(auto.state().rules[0]!.last!.text).toBe('Licht Base ausgeschaltet');
@@ -1395,7 +1467,7 @@ describe('RCP-0042 im Kern der App (Probe-Relay)', () => {
 
       // Hotkey (Probe-Port): führt die Szene aus
       offset.ms += 61_000;
-      expect(keys.press('Ctrl+Alt+K')).toBe(true);
+      expect(keys.press('Ctrl+Alt+Shift+K')).toBe(true);
       await until(() => shown.some((n) => n.title === 'Szene „Abend“'), 'Rückmeldung des Hotkeys');
       expect(core.devices().devices.find((d) => d.entityId === '4711')!.on).toBe(true);
 
@@ -1406,6 +1478,7 @@ describe('RCP-0042 im Kern der App (Probe-Relay)', () => {
       // die Regel für genau diesen Alarm bliebe wirksam; hier ist sie aus, damit nur der Timer zählt
       expect(auto.setRuleEnabled(relayId, auto.state().rules[0]!.id, false)).toEqual({ ok: true });
       expect(auto.setOilRig(relayId, '4712', 'large')).toEqual({ ok: true });
+      await alarmReady();
       expect(ports.probe.alarm()).toBe(true);
       await until(() => core.activity.state().timers.length === 1, 'Oil-Rig-Timer');
       // der Empfänger ist kein Raid-Alarm: kein neuer Eintrag in der Zeitleiste, keine Raid-Benachrichtigung
@@ -1423,6 +1496,609 @@ describe('RCP-0042 im Kern der App (Probe-Relay)', () => {
       await core.stop();
       ports.stop();
       expect(keys.registered()).toEqual([]);
+    }
+  }, 20_000);
+});
+
+describe('RCP-0042 Nacharbeit nach Review', () => {
+  const anyRule = (s: ReturnType<typeof setup>, entityId = '2', cooldownSec = 10) =>
+    s.rule({ trigger: { type: 'alarm', entityId: null }, action: { type: 'switch', entityId, on: true }, cooldownSec });
+
+  it('[Fund 1/3] Tor für Pushes: still nur mit Broadcast eines stillen Empfängers in den 10 s davor oder 2 s danach', () => {
+    const time = { t: T0 };
+    const laters: { fn: () => void; ms: number; open: boolean }[] = [];
+    const gate = createPushGate({
+      now: () => time.t,
+      later(fn, ms) {
+        const entry = { fn, ms, open: true };
+        laters.push(entry);
+        return () => void (entry.open = false);
+      },
+    });
+    const out: boolean[] = [];
+    const decide = (quiet: boolean) => void out.push(quiet);
+    // ohne Broadcast und ohne Zurückhalten (keine Verbindung, kein Empfänger): sofort ein Raid-Alarm
+    gate.push(R1, false, decide);
+    expect(out).toEqual([false]);
+    // Broadcast, dann Push: still; jeder Broadcast deckt genau einen Push
+    gate.broadcast(R1);
+    time.t += QUIET_WINDOW_MS;
+    gate.push(R1, true, decide);
+    gate.push(R1, false, decide);
+    expect(out).toEqual([false, true, false]);
+    // Broadcast zu alt: kein stiller Push
+    gate.broadcast(R1);
+    time.t += QUIET_WINDOW_MS + 1;
+    gate.push(R1, false, decide);
+    expect(out).toEqual([false, true, false, false]);
+    // Broadcast eines anderen Servers zählt nicht
+    gate.broadcast('relay-2');
+    gate.push(R1, false, decide);
+    expect(out.at(-1)).toBe(false);
+    // Push vor Broadcast: zurückgehalten, der Broadcast macht ihn still
+    gate.push(R1, true, decide);
+    expect(out).toHaveLength(5);
+    expect(laters.at(-1)).toMatchObject({ ms: PUSH_HOLD_MS, open: true });
+    gate.broadcast(R1);
+    expect(out).toEqual([false, true, false, false, false, true]);
+    expect(laters.at(-1)!.open).toBe(false);
+    // dieser Broadcast ist damit verbraucht
+    gate.push(R1, false, decide);
+    expect(out.at(-1)).toBe(false);
+    // zurückgehalten und kein Broadcast: nach 2 s ein Raid-Alarm
+    gate.push(R1, true, decide);
+    expect(out).toHaveLength(7);
+    laters.at(-1)!.fn();
+    expect(out.at(-1)).toBe(false);
+    expect(out).toHaveLength(8);
+    // beim Beenden wird nichts verschluckt
+    gate.push(R1, true, decide);
+    gate.stop();
+    expect(out).toHaveLength(9);
+    expect(out.at(-1)).toBe(false);
+  });
+
+  it('[Fund 2] Push bei zwei gleichnamigen Alarmen: die Regel des einen Geräts läuft nur bei dessen Broadcast', async () => {
+    const s = setup();
+    s.env.devices.push(device('12', 'Alarm Kern', 'alarm'));
+    s.rule({ trigger: { type: 'alarm', entityId: '12' }, action: { type: 'switch', entityId: '2', on: true } });
+    s.started();
+    s.auto.pushAlarm(R1, 'Alarm Kern');
+    s.elapse();
+    s.auto.alarm(R1, '10');
+    await sleep(20);
+    expect(s.calls).toEqual([]);
+    expect(s.api.state().rules[0]!.last).toBeNull();
+    s.auto.alarm(R1, '12');
+    await until(() => s.ruleEvents().length === 1, 'Broadcast des Sensors');
+    expect(s.calls).toEqual([`${R1} 2 an`]);
+  });
+
+  it('[Fund 1/3] Oil Rig: Timer nur per Broadcast; der Push dazu (auch mit freiem Titel) ist kein „irgendein Alarm“', async () => {
+    const s = setup();
+    anyRule(s);
+    s.api.setOilRig(R1, '11', 'large');
+    s.started();
+    // Push mit dem Namen des Empfängers, aber ohne dessen Broadcast: kein Timer, und nach 2 s gilt er als Alarm
+    s.auto.pushAlarm(R1, 'Funk Oil');
+    expect(s.laters.at(-1)).toMatchObject({ ms: PUSH_HOLD_MS, open: true });
+    await sleep(10);
+    expect(s.calls).toEqual([]);
+    s.elapse();
+    await until(() => s.ruleEvents().length === 1, 'Push ohne Broadcast');
+    expect(s.timers).toEqual([]);
+    // Broadcast des Empfängers, dann Push mit frei gewähltem Titel: Timer genau einmal, keine Regel
+    s.time.t += 61_000;
+    s.auto.alarm(R1, '11');
+    s.time.t += 3_000;
+    s.auto.pushAlarm(R1, 'Kiste!');
+    s.elapse();
+    await sleep(20);
+    expect(s.timers).toHaveLength(1);
+    expect(s.ruleEvents()).toHaveLength(1);
+    // Push vor Broadcast: zurückgehalten, dann still
+    s.timers.length = 0;
+    s.auto.tick();
+    s.time.t += 61_000;
+    s.auto.pushAlarm(R1, 'Kiste!');
+    s.time.t += 500;
+    s.auto.alarm(R1, '11');
+    s.elapse();
+    await sleep(20);
+    expect(s.timers).toHaveLength(1);
+    expect(s.ruleEvents()).toHaveLength(1);
+    // trägt der Push den Namen eines gewöhnlichen Smart Alarms, wartet er nicht auf einen Broadcast
+    const held = s.laters.length;
+    s.time.t += 61_000;
+    s.auto.pushAlarm(R1, 'Alarm Kern');
+    expect(s.laters).toHaveLength(held);
+    await until(() => s.ruleEvents().length === 2, 'benannter Push');
+    // ohne Verbindung kann kein Broadcast kommen: der Push wird nicht zurückgehalten
+    const before = s.laters.length;
+    s.env.connected = false;
+    s.time.t += 61_000;
+    s.auto.pushAlarm(R1, 'Funk Oil');
+    expect(s.laters).toHaveLength(before);
+    expect(s.api.state().rules[0]!.last!.text).toBe('Nicht ausgeführt: keine Verbindung.');
+  });
+
+  it('[Fund 7] Broadcast und Push desselben Alarms zählen einmal, auch nach Ablauf der Abklingzeit', async () => {
+    const s = setup();
+    anyRule(s);
+    s.started();
+    s.auto.alarm(R1, '10');
+    await until(() => s.ruleEvents().length === 1, 'Broadcast');
+    // der Push kommt erst nach der Abklingzeit (10 s) an
+    s.time.t += 15_000;
+    s.env.devices[1]!.on = false;
+    s.auto.pushAlarm(R1, 'Alarm Kern');
+    await sleep(20);
+    expect(s.ruleEvents()).toHaveLength(1);
+    // umgekehrt: Push zuerst, Broadcast 15 s später
+    s.time.t += ALARM_DEDUPE_MS + 1;
+    s.auto.pushAlarm(R1, 'Alarm Kern');
+    await until(() => s.ruleEvents().length === 2, 'Push');
+    s.time.t += 15_000;
+    s.env.devices[1]!.on = false;
+    s.auto.alarm(R1, '10');
+    await sleep(20);
+    expect(s.ruleEvents()).toHaveLength(2);
+    // ein neuer Alarm über eine Minute später zählt wieder
+    s.time.t += ALARM_DEDUPE_MS + 1;
+    s.auto.pushAlarm(R1, 'Alarm Kern');
+    await until(() => s.ruleEvents().length === 3, 'neuer Alarm');
+  });
+
+  it('[Fund 4] Szene einer Regel wartet, wenn eine andere Szene läuft, und läuft danach; nach 30 s verfällt sie', async () => {
+    const s = setup();
+    const a = s.scene('Lang', [['1', true]]);
+    const b = s.scene('Lockdown', [['3', true]]);
+    const id = s.rule({ trigger: { type: 'alarm', entityId: '10' }, action: { type: 'scene', sceneId: b } });
+    s.started();
+    let release!: () => void;
+    s.env.onSwitch = (entityId) =>
+      entityId === '1' ? new Promise<undefined>((r) => (release = () => r(undefined))) : undefined;
+    const first = s.api.runScene(R1, a);
+    await until(() => s.calls.length === 1, 'erste Szene läuft');
+    s.auto.alarm(R1, '10');
+    expect(s.api.state().rules[0]!.last).toMatchObject({ text: 'Wartet: Es läuft gerade eine andere Szene.' });
+    // derselbe Auslöser noch einmal: kein zweiter Platz
+    s.time.t += 61_000;
+    s.auto.alarm(R1, '10');
+    expect(s.laters.filter((l) => l.open && l.ms === QUEUE_WAIT_MS)).toHaveLength(1);
+    release();
+    await first;
+    await until(() => s.ruleEvents().length === 1, 'Lockdown lief');
+    expect(s.ruleEvents()).toEqual(['Regel (Alarm „Alarm Kern“): Szene „Lockdown“: 1 von 1 geschaltet']);
+    expect(s.calls).toEqual([`${R1} 1 an`, `${R1} 3 an`]);
+
+    // die andere Szene läuft länger als 30 s: verworfen, mit Ereignis; die Abklingzeit zählt ab da
+    s.env.devices[0]!.on = false;
+    s.env.devices[2]!.on = false;
+    s.time.t += 61_000;
+    const second = s.api.runScene(R1, a);
+    await until(() => s.calls.length === 3, 'Szene läuft wieder');
+    s.auto.alarm(R1, '10');
+    s.time.t += QUEUE_WAIT_MS;
+    s.elapse();
+    await until(() => s.ruleEvents().length === 2, 'verworfen');
+    expect(s.ruleEvents()[1]).toBe('Regel (Alarm „Alarm Kern“): Verworfen: 30 s lang lief eine andere Szene.');
+    expect(s.api.state().rules.find((r) => r.id === id)!.last).toMatchObject({ ok: false });
+    release();
+    await second;
+    s.auto.alarm(R1, '10');
+    await sleep(20);
+    expect(s.calls).toHaveLength(3);
+    s.time.t += 60_000;
+    s.auto.alarm(R1, '10');
+    await until(() => s.ruleEvents().length === 3, 'nach der Abklingzeit');
+  });
+
+  it('[Fund 6] Zeitplan täglich mit langer Abklingzeit: läuft an jedem Tag, auch wenn der Tick früher kommt', async () => {
+    const s = setup();
+    const at = new Date(2026, 11, 10, 18, 30).getTime();
+    s.rule({
+      trigger: { type: 'clock', minute: 18 * 60 + 30, days: [0, 1, 2, 3, 4, 5, 6] },
+      action: { type: 'switch', entityId: '1', on: true },
+      cooldownSec: 86_400,
+    });
+    s.time.t = at - 60_000;
+    s.started();
+    s.time.t = at + 4_000;
+    s.auto.tick();
+    await until(() => s.ruleEvents().length === 1, 'erster Tag');
+    // am zweiten Tag kommt der Tick 3 s früher: noch keine 24 h seit der letzten Ausführung
+    s.env.devices[0]!.on = false;
+    s.time.t = at + 24 * 3_600_000 - 4_000;
+    s.auto.tick();
+    s.time.t = at + 24 * 3_600_000 + 1_000;
+    s.auto.tick();
+    await until(() => s.ruleEvents().length === 2, 'zweiter Tag');
+    expect(s.calls).toEqual([`${R1} 1 an`, `${R1} 1 an`]);
+    // derselbe Zeitpunkt läuft nie zweimal
+    s.time.t += 5_000;
+    s.auto.tick();
+    await sleep(20);
+    expect(s.ruleEvents()).toHaveLength(2);
+  });
+
+  it('[Fund 11] Zeitplan fällig während einer Trennung: bis 90 s nach der Uhrzeit nachgeholt, danach verworfen', async () => {
+    const at = new Date(2026, 11, 10, 18, 30).getTime();
+    const make = () => {
+      const s = setup();
+      s.rule({
+        trigger: { type: 'clock', minute: 18 * 60 + 30, days: [4] },
+        action: { type: 'switch', entityId: '1', on: true },
+      });
+      s.time.t = at - 60_000;
+      s.started();
+      s.env.connected = false;
+      s.time.t = at + 2_000;
+      s.auto.tick();
+      return s;
+    };
+    const s = make();
+    expect(s.api.state().rules[0]!.last).toBeNull();
+    s.time.t = at + 40_000;
+    s.auto.tick();
+    s.env.connected = true;
+    s.time.t = at + 45_000;
+    s.auto.tick();
+    await until(() => s.ruleEvents().length === 1, 'nachgeholt');
+    expect(s.calls).toEqual([`${R1} 1 an`]);
+    s.time.t = at + 50_000;
+    s.auto.tick();
+    await sleep(20);
+    expect(s.ruleEvents()).toHaveLength(1);
+
+    const late = make();
+    late.time.t = at + 90_001;
+    late.env.connected = true;
+    late.auto.tick();
+    await sleep(20);
+    expect(late.calls).toEqual([]);
+    expect(late.api.state().rules[0]!.last).toMatchObject({
+      ok: false,
+      text: 'Verworfen: 90 s lang keine Verbindung.',
+    });
+  });
+
+  it('[Fund 11] Tag/Nacht: ein ausgefallener Tick verliert den Wechsel nicht; ohne Verbindung bleibt er 90 s vorgemerkt', async () => {
+    const s = setup();
+    s.rule({ trigger: { type: 'night' }, action: { type: 'switch', entityId: '1', on: true } });
+    s.started();
+    const feed = (time: number, dt = 30_000) => {
+      s.time.t += dt;
+      s.auto.gameTime({
+        relayId: R1,
+        connectionId: 1,
+        at: s.time.t,
+        time,
+        sunrise: 7,
+        sunset: 20,
+        phase: time >= 7 && time < 20 ? 'day' : 'night',
+        complete: true,
+      });
+    };
+    feed(19.8);
+    // eine Probe fällt aus (60 s Abstand): der Wechsel zählt trotzdem
+    s.env.connected = false;
+    feed(20.2, 60_000);
+    await sleep(10);
+    expect(s.calls).toEqual([]);
+    s.env.connected = true;
+    s.time.t += 20_000;
+    s.auto.tick();
+    await until(() => s.ruleEvents().length === 1, 'Nacht nachgeholt');
+    expect(s.calls).toEqual([`${R1} 1 an`]);
+  });
+
+  it('[Fund 12] Probe ohne Uhrzeit ist kein Mitternacht: kein „Nacht beginnt“', () => {
+    const w = createPhaseWatch();
+    const base = { relayId: R1, sunrise: 7, sunset: 20 };
+    expect(w.feed({ ...base, at: 0, time: 12 })).toBeNull();
+    // das Feld fehlte in der Antwort (stünde als 0 da)
+    expect(w.feed({ ...base, at: 30_000, time: 0, complete: false })).toBeNull();
+    expect(w.feed({ ...base, at: 60_000, time: 12.5 })).toBeNull();
+    // auch ohne den Hinweis: genau 0 gilt nicht als Uhrzeit
+    expect(w.feed({ ...base, at: 90_000, time: 0 })).toBeNull();
+    expect(w.feed({ ...base, at: 120_000, time: 13 })).toBeNull();
+    // unvollständig mit plausibler Zahl: ebenfalls verworfen
+    expect(w.feed({ ...base, at: 150_000, time: 21, complete: false })).toBeNull();
+    expect(w.feed({ ...base, at: 180_000, time: 21 })).toBeNull();
+    expect(w.feed({ ...base, at: 210_000, time: 8 })).toBe('day');
+  });
+
+  it('[Fund 8] „passt schon“ nur bei frischem Stand aus der bestehenden Verbindung, sonst wird geschaltet', async () => {
+    const s = setup();
+    s.env.devices[0]!.on = true;
+    const id = s.scene('Licht an', [['1', true]]);
+    expect(await s.api.runScene(R1, id)).toEqual({ ok: true, text: 'Nichts zu schalten, alle Schalter passen schon' });
+    // neue Verbindung: der Stand stammt von vorher
+    s.time.t += 10_000;
+    s.env.connection = 2;
+    expect(await s.api.runScene(R1, id)).toEqual({ ok: true, text: '1 von 1 geschaltet' });
+    expect(s.calls).toEqual([`${R1} 1 an`]);
+    // danach ist er frisch
+    expect((await s.api.runScene(R1, id)).text).toBe('Nichts zu schalten, alle Schalter passen schon');
+    // über 90 s alt: schalten
+    s.time.t += STAND_FRESH_MS + 1;
+    expect((await s.api.runScene(R1, id)).text).toBe('1 von 1 geschaltet');
+    expect(s.calls).toHaveLength(2);
+    // dasselbe gilt für den einzelnen Schalter einer Regel
+    s.rule({ trigger: { type: 'alarm', entityId: '10' }, action: { type: 'switch', entityId: '1', on: true } });
+    s.started();
+    s.time.t += STAND_FRESH_MS + 1;
+    s.auto.alarm(R1, '10');
+    await until(() => s.ruleEvents().length === 1, 'Regel');
+    expect(s.ruleEvents()).toEqual(['Regel (Alarm „Alarm Kern“): Licht eingeschaltet']);
+  });
+
+  it('[Fund 9] höchstens 40 Schaltungen je Minute, davon 30 für Regeln und Hotkeys; immer mit Abstand', async () => {
+    const s = setup();
+    s.env.devices = Array.from({ length: 20 }, (_, i) => device(String(100 + i), `S${i}`, 'switch'));
+    const steps = (on: boolean) => s.env.devices.map((d): [string, boolean] => [d.entityId, on]);
+    const on = s.scene('Alle an', steps(true), 'F13');
+    const off = s.scene('Alle aus', steps(false));
+    s.auto.start();
+    expect((await s.api.runScene(R1, on)).text).toBe('20 von 20 geschaltet');
+    // Hotkey: nach 30 Schaltungen in dieser Minute ist für Hotkeys und Regeln Schluss
+    s.api.saveScene(R1, on, {
+      name: 'Alle an',
+      steps: steps(false).map(([entityId, v]) => ({ entityId, on: v })),
+      hotkey: 'F13',
+    });
+    s.port.press('F13');
+    await until(() => s.notes.length === 1, 'Rückmeldung');
+    expect(s.notes[0]!.body).toBe(
+      '10 von 20 geschaltet, abgebrochen: zu viele Schaltungen in einer Minute (Limit von Rust+)',
+    );
+    // der Klick des Nutzers hat noch 10 frei, dann eine klare Meldung
+    for (const d of s.env.devices) d.on = true;
+    expect((await s.api.runScene(R1, off)).text).toBe(
+      '10 von 20 geschaltet, abgebrochen: höchstens 40 Schaltungen je Minute (Limit von Rust+), bitte kurz warten',
+    );
+    expect(s.calls).toHaveLength(SWITCHES_PER_MINUTE);
+    // zwischen je zwei Anfragen lag der Abstand
+    expect(s.sleeps).toEqual(Array.from({ length: SWITCHES_PER_MINUTE + 1 }, () => SCENE_GAP_MS));
+    // schlimmster Fall je Minute: 40 Schaltungen sind 80 Anfragen, weit unter den 180, die nachkommen
+    expect(SWITCHES_PER_MINUTE * 2).toBeLessThan(180 - 60);
+    expect((2 * 1000) / SCENE_GAP_MS).toBeLessThan(3);
+    // eine Minute später geht es weiter
+    s.time.t += 60_000;
+    for (const d of s.env.devices) d.on = true;
+    s.refresh();
+    expect((await s.api.runScene(R1, off)).text).toBe('20 von 20 geschaltet');
+  });
+
+  it('[Fund 10] entferntes Gerät: Oil-Rig-Markierung fällt weg; Szene und Regel zeigen „fehlt“ und binden sich nicht an ein neues Gerät gleicher ID', async () => {
+    const s = setup();
+    const id = s.scene('Tor zu', [['2', true]]);
+    s.rule({ trigger: { type: 'alarm', entityId: '11' }, action: { type: 'switch', entityId: '2', on: true } });
+    s.api.setOilRig(R1, '11', 'large');
+    s.started();
+    expect(s.auto.isOilRig(R1, '11')).toBe(true);
+    // nur für den aktiven Server und nur für vorhandene Smart Alarms
+    expect(s.auto.isOilRig('relay-2', '11')).toBe(false);
+    expect(s.auto.isOilRig(R1, '10')).toBe(false);
+    const alarm = s.env.devices.find((d) => d.entityId === '11')!;
+    const gate = s.env.devices.find((d) => d.entityId === '2')!;
+    s.env.devices = s.env.devices.filter((d) => d !== alarm && d !== gate);
+    s.auto.tick();
+    expect(s.api.state().oilRigs).toEqual([]);
+    // später wird unter denselben Entity-IDs neu gekoppelt (gleiche Namen)
+    s.env.devices.push(alarm, gate);
+    s.auto.tick();
+    expect(s.auto.isOilRig(R1, '11')).toBe(false);
+    expect(s.api.state().oilRigs).toEqual([]);
+    expect(s.api.state().scenes[0]!.steps).toEqual([{ entityId: '2', on: true, name: 'Gerät 2', missing: true }]);
+    expect(s.api.state().rules[0]!.problem).toContain('Den Smart Alarm gibt es in der App nicht mehr');
+    expect(await s.api.runScene(R1, id)).toEqual({ ok: false, text: '0 von 1 geschaltet, Gerät 2: fehlt' });
+    s.auto.alarm(R1, '11');
+    await sleep(20);
+    expect(s.calls).toEqual([]);
+    expect(s.timers).toEqual([]);
+    // der Broadcast des neuen Geräts ist ein gewöhnlicher Alarm, kein stiller
+    // neu speichern bindet an das jetzige Gerät
+    expect(s.api.saveScene(R1, id, { name: 'Tor zu', steps: [{ entityId: '2', on: true }], hotkey: null })).toEqual({
+      ok: true,
+    });
+    expect(s.api.state().scenes[0]!.steps[0]).toMatchObject({ name: 'Tor', missing: false });
+    expect((await s.api.runScene(R1, id)).text).toBe('1 von 1 geschaltet');
+
+    // anderes Gerät unter derselben ID (anderer Name aus der Kopplung), ohne dass es zwischendurch fehlte
+    const t = setup();
+    const scene = t.scene('Licht', [['1', true]]);
+    t.api.setOilRig(R1, '11', 'small');
+    t.env.devices.find((d) => d.entityId === '1')!.pairedName = 'Switch';
+    t.env.devices.find((d) => d.entityId === '11')!.pairedName = 'Smart Alarm';
+    expect(t.auto.isOilRig(R1, '11')).toBe(false);
+    expect(t.api.state().scenes[0]!.steps[0]!.missing).toBe(true);
+    expect((await t.api.runScene(R1, scene)).text).toBe('0 von 1 geschaltet, Gerät 1: fehlt');
+    // ein eigener Name in der App (Umbenennen) ändert die Bindung nicht
+    const u = setup();
+    u.scene('Licht', [['1', true]]);
+    u.env.devices.find((d) => d.entityId === '1')!.name = 'Flutlicht';
+    expect(u.api.state().scenes[0]!.steps[0]).toMatchObject({ name: 'Flutlicht', missing: false });
+  });
+
+  it('[Fund 13] verschobener Marker: die Anwesenheit beginnt neu, „alle weg“ löst nicht aus', async () => {
+    const s = setup();
+    s.rule({
+      trigger: { type: 'away', markerId: 5, radius: 80 },
+      action: { type: 'switch', entityId: '3', on: true },
+      cooldownSec: 10,
+    });
+    s.started();
+    const team = () => {
+      s.time.t += 15_000;
+      s.auto.team(R1, [member('1', 1010, 1010)]);
+    };
+    team();
+    team();
+    // der Nutzer zieht den Marker an einen anderen Ort: dort ist niemand
+    s.env.markers = [{ id: 5, name: 'Basis', grid: 'K9', x: 3000, y: 3000 }];
+    for (let i = 0; i < 8; i++) team();
+    await sleep(20);
+    expect(s.calls).toEqual([]);
+    expect(s.api.state().rules[0]!.last).toBeNull();
+  });
+
+  it('[Fund 5/14] Hotkeys: unerlaubter gespeicherter Hotkey fällt beim Laden weg (mit Hinweis); abgelehnte Anmeldung wird erneut versucht; Serverwechsel', () => {
+    const db = openDb(':memory:');
+    createStore(db).write('desktopAutomation', {
+      nextId: 3,
+      scenes: [
+        { id: 1, relayId: R1, name: 'Alt', steps: [{ entityId: '1', on: true }], hotkey: 'Ctrl+Alt+K' },
+        { id: 2, relayId: R1, name: 'Neu', steps: [{ entityId: '1', on: true }], hotkey: 'Ctrl+Alt+Shift+X' },
+      ],
+    });
+    const taken = ['Ctrl+Alt+Shift+X'];
+    const s = setup({ db, taken });
+    s.auto.start();
+    expect(s.api.state().scenes).toMatchObject([
+      { name: 'Alt', hotkey: null, hotkeyState: 'none', hotkeyLost: true },
+      { name: 'Neu', hotkey: 'Ctrl+Alt+Shift+X', hotkeyState: 'failed', hotkeyLost: false },
+    ]);
+    expect(s.port.registered()).toEqual([]);
+    // der Hinweis bleibt über Neustarts, bis die Szene neu gespeichert wird
+    s.api.setOptions({});
+    expect(setup({ db }).api.state().scenes[0]!.hotkeyLost).toBe(true);
+    s.api.saveScene(R1, 1, { name: 'Alt', steps: [{ entityId: '1', on: true }], hotkey: null });
+    expect(s.api.state().scenes[0]!.hotkeyLost).toBe(false);
+    // das andere Programm gibt die Kombination frei: nach 5 Minuten ist sie angemeldet
+    taken.length = 0;
+    s.time.t += HOTKEY_RETRY_MS - 1;
+    s.auto.tick();
+    expect(s.api.state().scenes[1]!.hotkeyState).toBe('failed');
+    s.time.t += 1;
+    s.auto.tick();
+    expect(s.api.state().scenes[1]!.hotkeyState).toBe('active');
+    expect(s.port.registered()).toEqual(['Ctrl+Alt+Shift+X']);
+    // Serverwechsel: ein Druck vor dem nächsten Tick schaltet nichts und meldet ab
+    s.env.active = { relayId: 'relay-2', name: 'Server Zwei' };
+    expect(s.port.press('Ctrl+Alt+Shift+X')).toBe(true);
+    expect(s.calls).toEqual([]);
+    expect(s.port.registered()).toEqual([]);
+  });
+
+  it('[Fund 14] Beenden mit laufender Szene: danach wird nichts mehr gespeichert, auch bei geschlossener Datenbank kein Fehler', async () => {
+    const s = setup();
+    const id = s.scene('Zwei', [
+      ['1', true],
+      ['2', true],
+    ]);
+    let release!: () => void;
+    s.env.onSwitch = () => new Promise<undefined>((r) => (release = () => r(undefined)));
+    const running = s.api.runScene(R1, id);
+    await until(() => s.calls.length === 1, 'Szene läuft');
+    s.auto.stop();
+    s.db.$client.close();
+    release();
+    expect(await running).toEqual({ ok: false, text: '1 von 2 geschaltet, abgebrochen: die App wird beendet' });
+    expect(s.events).toEqual([]);
+    // eine geschlossene Datenbank ohne `stop()` (Fehler beim Schreiben) wirft ebenfalls nicht
+    const t = setup();
+    const scene = t.scene('Eins', [['1', true]]);
+    t.db.$client.close();
+    expect((await t.api.runScene(R1, scene)).text).toBe('1 von 1 geschaltet');
+  });
+
+  it('[Fund 14] Server, die lange nicht aktiv waren, weichen, wenn der Platz über alle Server knapp wird', () => {
+    const db = openDb(':memory:');
+    const step = [{ entityId: '1', on: true }];
+    createStore(db).write('desktopAutomation', {
+      nextId: 200,
+      scenes: Array.from({ length: 100 }, (_, i) => ({
+        id: i + 1,
+        relayId: `alt-${i % 5}`,
+        name: `Szene ${i}`,
+        steps: step,
+        hotkey: null,
+      })),
+      seen: Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`alt-${i}`, T0 - 31 * 24 * 3_600_000])),
+    });
+    const s = setup({ db });
+    expect(s.api.saveScene(R1, null, { name: 'Neu', steps: step, hotkey: null })).toEqual({ ok: true });
+    expect(s.api.state().scenes).toHaveLength(1);
+    // Server, die vor Kurzem aktiv waren, bleiben
+    const db2 = openDb(':memory:');
+    createStore(db2).write('desktopAutomation', {
+      scenes: Array.from({ length: 100 }, (_, i) => ({
+        id: i + 1,
+        relayId: `neu-${i % 5}`,
+        name: `Szene ${i}`,
+        steps: step,
+        hotkey: null,
+      })),
+      seen: Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`neu-${i}`, T0 - 24 * 3_600_000])),
+    });
+    expect(setup({ db: db2 }).api.saveScene(R1, null, { name: 'Neu', steps: step, hotkey: null })).toEqual({
+      ok: false,
+      text: 'Zu viele Szenen.',
+    });
+  });
+
+  it('[Fund 1/3] im Kern der App: Raid-Push bei gleichnamigem Oil-Rig-Empfänger erscheint; Broadcast des Empfängers bleibt still', async () => {
+    const ports = await createFakePorts({ pushDelayMs: 5 });
+    const db = openDb(':memory:');
+    let onPush!: (p: PushNotification) => void;
+    let events!: { broadcast(b: Record<string, unknown>): void };
+    const core = createDesktopCore({
+      db,
+      auth: ports.auth,
+      push: { ...ports.push, listen: (c, o, cb) => ((onPush = cb), ports.push.listen(c, o, cb)) },
+      relay: { connect: (o, e) => ((events = e), ports.relay.connect(o, e)) },
+      log: () => {},
+      onChange: () => {},
+    });
+    try {
+      core.start();
+      expect((await core.link(async () => FAKE_CODE)).ok).toBe(true);
+      await until(() => core.state().connection.connected && core.devices().devices.length === 4, 'verbunden');
+      await until(() => core.devices().devices.every((d) => d.state !== 'pending'), 'Geräte gelesen');
+      const relayId = core.devices().relayId!;
+      const auto = core.automation;
+      expect(auto.setOilRig(relayId, '4712', 'large')).toEqual({ ok: true });
+      const raids = () => core.activity.events({ kinds: ['alarm'], limit: 50 }).events.map((e) => e.text);
+      let n = 0;
+      const push = (title: string) =>
+        onPush({ id: `raid-${++n}`, channel: 'alarm', title, message: 'Raid!', body: { id: relayId, type: 'alarm' } });
+      const rig = (value: boolean) => events.broadcast({ entityChanged: { entityId: 4712, payload: { value } } });
+
+      // Push eines anderen, in der App nicht gekoppelten Alarms mit demselben Titel wie der Empfänger:
+      // kein Broadcast des Empfängers, also ein Raid-Alarm (höchstens 2 s verzögert) und kein Oil-Rig-Timer
+      push('Alarm Kern');
+      expect(raids()).toEqual([]);
+      const t0 = Date.now();
+      await until(() => raids().length === 1, 'Raid-Alarm');
+      expect(Date.now() - t0).toBeLessThan(PUSH_HOLD_MS + 500);
+      expect(raids()).toEqual(['Raid-Alarm „Alarm Kern“']);
+      expect(core.activity.state().timers).toEqual([]);
+
+      // Broadcast des Empfängers, dann sein Push mit frei gewähltem Titel: still, Timer genau einmal
+      rig(true);
+      await until(() => core.activity.state().timers.length === 1, 'Oil-Rig-Timer');
+      push('Kiste wird gehackt');
+      await sleep(PUSH_HOLD_MS + 300);
+      expect(raids()).toHaveLength(1);
+      expect(core.activity.state().timers).toHaveLength(1);
+
+      // Push vor dem Broadcast: zurückgehalten und dann still
+      rig(false);
+      push('Kiste wird gehackt');
+      await sleep(300);
+      rig(true);
+      await sleep(PUSH_HOLD_MS + 300);
+      expect(raids()).toHaveLength(1);
+      expect(core.activity.state().timers).toHaveLength(1);
+
+      // ein weiterer Push ohne Broadcast ist wieder ein Raid-Alarm
+      push('Basis Nord');
+      await until(() => raids().length === 2, 'zweiter Raid-Alarm');
+    } finally {
+      await core.stop();
+      ports.stop();
     }
   }, 20_000);
 });

@@ -1957,10 +1957,12 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       // eine einzelne Taste nimmt die App nicht an
       await press({ key: 'k', code: 'KeyK' });
       await cdp.waitFor('!!document.querySelector("[data-testid=hotkey-hint]")', 'Hinweis');
-      expect(await text('[data-testid=hotkey-hint]')).toContain('mindestens zwei');
+      expect(await text('[data-testid=hotkey-hint]')).toContain('Strg, Alt und Umschalt zusammen');
+      // Strg+Alt allein wäre AltGr
       await press({ key: 'k', code: 'KeyK', ctrlKey: true, altKey: true });
+      await press({ key: 'K', code: 'KeyK', ctrlKey: true, altKey: true, shiftKey: true });
       await cdp.waitFor(
-        'document.querySelector("[data-testid=hotkey-value]")?.innerText === "Strg + Alt + K"',
+        'document.querySelector("[data-testid=hotkey-value]")?.innerText === "Strg + Alt + Umschalt + K"',
         'Hotkey',
       );
       await shots(cdp, 'szene-formular');
@@ -1969,7 +1971,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor('document.querySelectorAll("[data-testid=scene-card]").length === 1', 'Szene angelegt');
       expect(await text('[data-testid=scene-steps]')).toBe('Licht Base an · Tor alt an');
       expect(await text('[data-testid=scene-card]')).toContain('Noch nie ausgeführt');
-      expect(await text('[data-testid=scene-hotkey]')).toBe('Strg + Alt + K');
+      expect(await text('[data-testid=scene-hotkey]')).toBe('Strg + Alt + Umschalt + K');
       expect(await cdp.eval('window.rc.automation().then((a) => a.scenes[0].hotkeyState)')).toBe('active');
 
       // ausführen: das Licht schaltet, das zerstörte Tor steht im Ergebnis
@@ -1986,8 +1988,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
 
       // Hotkey über die Probe: Szene läuft, Rückmeldung als Benachrichtigung ohne Ton
       await lightOff();
-      expect(await cdp.eval('window.rc.probe("hotkey", "Ctrl+Alt+J")')).toBe(false);
-      expect(await cdp.eval('window.rc.probe("hotkey", "Ctrl+Alt+K")')).toBe(true);
+      expect(await cdp.eval('window.rc.probe("hotkey", "Ctrl+Alt+Shift+J")')).toBe(false);
+      expect(await cdp.eval('window.rc.probe("hotkey", "Ctrl+Alt+Shift+K")')).toBe(true);
       await cdp.waitFor(
         'window.rc.probe("state").then((s) => s.shown.some((n) => n.title === "Szene „Abend“"))',
         'Rückmeldung',
@@ -2000,13 +2002,12 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await lightOn()).toBe(true);
       expect(await text('[data-testid=hotkey-options]')).toContain('Nach einem Hotkey');
 
-      // Regel in Satzform: Wenn der Alarm „Alarm Kern“ auslöst, dann Szene „Abend“ ausführen
+      // Regel in Satzform: Wenn irgendein Alarm auslöst, dann Szene „Abend“ ausführen
       await click('[data-testid=devices-tab-rules]');
       await cdp.waitFor('!!document.querySelector("[data-testid=rules-empty]")', 'Regeln');
       expect(await text('[data-testid=rule-list]')).toContain('nur, solange diese App läuft');
       await click('[data-testid=rule-new]');
       await cdp.waitFor('!!document.querySelector("[data-testid=rule-form]")', 'Formular Regel');
-      await choose('[data-testid=rule-alarm]', '4712');
       expect(await cdp.eval('document.querySelector("[data-testid=rule-action]").value')).toBe('scene');
       await click('[data-testid=rule-notify]');
       await shots(cdp, 'regel-formular');
@@ -2023,44 +2024,46 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor('document.querySelector("[data-testid=rule-save]")?.disabled === false', 'Speichern');
       await click('[data-testid=rule-save]');
       await cdp.waitFor('document.querySelectorAll("[data-testid=rule]").length === 1', 'Regel angelegt');
-      expect(await text('[data-testid=rule-text]')).toBe(
-        'Wenn der Alarm „Alarm Kern“ auslöst, dann Szene „Abend“ ausführen',
-      );
+      expect(await text('[data-testid=rule-text]')).toBe('Wenn irgendein Alarm auslöst, dann Szene „Abend“ ausführen');
       expect(await text('[data-testid=rule]')).toContain('Noch nie ausgelöst');
 
-      // Schonzeit nach dem Start (30 s) abwarten, dann löst der Probe-Alarm die Regel aus
+      // Schonzeit nach dem Start (30 s) abwarten
       await cdp.waitFor('window.rc.automation().then((a) => a.graceUntil === null)', 'Schonzeit vorbei', 45_000);
+
+      // Oil Rig: Smart Alarm markieren. Sein Broadcast startet den Countdown; er ist kein Raid-Alarm und nicht
+      // „irgendein Alarm“ (der Push dazu wird dem Broadcast zugeordnet)
+      expect(await text('[data-testid=oilrig]')).toContain('bitte beides im Spiel prüfen');
+      await choose('[data-testid=oilrig-kind]', 'large');
+      await cdp.waitFor('window.rc.automation().then((a) => a.oilRigs.length === 1)', 'Oil Rig markiert');
       await lightOff();
+      expect(await cdp.eval('window.rc.probe("alarm")')).toBe(true);
+      await cdp.waitFor(
+        'window.rc.alarms().then((a) => a.timers.some((t) => t.name === "Oil Rig (groß)"))',
+        'Oil-Rig-Timer',
+      );
+      await new Promise((r) => setTimeout(r, 2_500));
+      expect(await cdp.eval('window.rc.alarms().then((a) => a.unread)')).toBe(0);
+      expect(await lightOn()).toBe(false);
+      expect(await text('[data-testid=rule]')).toContain('Noch nie ausgelöst');
+
+      // ein Alarm-Push ohne Broadcast des Empfängers (der Smart Alarm steht noch auf „ausgelöst“) ist ein Raid-Alarm:
+      // nach höchstens 2 s läuft die Regel; ein zweiter Oil-Rig-Timer startet nicht
       expect(await cdp.eval('window.rc.probe("alarm")')).toBe(true);
       await cdp.waitFor('!!document.querySelector("[data-testid=rule] [data-testid=last-run]")', 'Regel lief');
       expect(await text('[data-testid=rule] [data-testid=last-run]')).toContain(
         'Szene „Abend“: 1 von 2 geschaltet, Tor alt: Gerät nicht erreichbar',
       );
       expect(await lightOn()).toBe(true);
-      expect((await shown()).some((n) => n.title === 'Regel: Alarm „Alarm Kern“')).toBe(true);
+      expect((await shown()).some((n) => n.title === 'Regel: Alarm')).toBe(true);
+      expect((await shown()).some((n) => n.title === 'Raid-Alarm „Alarm Kern“')).toBe(true);
+      expect(await cdp.eval('window.rc.alarms().then((a) => a.timers.length)')).toBe(1);
       const events = await cdp.eval<string[]>(
         'window.rc.events({ limit: 50 }).then((p) => p.events.map((e) => e.text))',
       );
       expect(events).toContain('Szene „Abend“: 1 von 2 geschaltet, Tor alt: Gerät nicht erreichbar');
       expect(events).toContain('Szene „Abend“ (Hotkey): 1 von 2 geschaltet, Tor alt: Gerät nicht erreichbar');
-      expect(events).toContain(
-        'Regel (Alarm „Alarm Kern“): Szene „Abend“: 1 von 2 geschaltet, Tor alt: Gerät nicht erreichbar',
-      );
-
-      // Oil Rig: Smart Alarm markieren, der nächste Alarm startet den Countdown
-      expect(await text('[data-testid=oilrig]')).toContain('bitte beides im Spiel prüfen');
-      await choose('[data-testid=oilrig-kind]', 'large');
-      await cdp.waitFor('window.rc.automation().then((a) => a.oilRigs.length === 1)', 'Oil Rig markiert');
+      expect(events).toContain('Regel (Alarm): Szene „Abend“: 1 von 2 geschaltet, Tor alt: Gerät nicht erreichbar');
       await shots(cdp, 'regeln');
-      expect(await cdp.eval('window.rc.probe("alarm")')).toBe(true);
-      await cdp.waitFor(
-        'window.rc.alarms().then((a) => a.timers.some((t) => t.name === "Oil Rig (groß)"))',
-        'Oil-Rig-Timer',
-      );
-      // der zweite Alarm kurz danach startet keinen zweiten
-      expect(await cdp.eval('window.rc.probe("alarm")')).toBe(true);
-      await new Promise((r) => setTimeout(r, 300));
-      expect(await cdp.eval('window.rc.alarms().then((a) => a.timers.length)')).toBe(1);
 
       // Übersicht: Szenen als Schnellknöpfe im Geräte-Feld
       await click('nav button[data-view=overview]');
@@ -2088,7 +2091,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor('!!document.querySelector("[data-testid=scene-delete-confirm]")', 'Rückfrage');
       await click('[data-testid=scene-delete-confirm]');
       await cdp.waitFor('document.querySelectorAll("[data-testid=scene-card]").length === 0', 'Szene gelöscht');
-      expect(await cdp.eval('window.rc.probe("hotkey", "Ctrl+Alt+K")')).toBe(false);
+      expect(await cdp.eval('window.rc.probe("hotkey", "Ctrl+Alt+Shift+K")')).toBe(false);
       await click('[data-testid=devices-tab-rules]');
       await cdp.waitFor('!!document.querySelector("[data-testid=rule-problem]")', 'Regel ohne Szene');
       expect(await text('[data-testid=rule-problem]')).toBe('Die Szene gibt es nicht mehr.');

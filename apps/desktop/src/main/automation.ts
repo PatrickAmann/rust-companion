@@ -1,5 +1,6 @@
 // Szenen, Regeln, Zeitpläne, Hotkeys und Oil-Rig-Timer (RCP-0042). Geschaltet werden ausschließlich Smart Switches
 // über Rust+ (`devices.setSwitch`); nichts hiervon gibt etwas ins Spiel ein. Alles liegt als JSON in `rust_state`.
+// Leitlinie: lieber einmal nicht schalten als falsch schalten, und nie einen Raid-Alarm verschlucken.
 // Sicherheitsnetz der Regeln: nur bei bestätigter Verbindung und nur für den aktiven Server, Schonzeit nach dem Start,
 // Abklingzeit je Regel, globale Bremse; Regeln reagieren nie auf Schalterwechsel (keine Schleifen).
 import type { GameTimeSample } from '@rust-companion/core/gametime.js';
@@ -40,49 +41,98 @@ import {
 import { createHotkeys, type HotkeyPort } from './hotkeys.js';
 import type { LinkState } from './link.js';
 import type { Notice } from './notify.js';
-import { clockDue, createPhaseWatch, nearest, presenceStep, type Presence } from './rules.js';
+import {
+  CLOCK_LATE_MS,
+  clockDue,
+  createPhaseWatch,
+  createPushGate,
+  lastOccurrence,
+  nearest,
+  presenceStep,
+  type Presence,
+} from './rules.js';
 import type { Store } from './settings.js';
 
 /**
- * Abstand zwischen zwei Schaltungen einer Szene. Je Schaltung gehen zwei Anfragen an Rust+ (`setEntityValue` und das
- * Nachlesen). Nach den öffentlich bekannten Angaben zu Rust+ hat jeder Spieler ein Budget von 25 Anfragen, das sich
- * mit 3 je Sekunde auffüllt (nicht am Server nachgemessen): 20 Schalter im Abstand von 500 ms verbrauchen höchstens
- * 40 in mindestens 9,5 s, in denen rund 28 nachkommen; für die übrigen Abfragen der App bleibt Luft.
+ * Abstand zwischen zwei Schaltungen, über Szenen, Regeln und Hotkeys hinweg. Je Schaltung gehen zwei Anfragen an
+ * Rust+ (`setEntityValue` und das Nachlesen). Nach den öffentlich bekannten Angaben hat jeder Spieler ein Budget von
+ * 25 Anfragen, das sich mit 3 je Sekunde auffüllt (nicht am Server nachgemessen). 2 Anfragen je 700 ms sind 2,9 je
+ * Sekunde: Schaltungen allein leeren das Budget nie, gleich wie viele aufeinander folgen.
  */
-export const SCENE_GAP_MS = 500;
+export const SCENE_GAP_MS = 700;
+/**
+ * Obergrenze der Schaltungen je Minute aus Szenen, Regeln und Hotkeys zusammen: 40 Schaltungen sind 80 Anfragen; mit
+ * den übrigen Abfragen der App (Team 4, Marker 4, Zeit 2, Info 1, je Gerät 1 je Minute) bleibt das weit unter den
+ * 180, die in einer Minute nachkommen. Regeln und Hotkeys dürfen davon nur `SWITCHES_AUTO` nutzen: der Rest bleibt
+ * dem Klick des Nutzers.
+ */
+export const SWITCHES_PER_MINUTE = 40;
+export const SWITCHES_AUTO = 30;
+/** Ein Gerätestand gilt als bekannt, wenn er aus der bestehenden Verbindung stammt und höchstens so alt ist */
+export const STAND_FRESH_MS = 90_000;
 /** Nach einem angenommenen Hotkey verfallen weitere Drücke derselben Kombination so lange */
 export const HOTKEY_COOLDOWN_MS = 3_000;
+/** Abgelehnte Anmeldungen von Hotkeys versucht die App so oft erneut */
+export const HOTKEY_RETRY_MS = 5 * 60_000;
 /** Nach dem Start der App läuft so lange keine Regel */
 export const GRACE_MS = 30_000;
 /** Globale Bremse: mehr Ausführungen von Regeln in einer Minute halten alle Regeln an */
 export const RULES_PER_MINUTE = 6;
 export const PAUSE_MS = 10 * 60_000;
+/** Läuft gerade eine andere Szene, wartet die Szene einer Regel höchstens so lange auf ihren Platz */
+export const QUEUE_WAIT_MS = 30_000;
+/** Push und Broadcast desselben Alarms gelten in diesem Fenster als eine Auslösung von „irgendein Alarm“ */
+export const ALARM_DEDUPE_MS = 60_000;
 /** Eine Vorwarnung, die mehr als so viel zu spät käme, entfällt */
 const WARN_LATE_MS = 60_000;
 /** Über alle Server: mehr nimmt die App nicht an (Größe des Eintrags in `rust_state`) */
 const SCENES_TOTAL_MAX = 100;
 const RULES_TOTAL_MAX = 200;
 const OIL_RIGS_TOTAL_MAX = 100;
+/** Szenen und Regeln eines Servers, der so lange nicht aktiv war, weichen, wenn der Platz gebraucht wird */
+const SERVER_STALE_MS = 30 * 24 * 3_600_000;
+const DAY_MS = 24 * 3_600_000;
 const STORE_KEY = 'desktopAutomation';
 
-interface StoredScene extends SceneInput {
+/** Schalter einer Szene samt dem Gerät, an das er beim Speichern gebunden wurde */
+interface StoredStep extends SceneStep {
+  /** Name aus der Kopplung beim Speichern: ein anderes Gerät mit derselben Entity-ID ist nicht gemeint */
+  paired?: string;
+  /** Das Gerät fehlte einmal oder war ein anderes: bleibt „fehlt“, bis die Szene neu gespeichert wird */
+  gone?: boolean;
+}
+interface StoredScene extends Omit<SceneInput, 'steps'> {
   id: number;
   relayId: string;
+  steps: StoredStep[];
   last?: RunNote;
+  /** Ein gespeicherter Hotkey genügte den Regeln nicht mehr und wurde beim Laden entfernt */
+  hotkeyLost?: boolean;
+}
+/** Bindung eines Geräteverweises einer Regel (wie `StoredStep`) */
+interface Ref {
+  paired?: string;
+  gone?: boolean;
 }
 interface StoredRule extends RuleInput {
   id: number;
   relayId: string;
   enabled: boolean;
   last?: RunNote;
+  /** Smart Alarm des Auslösers bzw. Schalter der Aktion */
+  refs?: { trigger?: Ref; action?: Ref };
 }
 interface OilRig {
   relayId: string;
   entityId: string;
   kind: OilRigKind;
+  paired?: string;
 }
 /** Laufender Kisten-Countdown zu einem Empfänger */
-interface OilRun extends OilRig {
+interface OilRun {
+  relayId: string;
+  entityId: string;
+  kind: OilRigKind;
   timerId: number;
   /** Schon behandelte Vorwarnungen (Minuten) */
   warned: number[];
@@ -94,6 +144,8 @@ interface Stored {
   oilRigs: OilRig[];
   oilRuns: OilRun[];
   options: AutomationOptions;
+  /** Wann welcher Server zuletzt der aktive war (auf den Tag genau) */
+  seen: Record<string, number>;
 }
 
 export const DEFAULT_OPTIONS: AutomationOptions = {
@@ -131,15 +183,21 @@ export interface Automation {
   api: AutomationApi;
   /** Beginnt die Schonzeit und meldet die Hotkeys des aktiven Servers an */
   start(): void;
-  /** Meldet alle Hotkeys ab; eine laufende Szene bricht vor dem nächsten Schalter ab */
+  /** Meldet alle Hotkeys ab; eine laufende Szene bricht vor dem nächsten Schalter ab; danach wird nichts mehr gespeichert */
   stop(): void;
   /** Zeitpläne, Vorwarnungen, Pause der Bremse, Hotkeys nach einem Serverwechsel; der Hauptprozess ruft es alle 5 s */
   tick(): void;
-  /** Ein Smart Alarm hat ausgelöst (Broadcast); `entityId` = `null`: Alarm ohne zugeordnetes Gerät */
+  /**
+   * Ein Smart Alarm hat sich über die Verbindung gemeldet (Broadcast). Nur das löst Regeln für genau diesen Alarm
+   * und den Oil-Rig-Timer aus; `entityId` = `null`: Alarm ohne zugeordnetes Gerät.
+   */
   alarm(relayId: string, entityId: string | null): void;
-  /** Alarm-Push: gilt für die Smart Alarms des aktiven Servers, deren Name dem Titel entspricht */
+  /**
+   * Alarm-Push des aktiven Servers: löst höchstens „irgendein Alarm“ aus, nie eine Regel für einen bestimmten Alarm
+   * und nie den Oil-Rig-Timer (der Titel sagt nicht, welches Gerät es war).
+   */
   pushAlarm(relayId: string, title: string): void;
-  /** Ist der Smart Alarm als Oil-Rig-Empfänger markiert? (Seine Auslösung ist kein Raid-Alarm.) */
+  /** Ist dieses vorhandene Gerät ein als Oil-Rig-Empfänger markierter Smart Alarm des aktiven Servers? */
   isOilRig(relayId: string, entityId: string): boolean;
   /** Neuer Team-Stand des aktiven Servers */
   team(relayId: string, members: TeamMemberSummary[]): void;
@@ -153,6 +211,7 @@ const isInt = (v: unknown, min: number, max: number): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 const isNote = (v: unknown): v is RunNote =>
   isObject(v) && typeof v.at === 'number' && typeof v.ok === 'boolean' && typeof v.text === 'string';
+const isId = (v: unknown): v is number => isInt(v, 1, Number.MAX_SAFE_INTEGER);
 
 /** Form einer Szene (Typen, Längen, Anzahl); ob es die Schalter gibt, prüft `saveScene` */
 function shapeScene(raw: unknown): SceneInput | string {
@@ -194,7 +253,7 @@ function shapeTrigger(raw: unknown): RuleTrigger | undefined {
     return { type: 'clock', minute: raw.minute, days: (days as number[]).slice().sort((a, b) => a - b) };
   }
   if (raw.type === 'away' || raw.type === 'back') {
-    return isInt(raw.markerId, 1, Number.MAX_SAFE_INTEGER) && isInt(raw.radius, NEAR_MIN, NEAR_MAX)
+    return isId(raw.markerId) && isInt(raw.radius, NEAR_MIN, NEAR_MAX)
       ? { type: raw.type, markerId: raw.markerId, radius: raw.radius }
       : undefined;
   }
@@ -203,9 +262,7 @@ function shapeTrigger(raw: unknown): RuleTrigger | undefined {
 
 function shapeAction(raw: unknown): RuleAction | undefined {
   if (!isObject(raw)) return undefined;
-  if (raw.type === 'scene') {
-    return isInt(raw.sceneId, 1, Number.MAX_SAFE_INTEGER) ? { type: 'scene', sceneId: raw.sceneId } : undefined;
-  }
+  if (raw.type === 'scene') return isId(raw.sceneId) ? { type: 'scene', sceneId: raw.sceneId } : undefined;
   if (raw.type === 'switch') {
     return isEntityId(raw.entityId) && typeof raw.on === 'boolean'
       ? { type: 'switch', entityId: raw.entityId, on: raw.on }
@@ -243,28 +300,48 @@ function shapeOptions(raw: unknown, base: AutomationOptions): AutomationOptions 
   return out;
 }
 
+const shapeRef = (raw: unknown): Ref | undefined => {
+  if (!isObject(raw)) return undefined;
+  const ref: Ref = {};
+  if (typeof raw.paired === 'string' && raw.paired.length <= 200) ref.paired = raw.paired;
+  if (raw.gone === true) ref.gone = true;
+  return ref;
+};
+
 /** Liest den gespeicherten Stand; was nicht der Form entspricht (fremde Hand an der Datenbank), fällt weg */
-function load(store: Store): Stored {
+function load(store: Store, now: number): Stored {
   const raw = store.read<unknown>(STORE_KEY, null);
   const r = isObject(raw) ? raw : {};
   const list = (v: unknown) => (Array.isArray(v) ? (v as unknown[]).filter(isObject) : []);
   const relay = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200;
   const scenes: StoredScene[] = [];
   for (const s of list(r.scenes).slice(0, SCENES_TOTAL_MAX)) {
-    const shaped = shapeScene(s);
-    if (typeof shaped === 'string' || !isInt(s.id, 1, Number.MAX_SAFE_INTEGER) || !relay(s.relayId)) continue;
-    scenes.push({ ...shaped, id: s.id, relayId: s.relayId, ...(isNote(s.last) && { last: s.last }) });
+    // ein Hotkey, der den (inzwischen strengeren) Regeln nicht genügt, fällt weg; die Szene bleibt
+    const lost = s.hotkey !== null && s.hotkey !== undefined && !parseHotkey(s.hotkey).ok;
+    const shaped = shapeScene(lost ? { ...s, hotkey: null } : s);
+    if (typeof shaped === 'string' || !isId(s.id) || !relay(s.relayId)) continue;
+    const rawSteps = s.steps as Record<string, unknown>[];
+    scenes.push({
+      ...shaped,
+      steps: shaped.steps.map((step, i) => ({ ...step, ...shapeRef(rawSteps[i]) })),
+      id: s.id,
+      relayId: s.relayId,
+      ...(isNote(s.last) && { last: s.last }),
+      ...((lost || s.hotkeyLost === true) && { hotkeyLost: true }),
+    });
   }
   const rules: StoredRule[] = [];
   for (const s of list(r.rules).slice(0, RULES_TOTAL_MAX)) {
     const shaped = shapeRule(s);
-    if (typeof shaped === 'string' || !isInt(s.id, 1, Number.MAX_SAFE_INTEGER) || !relay(s.relayId)) continue;
+    if (typeof shaped === 'string' || !isId(s.id) || !relay(s.relayId)) continue;
+    const refs = isObject(s.refs) ? { trigger: shapeRef(s.refs.trigger), action: shapeRef(s.refs.action) } : undefined;
     rules.push({
       ...shaped,
       id: s.id,
       relayId: s.relayId,
       enabled: s.enabled === true,
       ...(isNote(s.last) && { last: s.last }),
+      ...(refs && { refs }),
     });
   }
   const isRig = (s: Record<string, unknown>) =>
@@ -272,9 +349,14 @@ function load(store: Store): Stored {
   const oilRigs = list(r.oilRigs)
     .filter(isRig)
     .slice(0, OIL_RIGS_TOTAL_MAX)
-    .map((s) => ({ relayId: s.relayId as string, entityId: s.entityId as string, kind: s.kind as OilRigKind }));
+    .map((s) => ({
+      relayId: s.relayId as string,
+      entityId: s.entityId as string,
+      kind: s.kind as OilRigKind,
+      ...(typeof s.paired === 'string' && s.paired.length <= 200 && { paired: s.paired }),
+    }));
   const oilRuns = list(r.oilRuns)
-    .filter((s) => isRig(s) && isInt(s.timerId, 1, Number.MAX_SAFE_INTEGER) && Array.isArray(s.warned))
+    .filter((s) => isRig(s) && isId(s.timerId) && Array.isArray(s.warned))
     .slice(0, OIL_RIGS_TOTAL_MAX)
     .map((s) => ({
       relayId: s.relayId as string,
@@ -284,13 +366,21 @@ function load(store: Store): Stored {
       warned: (s.warned as unknown[]).filter((w): w is number => isInt(w, 1, OIL_MINUTES_MAX)).slice(0, OIL_WARN_MAX),
     }));
   const ids = [...scenes, ...rules].map((x) => x.id);
+  // Server ohne gemerkten Zeitpunkt (ältere Daten) gelten als eben gesehen
+  const seen: Record<string, number> = {};
+  const rawSeen = isObject(r.seen) ? r.seen : {};
+  for (const id of new Set([...scenes, ...rules, ...oilRigs].map((x) => x.relayId))) {
+    const at = rawSeen[id];
+    seen[id] = typeof at === 'number' && Number.isFinite(at) && at <= now ? at : now;
+  }
   return {
-    nextId: Math.max(isInt(r.nextId, 1, Number.MAX_SAFE_INTEGER) ? r.nextId : 1, ...ids.map((id) => id + 1)),
+    nextId: Math.max(isId(r.nextId) ? r.nextId : 1, ...ids.map((id) => id + 1)),
     scenes,
     rules,
     oilRigs,
     oilRuns,
     options: shapeOptions(r.options, DEFAULT_OPTIONS),
+    seen,
   };
 }
 
@@ -300,6 +390,10 @@ const shortReason = (text: string | undefined): string =>
     .replace(/^Nicht geschaltet: /, '')
     .replace(/\s*\(.*\)/, '')
     .replace(/\.$/, '');
+
+type Origin = 'user' | 'hotkey' | 'rule';
+/** Ergebnis einer Schaltanfrage: geschaltet bzw. Fehler des Geräts, oder gar nicht erst gesendet */
+type SwitchOutcome = { sent: true; result: DeviceResult } | { sent: false; why: string; limit?: boolean };
 
 export function createAutomation(opts: {
   store: Store;
@@ -331,27 +425,62 @@ export function createAutomation(opts: {
   hotkeys?: HotkeyPort;
   /** Wartet zwischen zwei Schaltungen (Tests ersetzen es) */
   sleep?: (ms: number) => Promise<void>;
+  /** Ruft `fn` nach `ms` auf und liefert das Abbrechen (Tests ersetzen es) */
+  later?: (fn: () => void, ms: number) => () => void;
 }): Automation {
   const { store, now, log, onChange, link } = opts;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => void setTimeout(r, ms).unref()));
-  const data = load(store);
+  const later =
+    opts.later ??
+    ((fn: () => void, ms: number) => {
+      const timer = setTimeout(fn, ms);
+      timer.unref();
+      return () => clearTimeout(timer);
+    });
+  const data = load(store, now());
   let stopped = false;
   /** Bis dahin läuft keine Regel; vor `start()` nie */
   let graceUntil = Infinity;
   /** Laufende Szene: höchstens eine zur Zeit */
   let running: { sceneId: number } | undefined;
+  /** Szenen von Regeln, die auf das Ende der laufenden Szene warten */
+  let waiters: ((free: boolean) => void)[] = [];
+  /** Regeln, deren Aktion gerade wartet oder läuft: derselbe Auslöser stößt sie nicht noch einmal an */
+  const busyRules = new Set<number>();
   let paused: { until: number } | undefined;
   /** Zeitpunkte der letzten Ausführungen von Regeln (globale Bremse) */
   let recent: number[] = [];
+  /** Zeitpunkte der letzten Schaltanfragen (Obergrenze je Minute) und Ende der letzten (Abstand) */
+  let switchTimes: number[] = [];
+  let lastSwitchEnd: number | undefined;
+  let switchQueue: Promise<unknown> = Promise.resolve();
   const fired = new Map<number, number>();
-  const presence = new Map<number, Presence>();
+  /** Anwesenheit je Regel samt dem Bezugspunkt, für den sie gilt */
+  const presence = new Map<number, { state: Presence; x: number; y: number; radius: number }>();
   const phases = createPhaseWatch();
+  /** Auslöser (Zeitplan, Tag/Nacht), die an fehlender Verbindung oder der Schonzeit hingen: bis `until` nachholen */
+  const pending = new Map<number, { until: number; why: string }>();
+  const gate = createPushGate({ now, later });
+  /** Noch nicht zugeordnete Auslösungen je Server: Broadcast und Push desselben Alarms zählen einmal */
+  const seenAlarms = new Map<string, { broadcast: number[]; push: number[] }>();
+  /** Bestehende Verbindung und seit wann die App sie kennt */
+  let conn: { id: number; since: number } | undefined;
   let clockChecked: number | undefined;
   let hotkeyRelay: string | undefined;
+  let hotkeyRetried = now();
 
-  const save = () => store.write(STORE_KEY, data);
   const failed = (what: string) => (e: unknown) => log('automation', `${what} fehlgeschlagen: ${String(e)}`);
+  /** Nach `stop()` wird nichts mehr geschrieben: die Datenbank kann schon zu sein */
+  const save = () => {
+    if (stopped) return;
+    try {
+      store.write(STORE_KEY, data);
+    } catch (e) {
+      failed('Speichern')(e);
+    }
+  };
   const record = (relayId: string, kind: EventKind, text: string, d: Record<string, unknown>) => {
+    if (stopped) return;
     try {
       opts.record({ relayId, kind, text, data: d });
     } catch (e) {
@@ -359,12 +488,14 @@ export function createAutomation(opts: {
     }
   };
   const notify = (title: string, body: string, silent: boolean) => {
+    if (stopped) return;
     try {
       opts.notify({ title: printable(title, 120), body: printable(body, 200), silent });
     } catch (e) {
       failed('Benachrichtigung')(e);
     }
   };
+  const changed = () => void (stopped || onChange());
 
   const hotkeys = opts.hotkeys
     ? createHotkeys({
@@ -379,18 +510,126 @@ export function createAutomation(opts: {
   /** Angemeldet sind nur die Hotkeys der Szenen des aktiven Servers */
   function syncHotkeys(): void {
     const relayId = opts.active()?.relayId;
+    const moved = relayId !== hotkeyRelay;
     hotkeyRelay = relayId;
     const wanted = new Map<string, number>();
     for (const s of data.scenes) if (s.relayId === relayId && s.hotkey) wanted.set(s.hotkey, s.id);
     hotkeys?.sync(wanted);
+    // anderer Server: abgelehnte Anmeldungen gleich noch einmal versuchen
+    if (moved) retryHotkeys();
   }
 
-  const deviceName = (devs: DeviceSummary[], entityId: string) =>
-    devs.find((d) => d.entityId === entityId)?.name ?? `Gerät ${entityId}`;
+  function retryHotkeys(): void {
+    hotkeyRetried = now();
+    if (hotkeys?.retry()) changed();
+  }
 
-  // --- Szenen ---
+  /** Merkt, seit wann die bestehende Verbindung besteht (Alter der Gerätestände) */
+  function touch(): void {
+    const id = link.connected() ? opts.connectionId() : undefined;
+    if (id === undefined) conn = undefined;
+    else if (conn?.id !== id) conn = { id, since: now() };
+  }
 
-  /** Warum die Szene nicht (weiter) laufen kann; `undefined`: alles in Ordnung */
+  // --- Bindung an Geräte ---
+
+  const matches = (dev: DeviceSummary | undefined, kind: 'switch' | 'alarm', ref: Ref | undefined) =>
+    !!dev && dev.kind === kind && !ref?.gone && (ref?.paired === undefined || ref.paired === dev.pairedName);
+
+  /**
+   * Gleicht die Verweise des aktiven Servers mit den vorhandenen Geräten ab. Fehlt ein Gerät oder trägt die
+   * Entity-ID inzwischen ein anderes (anderer Name aus der Kopplung), gilt der Verweis dauerhaft als „fehlt“, bis
+   * der Nutzer neu speichert; eine Oil-Rig-Markierung fällt weg. So bindet sich nichts still an ein neues Gerät.
+   */
+  function reconcile(): void {
+    const relayId = opts.active()?.relayId;
+    if (relayId === undefined) return;
+    const devs = opts.devices();
+    const find = (entityId: string) => devs.find((d) => d.entityId === entityId);
+    let dirty = false;
+    /** `true`: der Verweis gilt (und kennt jetzt sein Gerät) */
+    const bind = (ref: Ref, entityId: string, kind: 'switch' | 'alarm'): boolean => {
+      if (ref.gone) return false;
+      const dev = find(entityId);
+      if (!matches(dev, kind, ref)) {
+        ref.gone = true;
+        dirty = true;
+        return false;
+      }
+      if (ref.paired === undefined) {
+        ref.paired = dev!.pairedName;
+        dirty = true;
+      }
+      return true;
+    };
+    const rigs = data.oilRigs.filter((o) => o.relayId !== relayId || bind(o, o.entityId, 'alarm'));
+    if (rigs.length !== data.oilRigs.length) {
+      data.oilRigs = rigs;
+      dirty = true;
+    }
+    for (const s of data.scenes) {
+      if (s.relayId === relayId) for (const step of s.steps) bind(step, step.entityId, 'switch');
+    }
+    for (const r of data.rules) {
+      if (r.relayId !== relayId) continue;
+      const refs = (r.refs ??= {});
+      if (r.trigger.type === 'alarm' && r.trigger.entityId !== null) {
+        bind((refs.trigger ??= {}), r.trigger.entityId, 'alarm');
+      }
+      if (r.action.type === 'switch') bind((refs.action ??= {}), r.action.entityId, 'switch');
+    }
+    const day = Math.floor(now() / DAY_MS) * DAY_MS;
+    if (data.seen[relayId] !== day) {
+      data.seen[relayId] = day;
+      dirty = true;
+    }
+    if (dirty) save();
+  }
+
+  /** Gültiger Schalter eines Verweises; `undefined`: fehlt */
+  const switchOf = (devs: DeviceSummary[], entityId: string, ref: Ref | undefined) => {
+    const dev = devs.find((d) => d.entityId === entityId);
+    return matches(dev, 'switch', ref) ? dev : undefined;
+  };
+
+  const rigOf = (relayId: string, entityId: string) =>
+    data.oilRigs.find((o) => o.relayId === relayId && o.entityId === entityId);
+
+  /** Markierung, die für ein vorhandenes Gerät des aktiven Servers gilt */
+  function validRig(relayId: string, entityId: string): OilRig | undefined {
+    if (opts.active()?.relayId !== relayId) return undefined;
+    reconcile();
+    const rig = rigOf(relayId, entityId);
+    return rig &&
+      matches(
+        opts.devices().find((d) => d.entityId === entityId),
+        'alarm',
+        rig,
+      )
+      ? rig
+      : undefined;
+  }
+
+  /** Räumt Server ab, die lange nicht aktiv waren, wenn der Platz über alle Server knapp wird */
+  function evict(): void {
+    const active = opts.active()?.relayId;
+    const t = now();
+    const stale = new Set(
+      Object.entries(data.seen)
+        .filter(([id, at]) => id !== active && t - at > SERVER_STALE_MS)
+        .map(([id]) => id),
+    );
+    if (stale.size === 0) return;
+    data.scenes = data.scenes.filter((s) => !stale.has(s.relayId));
+    data.rules = data.rules.filter((r) => !stale.has(r.relayId));
+    data.oilRigs = data.oilRigs.filter((o) => !stale.has(o.relayId));
+    for (const id of stale) delete data.seen[id];
+    log('automation', 'Szenen und Regeln lange nicht genutzter Server entfernt');
+  }
+
+  // --- Schalten ---
+
+  /** Warum nicht (weiter) geschaltet werden kann; `undefined`: alles in Ordnung */
   function blocked(relayId: string, connectionId?: number): string | undefined {
     if (stopped) return 'die App wird beendet';
     if (opts.active()?.relayId !== relayId) return 'der Server ist nicht mehr der aktive';
@@ -399,49 +638,104 @@ export function createAutomation(opts: {
     return undefined;
   }
 
-  async function run(scene: StoredScene, origin: 'user' | 'hotkey' | 'rule'): Promise<SceneRunResult> {
+  /** Stammt der Stand aus der bestehenden Verbindung und ist er frisch? Nur dann darf „passt schon“ gelten. */
+  function standKnown(dev: DeviceSummary): boolean {
+    touch();
+    const t = now();
+    return (
+      dev.state === 'ok' &&
+      dev.at !== null &&
+      !!conn &&
+      dev.at >= conn.since &&
+      t >= dev.at &&
+      t - dev.at <= STAND_FRESH_MS
+    );
+  }
+
+  /**
+   * Die einzige Stelle, die schaltet: nacheinander, mit Abstand zur vorigen Schaltung und unter der Obergrenze je
+   * Minute. `check` wird unmittelbar vor dem Senden geprüft (Abbruch der Szene).
+   */
+  function request(
+    relayId: string,
+    entityId: string,
+    on: boolean,
+    origin: Origin,
+    check: () => string | undefined,
+  ): Promise<SwitchOutcome> {
+    const job = switchQueue.then(async (): Promise<SwitchOutcome> => {
+      const since = lastSwitchEnd === undefined ? Infinity : now() - lastSwitchEnd;
+      if (since >= 0 && since < SCENE_GAP_MS) await sleep(SCENE_GAP_MS);
+      const why = check();
+      if (why) return { sent: false, why };
+      const t = now();
+      switchTimes = switchTimes.filter((x) => t >= x && t - x < 60_000);
+      if (switchTimes.length >= (origin === 'user' ? SWITCHES_PER_MINUTE : SWITCHES_AUTO)) {
+        return {
+          sent: false,
+          limit: true,
+          why:
+            origin === 'user'
+              ? `höchstens ${SWITCHES_PER_MINUTE} Schaltungen je Minute (Limit von Rust+), bitte kurz warten`
+              : `zu viele Schaltungen in einer Minute (Limit von Rust+)`,
+        };
+      }
+      switchTimes.push(t);
+      try {
+        return { sent: true, result: await opts.setSwitch(relayId, entityId, on) };
+      } catch (e) {
+        failed('Schalten')(e);
+        return { sent: true, result: { ok: false, text: 'fehlgeschlagen' } };
+      } finally {
+        lastSwitchEnd = now();
+      }
+    });
+    switchQueue = job.catch(() => undefined);
+    return job;
+  }
+
+  // --- Szenen ---
+
+  async function run(scene: StoredScene, origin: Origin): Promise<SceneRunResult> {
     const before = blocked(scene.relayId);
     if (before) return { ok: false, text: `Nicht ausgeführt: ${before}.` };
     if (running) return { ok: false, text: 'Nicht ausgeführt: Es läuft bereits eine Szene.' };
+    reconcile();
+    touch();
     const connectionId = opts.connectionId();
     running = { sceneId: scene.id };
-    onChange();
+    changed();
     let switched = 0;
     let skipped = 0;
-    let asked = false;
     let aborted: string | undefined;
     const failures: string[] = [];
     try {
       for (const step of scene.steps) {
         aborted = blocked(scene.relayId, connectionId);
         if (aborted) break;
-        const dev = opts.devices().find((d) => d.entityId === step.entityId);
-        if (!dev || dev.kind !== 'switch') {
-          failures.push(`${dev?.name ?? `Gerät ${step.entityId}`}: fehlt`);
+        const dev = switchOf(opts.devices(), step.entityId, step);
+        if (!dev) {
+          failures.push(`Gerät ${step.entityId}: fehlt`);
           continue;
         }
-        if (dev.state === 'ok' && dev.on === step.on) {
+        if (standKnown(dev) && dev.on === step.on) {
           skipped++;
           continue;
         }
-        if (asked) {
-          await sleep(SCENE_GAP_MS);
-          aborted = blocked(scene.relayId, connectionId);
-          if (aborted) break;
+        const out = await request(scene.relayId, step.entityId, step.on, origin, () =>
+          blocked(scene.relayId, connectionId),
+        );
+        if (!out.sent) {
+          aborted = out.why;
+          break;
         }
-        asked = true;
-        let result: DeviceResult;
-        try {
-          result = await opts.setSwitch(scene.relayId, step.entityId, step.on);
-        } catch (e) {
-          failed('Schalten')(e);
-          result = { ok: false, text: 'fehlgeschlagen' };
-        }
-        if (result.ok) switched++;
-        else failures.push(`${dev.name}: ${shortReason(result.text)}`);
+        if (out.result.ok) switched++;
+        else failures.push(`${dev.name}: ${shortReason(out.result.text)}`);
       }
     } finally {
       running = undefined;
+      // der nächste Wartende (Szene einer Regel) ist an der Reihe
+      waiters.shift()?.(true);
     }
     const needed = scene.steps.length - skipped;
     const parts = [
@@ -464,22 +758,41 @@ export function createAutomation(opts: {
         scene.relayId,
         'device',
         `Szene „${scene.name}“${origin === 'hotkey' ? ' (Hotkey)' : ''}: ${result.text}`,
-        {
-          type: 'scene',
-          sceneId: scene.id,
-          origin,
-          ok: result.ok,
-        },
+        { type: 'scene', sceneId: scene.id, origin, ok: result.ok },
       );
     }
-    onChange();
+    changed();
     return result;
+  }
+
+  /** Wartet, bis keine Szene mehr läuft; `false` nach `QUEUE_WAIT_MS` oder beim Beenden */
+  async function freeSlot(): Promise<boolean> {
+    const deadline = now() + QUEUE_WAIT_MS;
+    while (running) {
+      const left = deadline - now();
+      if (stopped || left <= 0) return false;
+      const free = await new Promise<boolean>((resolve) => {
+        const waiter = (ok: boolean) => {
+          cancel();
+          resolve(ok);
+        };
+        const cancel = later(() => {
+          waiters = waiters.filter((w) => w !== waiter);
+          resolve(false);
+        }, left);
+        waiters.push(waiter);
+      });
+      if (!free) return false;
+    }
+    return !stopped;
   }
 
   /** Hotkey gedrückt: Szene ausführen und, weil das Fenster meist verdeckt ist, das Ergebnis melden */
   function pressed(sceneId: number): void {
     const scene = data.scenes.find((s) => s.id === sceneId);
     if (!scene || stopped) return;
+    // Server gewechselt, aber noch nicht abgemeldet: jetzt abmelden und nichts tun
+    if (opts.active()?.relayId !== scene.relayId) return syncHotkeys();
     void run(scene, 'hotkey').then((r) => {
       if (!data.options.hotkeyNotify) return;
       notify(`Szene „${scene.name}“`, r.text, !data.options.hotkeySound);
@@ -491,12 +804,12 @@ export function createAutomation(opts: {
       id: s.id,
       name: s.name,
       steps: s.steps.map((step) => {
-        const dev = devs.find((d) => d.entityId === step.entityId);
-        const missing = !dev || dev.kind !== 'switch';
-        return { ...step, name: missing ? `Gerät ${step.entityId}` : dev.name, missing };
+        const dev = switchOf(devs, step.entityId, step);
+        return { entityId: step.entityId, on: step.on, name: dev?.name ?? `Gerät ${step.entityId}`, missing: !dev };
       }),
       hotkey: s.hotkey,
       hotkeyState: s.hotkey && hotkeys ? hotkeys.state(s.hotkey) : 'none',
+      hotkeyLost: s.hotkeyLost === true,
       last: s.last ?? null,
       running: running?.sceneId === s.id,
     };
@@ -504,13 +817,22 @@ export function createAutomation(opts: {
 
   // --- Regeln ---
 
+  /** Name des Geräts eines Verweises; fehlt es, die Entity-ID */
+  const refName = (devs: DeviceSummary[], entityId: string, kind: 'switch' | 'alarm', ref: Ref | undefined) => {
+    const dev = devs.find((d) => d.entityId === entityId);
+    return matches(dev, kind, ref) ? dev!.name : `Gerät ${entityId}`;
+  };
+
   /** Kurzform des Auslösers für Ereignisse und Benachrichtigungen */
-  function triggerShort(t: RuleTrigger, relayId: string, devs: DeviceSummary[]): string {
-    if (t.type === 'alarm') return t.entityId === null ? 'Alarm' : `Alarm „${deviceName(devs, t.entityId)}“`;
+  function triggerShort(r: StoredRule, devs: DeviceSummary[]): string {
+    const t = r.trigger;
+    if (t.type === 'alarm') {
+      return t.entityId === null ? 'Alarm' : `Alarm „${refName(devs, t.entityId, 'alarm', r.refs?.trigger)}“`;
+    }
     if (t.type === 'day') return 'Tag beginnt';
     if (t.type === 'night') return 'Nacht beginnt';
     if (t.type === 'clock') return `${clockText(t.minute)} Uhr, ${daysText(t.days)}`;
-    const marker = opts.markers(relayId)?.find((m) => m.id === t.markerId)?.name ?? 'Marker';
+    const marker = opts.markers(r.relayId)?.find((m) => m.id === t.markerId)?.name ?? 'Marker';
     return t.type === 'away' ? `alle weg von „${marker}“` : `jemand zurück bei „${marker}“`;
   }
 
@@ -521,7 +843,7 @@ export function createAutomation(opts: {
       t.type === 'alarm'
         ? t.entityId === null
           ? 'Wenn irgendein Alarm auslöst'
-          : `Wenn der Alarm „${deviceName(devs, t.entityId)}“ auslöst`
+          : `Wenn der Alarm „${refName(devs, t.entityId, 'alarm', r.refs?.trigger)}“ auslöst`
         : t.type === 'day'
           ? 'Wenn im Spiel der Tag beginnt'
           : t.type === 'night'
@@ -535,16 +857,20 @@ export function createAutomation(opts: {
     const then =
       a.type === 'scene'
         ? `Szene „${data.scenes.find((s) => s.id === a.sceneId && s.relayId === r.relayId)?.name ?? 'fehlt'}“ ausführen`
-        : `„${deviceName(devs, a.entityId)}“ ${a.on ? 'einschalten' : 'ausschalten'}`;
+        : `„${refName(devs, a.entityId, 'switch', r.refs?.action)}“ ${a.on ? 'einschalten' : 'ausschalten'}`;
     return `${when}, dann ${then}`;
   }
 
   function ruleProblem(r: StoredRule, devs: DeviceSummary[]): string | null {
-    const has = (entityId: string, kind: 'switch' | 'alarm') =>
-      devs.some((d) => d.entityId === entityId && d.kind === kind);
+    const has = (entityId: string, kind: 'switch' | 'alarm', ref: Ref | undefined) =>
+      matches(
+        devs.find((d) => d.entityId === entityId),
+        kind,
+        ref,
+      );
     const t = r.trigger;
-    if (t.type === 'alarm' && t.entityId !== null && !has(t.entityId, 'alarm')) {
-      return 'Den Smart Alarm gibt es in der App nicht mehr.';
+    if (t.type === 'alarm' && t.entityId !== null && !has(t.entityId, 'alarm', r.refs?.trigger)) {
+      return 'Den Smart Alarm gibt es in der App nicht mehr (entfernt oder neu gekoppelt). Bitte die Regel neu speichern.';
     }
     if (t.type === 'away' || t.type === 'back') {
       const markers = opts.markers(r.relayId);
@@ -556,7 +882,9 @@ export function createAutomation(opts: {
     if (a.type === 'scene' && !data.scenes.some((s) => s.id === a.sceneId && s.relayId === r.relayId)) {
       return 'Die Szene gibt es nicht mehr.';
     }
-    if (a.type === 'switch' && !has(a.entityId, 'switch')) return 'Den Schalter gibt es in der App nicht mehr.';
+    if (a.type === 'switch' && !has(a.entityId, 'switch', r.refs?.action)) {
+      return 'Den Schalter gibt es in der App nicht mehr (entfernt oder neu gekoppelt). Bitte die Regel neu speichern.';
+    }
     return null;
   }
 
@@ -568,37 +896,95 @@ export function createAutomation(opts: {
       const r = await run(scene, 'rule');
       return { ok: r.ok, text: `Szene „${scene.name}“: ${r.text}` };
     }
-    const dev = opts.devices().find((d) => d.entityId === a.entityId);
-    if (!dev || dev.kind !== 'switch') return { ok: false, text: 'Den Schalter gibt es in der App nicht mehr.' };
-    if (dev.state === 'ok' && dev.on === a.on)
-      return { ok: true, text: `${dev.name} war schon ${a.on ? 'an' : 'aus'}` };
-    const r = await opts.setSwitch(rule.relayId, a.entityId, a.on);
-    return r.ok
+    reconcile();
+    const dev = switchOf(opts.devices(), a.entityId, rule.refs?.action);
+    if (!dev) return { ok: false, text: 'Den Schalter gibt es in der App nicht mehr.' };
+    if (standKnown(dev) && dev.on === a.on) return { ok: true, text: `${dev.name} war schon ${a.on ? 'an' : 'aus'}` };
+    const out = await request(rule.relayId, a.entityId, a.on, 'rule', () => blocked(rule.relayId));
+    if (!out.sent) return { ok: false, text: `${dev.name}: nicht geschaltet, ${out.why}` };
+    return out.result.ok
       ? { ok: true, text: `${dev.name} ${a.on ? 'eingeschaltet' : 'ausgeschaltet'}` }
-      : { ok: false, text: `${dev.name}: ${shortReason(r.text)}` };
+      : { ok: false, text: `${dev.name}: ${shortReason(out.result.text)}` };
   }
 
   /** Merkt das Ergebnis an der Regel (ohne Ereignis) */
   function remember(id: number, ok: boolean, text: string): void {
     const rule = data.rules.find((r) => r.id === id);
-    if (!rule) return;
+    if (!rule || stopped) return;
     rule.last = { at: now(), ok, text };
     save();
-    onChange();
+    changed();
   }
 
-  /** Der Auslöser einer Regel ist eingetreten: prüft das Sicherheitsnetz und führt die Aktion aus */
-  function fire(rule: StoredRule): void {
-    if (stopped || !rule.enabled) return;
+  /**
+   * Führt die Aktion aus. Ist sie eine Szene und läuft gerade eine andere, wartet sie bis zu 30 s auf ihren Platz
+   * (ein Platz je Regel). Abklingzeit und Bremse zählen erst, wenn wirklich ausgeführt oder endgültig verworfen wird.
+   */
+  async function perform(rule: StoredRule, serverName: string): Promise<void> {
+    busyRules.add(rule.id);
+    try {
+      const short = triggerShort(rule, opts.devices());
+      if (rule.action.type === 'scene' && running) {
+        remember(rule.id, true, 'Wartet: Es läuft gerade eine andere Szene.');
+        if (!(await freeSlot())) {
+          fired.set(rule.id, now());
+          const text = `Verworfen: ${QUEUE_WAIT_MS / 1000} s lang lief eine andere Szene.`;
+          record(rule.relayId, 'device', `Regel (${short}): ${text}`, { type: 'rule', ruleId: rule.id, ok: false });
+          return remember(rule.id, false, text);
+        }
+        // während des Wartens kann sich alles geändert haben
+        const why = blocked(rule.relayId);
+        if (why) return remember(rule.id, false, `Nicht ausgeführt: ${why}.`);
+        if (!data.rules.some((r) => r.id === rule.id && r.enabled)) return;
+        if (paused) return remember(rule.id, false, 'Nicht ausgeführt: Regeln sind pausiert.');
+      }
+      const t = now();
+      recent.push(t);
+      fired.set(rule.id, t);
+      const r = await execute(rule).catch((e: unknown) => {
+        failed('Regel')(e);
+        return { ok: false, text: 'fehlgeschlagen' };
+      });
+      if (stopped) return;
+      record(rule.relayId, 'device', `Regel (${short}): ${r.text}`, { type: 'rule', ruleId: rule.id, ok: r.ok });
+      if (rule.notify) notify(`Regel: ${short}`, `${r.text} · ${serverName}`, opts.silent());
+      remember(rule.id, r.ok, r.text);
+    } finally {
+      busyRules.delete(rule.id);
+    }
+  }
+
+  /**
+   * Der Auslöser einer Regel ist eingetreten: prüft das Sicherheitsnetz und stößt die Aktion an.
+   * `wait`: hängt es nur an der Verbindung oder der Schonzeit, kommt der Grund zurück und der Aufrufer darf es bis
+   * zu einer Frist erneut versuchen (Zeitplan, Tag/Nacht); sonst steht der Grund sofort an der Regel.
+   */
+  function fire(rule: StoredRule, wait = false): string | undefined {
+    if (stopped || !rule.enabled) return undefined;
     const active = opts.active();
     // nur für den Server, zu dem die Regel gehört, und nur, solange er der aktive ist
-    if (!active || active.relayId !== rule.relayId) return;
+    if (!active || active.relayId !== rule.relayId) return undefined;
+    if (busyRules.has(rule.id)) return undefined;
     const t = now();
-    const last = fired.get(rule.id);
-    if (last !== undefined && t >= last && t - last < rule.cooldownSec * 1000) return;
-    if (!link.connected()) return remember(rule.id, false, 'Nicht ausgeführt: keine Verbindung.');
-    if (t < graceUntil) return remember(rule.id, false, 'Nicht ausgeführt: Schonzeit nach dem Start der App.');
-    if (paused) return remember(rule.id, false, 'Nicht ausgeführt: Regeln sind pausiert.');
+    // Zeitpläne kennen keine Abklingzeit: `clockDue` lässt jeden Zeitpunkt genau einmal zu
+    if (rule.trigger.type !== 'clock') {
+      const last = fired.get(rule.id);
+      if (last !== undefined && t >= last && t - last < rule.cooldownSec * 1000) return undefined;
+    }
+    const hold = !link.connected()
+      ? 'keine Verbindung'
+      : t < graceUntil
+        ? 'Schonzeit nach dem Start der App'
+        : undefined;
+    if (hold) {
+      if (wait) return hold;
+      remember(rule.id, false, `Nicht ausgeführt: ${hold}.`);
+      return undefined;
+    }
+    if (paused) {
+      remember(rule.id, false, 'Nicht ausgeführt: Regeln sind pausiert.');
+      return undefined;
+    }
     recent = recent.filter((x) => t >= x && t - x < 60_000);
     if (recent.length >= RULES_PER_MINUTE) {
       paused = { until: t + PAUSE_MS };
@@ -606,22 +992,36 @@ export function createAutomation(opts: {
       const text = `Regeln pausiert: mehr als ${RULES_PER_MINUTE} Ausführungen in einer Minute`;
       record(rule.relayId, 'device', text, { type: 'rules-paused' });
       notify('Regeln pausiert', `${text}. In „Geräte & Kameras“ lassen sie sich fortsetzen.`, opts.silent());
-      return remember(rule.id, false, 'Nicht ausgeführt: Regeln sind pausiert.');
+      remember(rule.id, false, 'Nicht ausgeführt: Regeln sind pausiert.');
+      return undefined;
     }
-    recent.push(t);
-    fired.set(rule.id, t);
-    const short = triggerShort(rule.trigger, rule.relayId, opts.devices());
-    void execute(rule)
-      .catch((e: unknown) => {
-        failed('Regel')(e);
-        return { ok: false, text: 'fehlgeschlagen' };
-      })
-      .then((r) => {
-        if (stopped) return;
-        record(rule.relayId, 'device', `Regel (${short}): ${r.text}`, { type: 'rule', ruleId: rule.id, ok: r.ok });
-        if (rule.notify) notify(`Regel: ${short}`, `${r.text} · ${active.name}`, opts.silent());
-        remember(rule.id, r.ok, r.text);
-      });
+    void perform(rule, active.name).catch(failed('Regel'));
+    return undefined;
+  }
+
+  /** Auslöser, der bis `until` nachgeholt werden darf (Zeitplan, Tag/Nacht) */
+  function fireOrKeep(rule: StoredRule, until: number): void {
+    const why = fire(rule, true);
+    if (why) pending.set(rule.id, { until, why });
+    else pending.delete(rule.id);
+  }
+
+  function retryPending(t: number): void {
+    for (const [id, p] of pending) {
+      const rule = data.rules.find((r) => r.id === id && r.enabled);
+      if (!rule || opts.active()?.relayId !== rule.relayId) {
+        pending.delete(id);
+        continue;
+      }
+      if (t > p.until) {
+        pending.delete(id);
+        remember(id, false, `Verworfen: ${CLOCK_LATE_MS / 1000} s lang ${p.why}.`);
+        continue;
+      }
+      const why = fire(rule, true);
+      if (why) p.why = why;
+      else pending.delete(id);
+    }
   }
 
   const rulesOf = (relayId: string) => data.rules.filter((r) => r.relayId === relayId && r.enabled);
@@ -629,9 +1029,6 @@ export function createAutomation(opts: {
   // --- Oil-Rig-Timer ---
 
   function oilAlarm(rig: OilRig): void {
-    const active = opts.active();
-    // Timer gehören zum aktiven Server; ein Push eines anderen Servers startet keinen
-    if (!active || active.relayId !== rig.relayId) return;
     const timers = opts.timers();
     // Mehrfachauslösung: solange der Countdown dieses Empfängers läuft, startet kein zweiter
     if (data.oilRuns.some((r) => r.relayId === rig.relayId && r.entityId === rig.entityId)) {
@@ -650,21 +1047,21 @@ export function createAutomation(opts: {
       .filter((x) => !known.has(x.id) && x.relayId === rig.relayId && x.name === name)
       .sort((a, b) => b.id - a.id)[0];
     if (!timer) return;
-    data.oilRuns.push({ ...rig, timerId: timer.id, warned: [] });
+    data.oilRuns.push({ relayId: rig.relayId, entityId: rig.entityId, kind: rig.kind, timerId: timer.id, warned: [] });
     save();
-    onChange();
+    changed();
   }
 
   function oilTick(t: number): void {
     if (data.oilRuns.length === 0) return;
     const timers = opts.timers();
-    let changed = false;
+    let dirty = false;
     const keep: OilRun[] = [];
     for (const r of data.oilRuns) {
       const timer = timers.find((x) => x.id === r.timerId);
       // abgelaufen oder vom Nutzer abgebrochen: keine Vorwarnungen mehr
       if (!timer) {
-        changed = true;
+        dirty = true;
         continue;
       }
       keep.push(r);
@@ -672,7 +1069,7 @@ export function createAutomation(opts: {
       for (const w of data.options.oilWarn) {
         if (r.warned.includes(w) || left > w * 60_000) continue;
         r.warned.push(w);
-        changed = true;
+        dirty = true;
         if (left <= w * 60_000 - WARN_LATE_MS) continue;
         const text = `${OIL_RIG_NAMES[r.kind]}: Kiste in ${w} min offen`;
         record(r.relayId, 'timer', text, { type: 'oilrig', minutes: w });
@@ -680,24 +1077,53 @@ export function createAutomation(opts: {
         if (opts.active()?.relayId === r.relayId) opts.say(text);
       }
     }
-    if (!changed) return;
+    if (!dirty) return;
     data.oilRuns = keep;
     save();
-    onChange();
+    changed();
   }
 
-  /** Ein Smart Alarm hat ausgelöst: Oil-Rig-Timer und Regeln mit diesem Auslöser */
-  function alarm(relayId: string, entityId: string | null): void {
-    if (stopped) return;
-    const rig =
-      entityId === null ? undefined : data.oilRigs.find((o) => o.relayId === relayId && o.entityId === entityId);
-    if (rig) oilAlarm(rig);
+  // --- Alarme ---
+
+  /**
+   * „Irgendein Alarm“ über Broadcast oder Push. Derselbe Alarm kommt meist auf beiden Wegen: die zweite Meldung
+   * binnen `ALARM_DEDUPE_MS` hebt sich mit der ersten auf, unabhängig von der Abklingzeit der Regeln.
+   */
+  function anyAlarm(relayId: string, source: 'broadcast' | 'push'): void {
+    const t = now();
+    const seen = seenAlarms.get(relayId) ?? { broadcast: [], push: [] };
+    seenAlarms.set(relayId, seen);
+    const fresh = (list: number[]) => list.filter((at) => t >= at && t - at <= ALARM_DEDUPE_MS);
+    seen.broadcast = fresh(seen.broadcast);
+    seen.push = fresh(seen.push);
+    const other = source === 'broadcast' ? seen.push : seen.broadcast;
+    if (other.length > 0) return void other.shift();
+    seen[source].push(t);
     for (const rule of rulesOf(relayId)) {
-      const t = rule.trigger;
-      if (t.type !== 'alarm') continue;
-      // ein Oil-Rig-Empfänger ist kein Raid: „irgendein Alarm“ meint ihn nicht
-      if (t.entityId === null ? !rig : t.entityId === entityId) fire(rule);
+      if (rule.trigger.type === 'alarm' && rule.trigger.entityId === null) fire(rule);
     }
+  }
+
+  /** Broadcast eines Smart Alarms des aktiven Servers */
+  function alarm(relayId: string, entityId: string | null): void {
+    if (stopped || opts.active()?.relayId !== relayId) return;
+    touch();
+    const rig = entityId === null ? undefined : validRig(relayId, entityId);
+    if (rig) {
+      // den zugehörigen Push hält das Tor still (er ist kein Raid-Alarm)
+      gate.broadcast(relayId);
+      oilAlarm(rig);
+    }
+    if (entityId !== null) {
+      for (const rule of rulesOf(relayId)) {
+        const t = rule.trigger;
+        if (t.type !== 'alarm' || t.entityId !== entityId) continue;
+        const dev = opts.devices().find((d) => d.entityId === entityId);
+        if (matches(dev, 'alarm', rule.refs?.trigger)) fire(rule);
+      }
+    }
+    // ein Oil-Rig-Empfänger ist kein Raid: „irgendein Alarm“ meint ihn nicht
+    if (!rig) anyAlarm(relayId, 'broadcast');
   }
 
   // --- Aufrufe der Oberfläche ---
@@ -710,6 +1136,8 @@ export function createAutomation(opts: {
       const active = opts.active();
       const connection = { connected: link.connected(), text: link.text() };
       const t = now();
+      touch();
+      if (active?.relayId !== hotkeyRelay) syncHotkeys();
       const base = {
         connection,
         paused: paused && t < paused.until ? { until: paused.until } : null,
@@ -718,6 +1146,7 @@ export function createAutomation(opts: {
         hotkeys: !!hotkeys,
       };
       if (!active) return { ...base, server: null, relayId: null, scenes: [], rules: [], markers: null, oilRigs: [] };
+      reconcile();
       const devs = opts.devices();
       return {
         ...base,
@@ -752,28 +1181,36 @@ export function createAutomation(opts: {
       if (id !== null && !old) return { ok: false, text: 'Die Szene gibt es nicht mehr.' };
       if (running && running.sceneId === id) return { ok: false, text: 'Die Szene läuft gerade.' };
       if (!old && mine.length >= SCENES_MAX) return { ok: false, text: `Höchstens ${SCENES_MAX} Szenen je Server.` };
+      if (!old && data.scenes.length >= SCENES_TOTAL_MAX) evict();
       if (!old && data.scenes.length >= SCENES_TOTAL_MAX) return { ok: false, text: 'Zu viele Szenen.' };
       const others = mine.filter((s) => s.id !== id);
       if (others.some((s) => s.name.toLowerCase() === shaped.name.toLowerCase())) {
         return { ok: false, text: 'Eine Szene mit diesem Namen gibt es schon.' };
       }
       const devs = opts.devices();
-      const unknown = shaped.steps.find((s) => !devs.some((d) => d.entityId === s.entityId && d.kind === 'switch'));
-      if (unknown) return { ok: false, text: `Gerät ${unknown.entityId} ist kein Smart Switch dieses Servers.` };
+      const steps: StoredStep[] = [];
+      for (const s of shaped.steps) {
+        const dev = devs.find((d) => d.entityId === s.entityId && d.kind === 'switch');
+        if (!dev) return { ok: false, text: `Gerät ${s.entityId} ist kein Smart Switch dieses Servers.` };
+        // neu gespeichert: der Schalter ist das Gerät, das jetzt unter dieser ID gekoppelt ist
+        steps.push({ ...s, paired: dev.pairedName });
+      }
       if (shaped.hotkey) {
         if (!hotkeys) return { ok: false, text: 'Hotkeys stehen hier nicht zur Verfügung.' };
         const taken = others.find((s) => s.hotkey === shaped.hotkey);
         if (taken) return { ok: false, text: `Die Tastenkombination gehört schon zur Szene „${taken.name}“.` };
       }
-      if (old) Object.assign(old, shaped);
-      else data.scenes.push({ ...shaped, id: data.nextId++, relayId });
+      if (old) {
+        Object.assign(old, shaped, { steps });
+        delete old.hotkeyLost;
+      } else data.scenes.push({ ...shaped, steps, id: data.nextId++, relayId });
       save();
       syncHotkeys();
-      onChange();
+      changed();
       if (shaped.hotkey && hotkeys?.state(shaped.hotkey) === 'failed') {
         return {
           ok: true,
-          text: 'Gespeichert. Die Tastenkombination ließ sich nicht anmelden (von einem anderen Programm belegt?).',
+          text: 'Gespeichert. Die Tastenkombination ließ sich nicht anmelden (von einem anderen Programm belegt?). Die App versucht es alle paar Minuten erneut.',
         };
       }
       return { ok: true };
@@ -786,7 +1223,7 @@ export function createAutomation(opts: {
       if (data.scenes.length === before) return { ok: false, text: 'Die Szene gibt es nicht mehr.' };
       save();
       syncHotkeys();
-      onChange();
+      changed();
       return { ok: true };
     },
     async runScene(relayId, id) {
@@ -802,13 +1239,17 @@ export function createAutomation(opts: {
       const old = id === null ? undefined : mine.find((r) => r.id === id);
       if (id !== null && !old) return { ok: false, text: 'Die Regel gibt es nicht mehr.' };
       if (!old && mine.length >= RULES_MAX) return { ok: false, text: `Höchstens ${RULES_MAX} Regeln je Server.` };
+      if (!old && data.rules.length >= RULES_TOTAL_MAX) evict();
       if (!old && data.rules.length >= RULES_TOTAL_MAX) return { ok: false, text: 'Zu viele Regeln.' };
       const devs = opts.devices();
-      const has = (entityId: string, kind: 'switch' | 'alarm') =>
-        devs.some((d) => d.entityId === entityId && d.kind === kind);
+      const find = (entityId: string, kind: 'switch' | 'alarm') =>
+        devs.find((d) => d.entityId === entityId && d.kind === kind);
+      const refs: NonNullable<StoredRule['refs']> = {};
       const t = shaped.trigger;
-      if (t.type === 'alarm' && t.entityId !== null && !has(t.entityId, 'alarm')) {
-        return { ok: false, text: 'Der Auslöser ist kein Smart Alarm dieses Servers.' };
+      if (t.type === 'alarm' && t.entityId !== null) {
+        const dev = find(t.entityId, 'alarm');
+        if (!dev) return { ok: false, text: 'Der Auslöser ist kein Smart Alarm dieses Servers.' };
+        refs.trigger = { paired: dev.pairedName };
       }
       if (t.type === 'away' || t.type === 'back') {
         const markers = opts.markers(relayId);
@@ -819,17 +1260,20 @@ export function createAutomation(opts: {
       if (a.type === 'scene' && !data.scenes.some((s) => s.id === a.sceneId && s.relayId === relayId)) {
         return { ok: false, text: 'Die Szene gibt es nicht.' };
       }
-      if (a.type === 'switch' && !has(a.entityId, 'switch')) {
-        return { ok: false, text: 'Das Ziel ist kein Smart Switch dieses Servers.' };
+      if (a.type === 'switch') {
+        const dev = find(a.entityId, 'switch');
+        if (!dev) return { ok: false, text: 'Das Ziel ist kein Smart Switch dieses Servers.' };
+        refs.action = { paired: dev.pairedName };
       }
       if (old) {
-        Object.assign(old, shaped);
-        // geänderte Regel: Anwesenheit und Abklingzeit beginnen neu
+        Object.assign(old, shaped, { refs });
+        // geänderte Regel: Anwesenheit, Abklingzeit und Vorgemerktes beginnen neu
         presence.delete(old.id);
         fired.delete(old.id);
-      } else data.rules.push({ ...shaped, id: data.nextId++, relayId, enabled: true });
+        pending.delete(old.id);
+      } else data.rules.push({ ...shaped, refs, id: data.nextId++, relayId, enabled: true });
       save();
-      onChange();
+      changed();
       return { ok: true };
     },
     deleteRule(relayId, id) {
@@ -839,8 +1283,9 @@ export function createAutomation(opts: {
       if (data.rules.length === before) return { ok: false, text: 'Die Regel gibt es nicht mehr.' };
       presence.delete(id);
       fired.delete(id);
+      pending.delete(id);
       save();
-      onChange();
+      changed();
       return { ok: true };
     },
     setRuleEnabled(relayId, id, on) {
@@ -850,27 +1295,27 @@ export function createAutomation(opts: {
       rule.enabled = on;
       // wieder eingeschaltet: der nächste Stand wird nur übernommen
       presence.delete(id);
+      pending.delete(id);
       save();
-      onChange();
+      changed();
       return { ok: true };
     },
     setOilRig(relayId, entityId, kind) {
       if (!owns(relayId)) return WRONG_SERVER;
       if (kind !== null && kind !== 'large' && kind !== 'small') return { ok: false, text: 'Ungültige Eingabe.' };
-      if (kind !== null && !opts.devices().some((d) => d.entityId === entityId && d.kind === 'alarm')) {
-        return { ok: false, text: 'Das Gerät ist kein Smart Alarm dieses Servers.' };
-      }
+      const dev = opts.devices().find((d) => d.entityId === entityId && d.kind === 'alarm');
+      if (kind !== null && !dev) return { ok: false, text: 'Das Gerät ist kein Smart Alarm dieses Servers.' };
       const rest = data.oilRigs.filter((o) => !(o.relayId === relayId && o.entityId === entityId));
       if (kind !== null && rest.length >= OIL_RIGS_TOTAL_MAX) return { ok: false, text: 'Zu viele Einträge.' };
-      data.oilRigs = kind === null ? rest : [...rest, { relayId, entityId, kind }];
+      data.oilRigs = kind === null ? rest : [...rest, { relayId, entityId, kind, paired: dev!.pairedName }];
       save();
-      onChange();
+      changed();
       return { ok: true };
     },
     setOptions(patch) {
       data.options = shapeOptions(patch, data.options);
       save();
-      onChange();
+      changed();
       return { ...data.options, oilWarn: [...data.options.oilWarn] };
     },
     resumeRules() {
@@ -879,7 +1324,7 @@ export function createAutomation(opts: {
       recent = [];
       const active = opts.active();
       if (active) record(active.relayId, 'device', 'Regeln laufen wieder', { type: 'rules-resumed' });
-      onChange();
+      changed();
       return { ok: true };
     },
   };
@@ -889,42 +1334,62 @@ export function createAutomation(opts: {
     start() {
       graceUntil = now() + GRACE_MS;
       clockChecked = now();
+      touch();
       syncHotkeys();
     },
     stop() {
       stopped = true;
       hotkeys?.stop();
+      gate.stop();
+      // wartende Szenen von Regeln geben auf
+      const open = waiters;
+      waiters = [];
+      for (const w of open) w(false);
     },
     tick() {
       if (stopped) return;
       const t = now();
       const active = opts.active();
+      touch();
       if (active?.relayId !== hotkeyRelay) syncHotkeys();
+      else if (t - hotkeyRetried >= HOTKEY_RETRY_MS || t < hotkeyRetried) retryHotkeys();
+      reconcile();
       if (paused && t >= paused.until) {
         paused = undefined;
         recent = [];
         if (active) record(active.relayId, 'device', 'Regeln laufen wieder', { type: 'rules-resumed' });
-        onChange();
+        changed();
       }
+      retryPending(t);
       const since = clockChecked;
       clockChecked = t;
       // ohne vorige Prüfung oder nach einem Sprung der Uhr zurück: nichts nachholen
       if (active && since !== undefined && t > since) {
         for (const rule of rulesOf(active.relayId)) {
-          if (rule.trigger.type === 'clock' && clockDue(since, t, rule.trigger.minute, rule.trigger.days)) fire(rule);
+          const trigger = rule.trigger;
+          if (trigger.type !== 'clock' || !clockDue(since, t, trigger.minute, trigger.days)) continue;
+          // hängt es an Verbindung oder Schonzeit, bleibt der Zeitpunkt bis 90 s nach der Uhrzeit vorgemerkt
+          fireOrKeep(rule, lastOccurrence(t, trigger.minute).at + CLOCK_LATE_MS);
         }
       }
       oilTick(t);
     },
     alarm,
-    isOilRig: (relayId, entityId) => data.oilRigs.some((o) => o.relayId === relayId && o.entityId === entityId),
+    isOilRig: (relayId, entityId) => !stopped && !!validRig(relayId, entityId),
     pushAlarm(relayId, rawTitle) {
-      // Pushes anderer Server lösen nichts aus: Regeln und Oil-Rig-Timer gehören zum aktiven Server
+      // Pushes anderer Server lösen nichts aus: Regeln gehören zum aktiven Server
       if (stopped || opts.active()?.relayId !== relayId) return;
+      reconcile();
+      // wie in `activity.ts`: der Name eines gewöhnlichen Smart Alarms (und keines Oil-Rig-Empfängers) macht den
+      // Push sofort zum Alarm; still wird ein Push nie über den Namen
       const title = printable(rawTitle, 60);
-      const hits = opts.devices().filter((d) => d.kind === 'alarm' && (d.pairedName === title || d.name === title));
-      if (hits.length === 0) return alarm(relayId, null);
-      for (const d of hits) alarm(relayId, d.entityId);
+      const named = opts.devices().filter((d) => d.kind === 'alarm' && (d.pairedName === title || d.name === title));
+      if (named.length > 0 && !named.some((d) => rigOf(relayId, d.entityId))) return anyAlarm(relayId, 'push');
+      // Zurückhalten lohnt nur, wenn der Broadcast eines Oil-Rig-Empfängers überhaupt kommen kann
+      const canHold = link.connected() && data.oilRigs.some((o) => o.relayId === relayId);
+      gate.push(relayId, canHold, (quiet) => {
+        if (!quiet && !stopped) anyAlarm(relayId, 'push');
+      });
     },
     team(relayId, members) {
       if (stopped || opts.active()?.relayId !== relayId) return;
@@ -937,12 +1402,15 @@ export function createAutomation(opts: {
         const marker = markers?.find((m) => m.id === trigger.markerId);
         const distance = marker ? nearest(members, marker.x, marker.y) : undefined;
         // ohne Bezugspunkt oder mit unbrauchbarem Stand: nichts tun; der nächste brauchbare Stand zählt neu
-        if (distance === undefined) {
+        if (!marker || distance === undefined) {
           if (!marker) presence.delete(rule.id);
           continue;
         }
-        const step = presenceStep(presence.get(rule.id), t, distance, trigger.radius);
-        presence.set(rule.id, step.state);
+        const old = presence.get(rule.id);
+        // verschobener Marker oder anderer Umkreis: der Stand gilt für einen anderen Ort und wird nur übernommen
+        const same = old && old.x === marker.x && old.y === marker.y && old.radius === trigger.radius;
+        const step = presenceStep(same ? old.state : undefined, t, distance, trigger.radius);
+        presence.set(rule.id, { state: step.state, x: marker.x, y: marker.y, radius: trigger.radius });
         if (step.event === trigger.type) fire(rule);
       }
     },
@@ -950,7 +1418,8 @@ export function createAutomation(opts: {
       if (stopped) return;
       const phase = phases.feed(s);
       if (!phase || opts.active()?.relayId !== s.relayId) return;
-      for (const rule of rulesOf(s.relayId)) if (rule.trigger.type === phase) fire(rule);
+      // der Wechsel selbst zählt; hängt es nur an Verbindung oder Schonzeit, bleibt er 90 s vorgemerkt
+      for (const rule of rulesOf(s.relayId)) if (rule.trigger.type === phase) fireOrKeep(rule, now() + CLOCK_LATE_MS);
     },
   };
 }
