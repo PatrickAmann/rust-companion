@@ -1,6 +1,7 @@
 // RCP-0041: Spieler und Tracker der Desktop-App (Battlemetrics-Modul des Kerns ohne Chat, Token, Gruppen, Verlauf).
 // Eigene Uhr, unechtes Battlemetrics; kein Netz.
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createActivity } from '../apps/desktop/src/main/activity.js';
@@ -20,8 +21,10 @@ import {
   GAP_MS,
   KEEP_DAYS,
   MAX_PLAYERS,
+  PLAUSIBLE_MS,
   POLL_MS,
   SWITCH_MIN_MS,
+  USER_MIN_MS,
   weekStart,
   type Offset,
   type TrackerEvent,
@@ -41,6 +44,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const TOKEN = 'geheim-0123456789-abcdefghij';
+const TOKEN2 = 'geheim-zweiter-token-9876543210';
 const utc: Offset = () => 0;
 
 /** Unechtes Battlemetrics mit einstellbaren Spielern und Fehlern; zählt die Anfragen je Art */
@@ -50,22 +54,26 @@ function fakeBm() {
     players: [] as BmOnlinePlayer[],
     fail: undefined as BattlemetricsError | undefined,
     tokens: [] as string[],
+    /** Hält jede Anfrage an, bis das Versprechen erfüllt ist (späte Antworten) */
+    hold: undefined as Promise<void> | undefined,
   };
   const api = (token: string): Battlemetrics => {
     state.tokens.push(token);
-    const check = () => {
-      if (token !== TOKEN) throw new BattlemetricsError('UNAUTHORIZED', 'Battlemetrics lehnt den Token ab (HTTP 401)');
+    const check = async () => {
+      if (state.hold) await state.hold;
+      if (!token.startsWith('geheim-'))
+        throw new BattlemetricsError('UNAUTHORIZED', 'Battlemetrics lehnt den Token ab (HTTP 401)');
       if (state.fail) throw state.fail;
     };
     return {
       async searchServers(name) {
         calls.search++;
-        check();
+        await check();
         return name.includes('Monthly') ? [{ id: '777', name: 'Monthly EU #2', players: 3, maxPlayers: 100 }] : [];
       },
       async server(id) {
         calls.server++;
-        check();
+        await check();
         if (id !== '777' && id !== '888') throw new BattlemetricsError('NOT_FOUND', 'Battlemetrics kennt das nicht');
         return {
           server: { id, name: `BM ${id}`, players: 0, maxPlayers: 100 },
@@ -74,7 +82,7 @@ function fakeBm() {
       },
       async player(id) {
         calls.player++;
-        check();
+        await check();
         if (id !== '4242') throw new BattlemetricsError('NOT_FOUND', 'Battlemetrics kennt das nicht');
         return { id, name: 'Fern', online: false, lastSeen: T0 - HOUR };
       },
@@ -343,6 +351,11 @@ describe('RCP-0041 Zuordnung', () => {
     expect(await tracker.assign('keine id')).toMatchObject({ ok: false });
     expect(await tracker.assign('https://evil.example/servers/rust/777')).toMatchObject({ ok: false });
     expect(await tracker.assign('999')).toEqual({ ok: false, text: 'Battlemetrics kennt diesen Server nicht.' });
+    // Nacharbeit: zwei Zuordnungen dicht hintereinander sind eine zu viel (keine Anfrage)
+    const servers = bm.calls.server;
+    expect(await tracker.assign('777')).toEqual({ ok: false, text: 'Bitte einen Augenblick warten.' });
+    expect(bm.calls.server).toBe(servers);
+    time.t += USER_MIN_MS;
     expect(await tracker.assign('https://www.battlemetrics.com/servers/rust/777')).toEqual({
       ok: true,
       text: 'Zugeordnet: BM 777 (ID 777)',
@@ -350,6 +363,7 @@ describe('RCP-0041 Zuordnung', () => {
     expect(db.select().from(bmServers).all()).toEqual([{ relayId: 'r1', bmId: '777', name: 'BM 777' }]);
     expect(tracker.state()).toMatchObject({ mapping: { bmId: '777', name: 'BM 777' }, reason: null });
     // ändern
+    time.t += USER_MIN_MS;
     expect(await tracker.assign('888')).toMatchObject({ ok: true });
     expect(tracker.state().mapping).toEqual({ bmId: '888', name: 'BM 888' });
   });
@@ -401,6 +415,10 @@ describe('RCP-0041 Online-Liste und Tracker', () => {
     expect(s.bm.calls.player).toBe(1);
     expect(await s.tracker.track('1001', '')).toEqual({ ok: true, text: 'Getrackt: Anna (Gruppe Allgemein)' });
     expect(await s.tracker.track('1001', '')).toEqual({ ok: false, text: 'Schon getrackt: Anna (Allgemein)' });
+    // Nacharbeit: per ID frühestens alle 2 s eine Anfrage; aus der Online-Liste ohne Wartezeit
+    expect(await s.tracker.track('5555', 'x')).toEqual({ ok: false, text: 'Bitte einen Augenblick warten.' });
+    expect(s.bm.calls.player).toBe(1);
+    s.time.t += USER_MIN_MS;
     expect(await s.tracker.track('5555', 'x')).toEqual({
       ok: false,
       text: 'Battlemetrics kennt diesen Spieler nicht.',
@@ -901,6 +919,9 @@ describe('RCP-0041 Grenzen im Quelltext', () => {
     const src = read('apps/desktop/src/main/tracker.ts');
     const imports = [...src.matchAll(/from '([^']+)'/g)].map((m) => m[1]);
     expect(imports.filter((i) => /map|camera|overview|stats|devices|teamwatch|servers\.js|relay/.test(i!))).toEqual([]);
+    // aus den Rust+-Ports nur die beiden Textfunktionen
+    const ports = [...src.matchAll(/import ([^;]+) from '@rust-companion\/core\/rustplus\/[^']+';/g)].map((m) => m[0]);
+    expect(ports).toEqual(["import { neutral, printable } from '@rust-companion/core/rustplus/ports.js';"]);
     expect(read('apps/desktop/src/renderer/views/TrackerView.tsx')).not.toMatch(/rc\.(map|overview|cameras|stats)\(/);
   });
 
@@ -969,4 +990,365 @@ describe('RCP-0041 Token entfernen während eines Abrufs', () => {
     expect(s.db.select().from(bmObserved).all()).toEqual(rows);
     expect(s.tracker.state()).toMatchObject({ token: false, at: null });
   });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Nacharbeit nach Review (2026-12-11)
+
+describe('RCP-0041 Nacharbeit: Limit und Token', () => {
+  it('[Fund 1] „Limit erreicht“ bei einer Suche pausiert auch den Minuten-Abruf', async () => {
+    const s = await ready();
+    await s.poll();
+    const servers = s.bm.calls.server;
+    s.bm.state.fail = new BattlemetricsError('RATE_LIMITED', 'Limit', 5 * MIN);
+    s.time.t += 5_000;
+    expect(await s.tracker.search('Monthly')).toMatchObject({ ok: false, text: expect.stringContaining('Limit') });
+    s.bm.state.fail = undefined;
+    await s.poll();
+    await s.poll();
+    await s.tracker.tick(true);
+    expect(s.bm.calls.server).toBe(servers);
+    await s.poll(3 * MIN);
+    expect(s.bm.calls.server).toBe(servers + 1);
+  });
+
+  it('[Fund 1] „Limit erreicht“ beim Prüfen eines neuen Tokens: das alte Modul fragt in der Pause nicht weiter', async () => {
+    const s = await ready();
+    await s.poll();
+    const calls = { ...s.bm.calls };
+    s.bm.state.fail = new BattlemetricsError('RATE_LIMITED', 'Limit', 5 * MIN);
+    expect((await s.tracker.setToken(TOKEN2)).ok).toBe(false);
+    s.bm.state.fail = undefined;
+    await s.poll();
+    await s.poll();
+    expect(s.bm.calls).toEqual({ ...calls, search: calls.search + 1 });
+    expect(s.tracker.state().token).toBe(true);
+    await s.poll(4 * MIN);
+    expect(s.bm.calls.server).toBe(calls.server + 1);
+  });
+
+  it('[Fund 6] die Pause endet mit ihrer Frist, nicht erst mit dem nächsten erfolgreichen Abruf; Token-Prüfung beachtet sie', async () => {
+    const s = await ready();
+    s.bm.state.fail = new BattlemetricsError('RATE_LIMITED', 'Limit', 2 * MIN);
+    await s.poll();
+    s.bm.state.fail = undefined;
+    const n = s.bm.calls.search;
+    expect(await s.tracker.setToken(TOKEN2)).toMatchObject({ ok: false, text: expect.stringContaining('Limit') });
+    expect(s.bm.calls.search).toBe(n);
+    s.time.t += 2 * MIN + 1_000;
+    expect(await s.tracker.search('Monthly')).toMatchObject({ ok: true });
+  });
+
+  it('[Fund 2] Entfernen während der Prüfung eines neuen Tokens: die Prüfung speichert nichts mehr', async () => {
+    const s = await ready();
+    let release = () => {};
+    s.bm.state.hold = new Promise<void>((r) => (release = r));
+    const saving = s.tracker.setToken(TOKEN2);
+    expect(s.tracker.removeToken()).toMatchObject({ ok: true });
+    s.bm.state.hold = undefined;
+    release();
+    expect(await saving).toEqual({
+      ok: false,
+      text: 'Der Token wurde inzwischen entfernt und deshalb nicht gespeichert.',
+    });
+    expect(s.tracker.state().token).toBe(false);
+    expect(
+      s.db
+        .select()
+        .from(rustState)
+        .all()
+        .some((x) => x.value.includes('geheim-')),
+    ).toBe(false);
+    const n = s.bm.calls.server;
+    await s.poll();
+    expect(s.bm.calls.server).toBe(n);
+  });
+
+  it('[Fund 2] dasselbe ohne hinterlegten Token: „Entfernen“ bricht die laufende Prüfung ab', async () => {
+    const s = setup();
+    let release = () => {};
+    s.bm.state.hold = new Promise<void>((r) => (release = r));
+    const saving = s.tracker.setToken(TOKEN);
+    expect(s.tracker.removeToken()).toMatchObject({ ok: false });
+    s.bm.state.hold = undefined;
+    release();
+    expect((await saving).ok).toBe(false);
+    expect(s.tracker.state().token).toBe(false);
+  });
+
+  it('[Fund 5] entfernter und ersetzter Token: Zeile gelöscht, kein Klartext in der Datei und im WAL', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'rc-0041-'));
+    try {
+      const file = path.join(dir, 'db.sqlite');
+      const s = setup({ db: openDb(file) });
+      const bytes = (needle: string) =>
+        [file, `${file}-wal`].some((f) => existsSync(f) && readFileSync(f).includes(Buffer.from(needle)));
+      await s.tracker.setToken(TOKEN);
+      expect(bytes(TOKEN)).toBe(true);
+      // ersetzen: der alte Token steht danach nirgends mehr
+      expect(await s.tracker.setToken(TOKEN2)).toMatchObject({ ok: true });
+      expect(bytes(TOKEN)).toBe(false);
+      expect(bytes(TOKEN2)).toBe(true);
+      // der Betrieb läuft weiter (Abruf, Schreiben in dieselbe Datenbank)
+      await s.tracker.assign('777');
+      await s.poll();
+      expect(s.tracker.removeToken()).toMatchObject({ ok: true });
+      expect(
+        s.db
+          .select()
+          .from(rustState)
+          .all()
+          .map((r) => r.key),
+      ).not.toContain('desktopBmToken');
+      expect(bytes(TOKEN2)).toBe(false);
+      expect(bytes('geheim-')).toBe(false);
+      expect(s.db.$client.pragma('secure_delete', { simple: true })).toBe(1);
+      s.db.$client.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('RCP-0041 Nacharbeit: Ruhezustand und verstellte Uhr', () => {
+  const rowsOf = (db: ReturnType<typeof openDb>) =>
+    db
+      .select()
+      .from(bmObserved)
+      .all()
+      .map((r) => [r.online ? 'on' : 'off', r.start - T0, r.end - T0]);
+
+  async function tracked() {
+    const s = await ready();
+    s.bm.state.players = [p('1001', 'Anna', 10), p('1002', 'Bert', 10)];
+    await s.poll(); // + 1 min
+    await s.tracker.track('1001', 'G');
+    await s.tracker.track('1002', 'G');
+    await s.poll(); // + 2 min
+    await s.poll(); // + 3 min
+    return s;
+  }
+
+  it('[Fund 3] nach einer Lücke über 5 Minuten (Ruhezustand) wird der Stand nur übernommen: keine Flut von Meldungen', async () => {
+    const s = await tracked();
+    // der PC schläft 8 Stunden; inzwischen sind beide gegangen
+    s.bm.state.players = [];
+    s.time.t += 8 * HOUR;
+    await s.tracker.tick();
+    expect(s.events).toEqual([]);
+    expect(s.tracker.state().groups[0]!.members.map((m) => m.online)).toEqual([false, false]);
+    // danach wieder normal
+    s.bm.state.players = [p('1001', 'Anna', 0, s.time.t + POLL_MS)];
+    await s.poll();
+    expect(s.events.map((e) => e.text)).toEqual(['Login: Anna (G)']);
+    // eine Lücke bis 5 Minuten (ein, zwei verpasste Abrufe) meldet weiter
+    s.bm.state.players = [];
+    await s.poll(GAP_MS);
+    expect(s.events.map((e) => e.type)).toEqual(['login', 'logout']);
+  });
+
+  it('[Fund 4] vorgestellte Uhr beim Start oder im Lauf löscht den Verlauf nicht', async () => {
+    const s = await tracked();
+    s.db
+      .insert(bmObserved)
+      .values({ bmId: '777', bmPlayerId: '1001', online: true, start: T0 - 80 * DAY, end: T0 - 80 * DAY + HOUR })
+      .run();
+    const before = rowsOf(s.db);
+    expect(before).toHaveLength(3);
+    // Start mit einer Uhr, die 400 Tage vorgeht
+    const far = setup({ db: s.db, start: s.time.t + 400 * DAY });
+    expect(rowsOf(s.db)).toEqual(before);
+    far.bm.state.players = [p('1001', 'Anna', 10, far.time.t)];
+    await far.tracker.tick();
+    far.time.t += DAY + MIN;
+    await far.tracker.tick();
+    expect(rowsOf(s.db).slice(0, 3)).toEqual(before);
+    // im Lauf: die Uhr springt weiter als `PLAUSIBLE_MS`
+    s.time.t += PLAUSIBLE_MS + 91 * DAY;
+    await s.tracker.tick();
+    expect(rowsOf(s.db).slice(0, 3)).toEqual(before);
+
+    // wieder mit richtiger Uhr: die Beobachtung geht weiter, Abschnitte aus der „Zukunft“ zählen nicht mit
+    const real = setup({ db: s.db, start: T0 + HOUR });
+    real.bm.state.players = [p('1001', 'Anna', 10, T0 + HOUR)];
+    await real.tracker.tick();
+    await real.poll();
+    expect(rowsOf(s.db).filter((r) => r[1] === HOUR)).toEqual([
+      ['on', HOUR, HOUR + MIN],
+      ['off', HOUR, HOUR + MIN],
+    ]);
+    expect(real.tracker.history('1001')).toMatchObject({ onlineMs: HOUR + 2 * MIN, observedMs: HOUR + 2 * MIN });
+    // und die Aufbewahrung greift mit der richtigen Uhr wieder
+    real.time.t += 11 * DAY;
+    await real.tracker.tick();
+    expect(rowsOf(s.db).some((r) => r[1] === -80 * DAY)).toBe(false);
+    expect(rowsOf(s.db).some((r) => r[1] === 2 * MIN)).toBe(true);
+  });
+
+  it('[Fund 4] ein langer Ruhezustand bis 7 Tage gilt als glaubwürdig: die Aufbewahrung läuft', async () => {
+    const s = await tracked();
+    s.db
+      .insert(bmObserved)
+      .values({ bmId: '777', bmPlayerId: '1001', online: true, start: T0 - 89 * DAY, end: T0 - 88 * DAY })
+      .run();
+    s.time.t += 6 * DAY;
+    await s.tracker.tick();
+    expect(rowsOf(s.db).some((r) => r[1] === -89 * DAY)).toBe(false);
+  });
+
+  it('[Fund 4] zurückgestellte Uhr: der Abschnitt wird bei jetzt gekappt und läuft weiter, der Takt bleibt nicht stehen', async () => {
+    const s = await tracked();
+    await s.poll(); // + 4 min
+    await s.poll(); // + 5 min
+    expect(rowsOf(s.db)).toEqual([
+      ['on', 2 * MIN, 5 * MIN],
+      ['on', 2 * MIN, 5 * MIN],
+    ]);
+    const n = s.bm.calls.server;
+    s.time.t = T0 + 3 * MIN + 30_000;
+    await s.tracker.tick();
+    expect(s.bm.calls.server).toBe(n + 1);
+    expect(rowsOf(s.db)).toEqual([
+      ['on', 2 * MIN, 3 * MIN + 30_000],
+      ['on', 2 * MIN, 3 * MIN + 30_000],
+    ]);
+    await s.poll();
+    expect(rowsOf(s.db)[0]).toEqual(['on', 2 * MIN, 4 * MIN + 30_000]);
+    // Nutzeraktionen sind nach dem Zurückstellen nicht gesperrt
+    expect(await s.tracker.search('Monthly')).toMatchObject({ ok: true });
+  });
+});
+
+describe('RCP-0041 Nacharbeit: fehlende Fälle', () => {
+  it('[Review] späte Antwort nach `stop()` und nach dem Schließen der Datenbank wirft nicht nach außen', async () => {
+    const s = await ready();
+    s.bm.state.players = [p('1001', 'Anna', 10)];
+    await s.poll();
+    await s.tracker.track('1001', 'G');
+    let release = () => {};
+    s.bm.state.hold = new Promise<void>((r) => (release = r));
+    s.time.t += POLL_MS;
+    const running = s.tracker.tick();
+    s.tracker.stop();
+    s.db.$client.close();
+    release();
+    await expect(running).resolves.toBeUndefined();
+    expect(s.events).toEqual([]);
+    // auch die Aufrufe der Brücke nach dem Beenden lösen keine Anfrage aus
+    const n = s.bm.calls.server;
+    await s.tracker.tick(true);
+    expect(s.bm.calls.server).toBe(n);
+  });
+
+  it('[Review] Relog innerhalb eines Abruf-Intervalls: Logout und Login gemeldet, der Abschnitt bleibt einer', async () => {
+    const s = await ready();
+    s.bm.state.players = [p('1001', 'Anna', 30)];
+    await s.poll();
+    await s.tracker.track('1001', 'G');
+    await s.poll();
+    s.bm.state.players = [{ id: '1001', name: 'Anna', sessionStart: s.time.t + POLL_MS - 20_000 }];
+    await s.poll();
+    expect(s.events.map((e) => e.type)).toEqual(['logout', 'login']);
+    expect(s.db.select().from(bmObserved).all()).toMatchObject([
+      { online: true, start: T0 + 2 * MIN, end: T0 + 3 * MIN },
+    ]);
+  });
+
+  it('[Review] Login mit Sitzungsbeginn vor oder genau am Ende des letzten Abschnitts: gezählt wird ab dem Abruf', async () => {
+    for (const back of [0, 30 * MIN]) {
+      const s = await ready();
+      await s.poll(); // + 1 min
+      s.time.t += USER_MIN_MS;
+      await s.tracker.track('https://www.battlemetrics.com/players/4242', 'G');
+      await s.poll(); // offline beobachtet
+      await s.poll();
+      const lastEnd = s.time.t;
+      s.bm.state.players = [{ id: '4242', name: 'Fern', sessionStart: lastEnd - back }];
+      await s.poll();
+      const rows = s.db.select().from(bmObserved).all();
+      expect(rows.map((r) => [r.online, r.start, r.end])).toEqual([
+        [false, lastEnd - POLL_MS, lastEnd + POLL_MS],
+        [true, lastEnd + POLL_MS, lastEnd + POLL_MS],
+      ]);
+    }
+  });
+
+  it('[Review] Gruppenname mit „<@“ und mit genau 32 Zeichen', async () => {
+    const s = await ready();
+    s.bm.state.players = [p('1001', 'Anna', 30), p('1002', 'Bert', 20)];
+    await s.poll();
+    expect(await s.tracker.track('1001', 'Clan <@everyone>')).toMatchObject({ ok: true });
+    const group = s.tracker.state().groups[0]!;
+    // wie im Bot abgelegt: die Erwähnung ist entschärft
+    expect(group.name).toBe('Clan <​@everyone>');
+    expect(group.key).toBe('clan <​@everyone>');
+    // derselbe Name trifft dieselbe Gruppe; Verschieben, Umbenennen und Entfernen arbeiten mit ihrem Schlüssel
+    expect(await s.tracker.track('1002', 'clan <@EVERYONE>')).toMatchObject({ ok: true });
+    expect(s.tracker.state().groups).toHaveLength(1);
+    const long = 'G'.repeat(32);
+    expect(s.tracker.move('1002', group.key, long)).toEqual({ ok: true });
+    expect(s.tracker.state().groups.map((g) => g.name)).toEqual(['Clan <​@everyone>', long]);
+    expect(s.tracker.renameGroup(long.toLowerCase(), 'Neu <@x>')).toEqual({ ok: true });
+    expect(s.tracker.move('1001', group.key, 'neu <@X>')).toEqual({ ok: true });
+    expect(s.tracker.state().groups.map((g) => [g.name, g.members.length])).toEqual([['Neu <​@x>', 2]]);
+    expect(s.tracker.removeGroup('neu <​@x>')).toMatchObject({ ok: true });
+    s.bm.state.players = [p('1001', 'Anna', 30)];
+    await s.poll();
+    expect(await s.tracker.track('1001', long)).toEqual({ ok: true, text: `Getrackt: Anna (Gruppe ${long})` });
+    expect(await s.tracker.track('1001', `${long}x`)).toMatchObject({ ok: false });
+  });
+
+  it('[Review Tempo] 300 Spieler online, 50 getrackt, 90 000 Abschnitte: die Ansicht fragt den Verlauf nur nach einem Abruf neu ab', async () => {
+    const s = await ready();
+    s.db
+      .insert(bmTracked)
+      .values(
+        Array.from({ length: 50 }, (_, i) => ({
+          bmPlayerId: String(300_000 + i),
+          groupKey: `g${i % 5}`,
+          groupName: `G${i % 5}`,
+          name: `S${i}`,
+        })),
+      )
+      .run();
+    const insert = s.db.$client.prepare(
+      'insert into bm_observed (bm_id, bm_player_id, online, start, end) values (?, ?, ?, ?, ?)',
+    );
+    s.db.$client.transaction(() => {
+      // je Spieler 1800 Abschnitte von je 70 Minuten über die letzten 88 Tage
+      for (let i = 0; i < 50; i++) {
+        for (let k = 0; k < 1800; k++) {
+          const start = T0 - 88 * DAY + k * 70 * MIN;
+          insert.run('777', String(300_000 + i), k % 2, start, start + 70 * MIN);
+        }
+      }
+    })();
+    s.bm.state.players = Array.from({ length: 300 }, (_, i) => p(String(300_000 + i), `Spieler ${i}`, i + 1));
+    await s.poll(DAY / 2);
+    const time = (fn: () => unknown) => {
+      const t0 = performance.now();
+      fn();
+      return performance.now() - t0;
+    };
+    const first = time(() => s.tracker.state());
+    const state = s.tracker.state();
+    expect(state.online).toHaveLength(300);
+    expect(state.groups.flatMap((g) => g.members)).toHaveLength(50);
+    expect(state.groups[0]!.members[0]!.weekMs).toBeGreaterThan(0);
+    const cached = time(() => {
+      for (let i = 0; i < 20; i++) s.tracker.state();
+    });
+    const history = time(() => s.tracker.history('300000'));
+    // RC_TEST_TIMINGS=<datei> schreibt die gemessenen Zeiten (ms) dorthin
+    if (process.env.RC_TEST_TIMINGS) {
+      writeFileSync(process.env.RC_TEST_TIMINGS, JSON.stringify({ first, cached: cached / 20, history }));
+    }
+    // grobe Schranken (gemessen: siehe Spec); die gemerkten Wochenwerte machen den Aufruf deutlich billiger
+    expect(cached / 20).toBeLessThan(50);
+    expect(history).toBeLessThan(500);
+    // ein neuer Abruf macht die gemerkten Werte ungültig
+    const week = state.groups[0]!.members[0]!.weekMs;
+    await s.poll();
+    expect(s.tracker.state().groups[0]!.members[0]!.weekMs).toBe(week + POLL_MS);
+  }, 30_000);
 });

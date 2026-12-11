@@ -1,13 +1,13 @@
 // Spieler und Tracker der App (RCP-0041): das Battlemetrics-Modul des Kerns (`createBm`) ohne Chat, dazu Token,
 // Gruppen und der Verlauf getrackter Spieler aus den eigenen Abrufen. Nur öffentliche Daten der offiziellen API mit
 // dem Token des Nutzers; nichts davon wird mit Rust+-Daten (Positionen, Karte, Kameras) verknüpft.
-import { and, asc, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, lt, lte, sql } from 'drizzle-orm';
 import { parseBmPlayerRef, parseBmServerRef } from '@rust-companion/core/battlemetrics/api.js';
 import { BattlemetricsError, type Battlemetrics } from '@rust-companion/core/battlemetrics/ports.js';
 import { createBm, NO_MAPPING, type BmModule, type BmSnapshot } from '@rust-companion/core/bm.js';
 import type { ChatPort } from '@rust-companion/core/chat.js';
 import type { Db } from '@rust-companion/core/db/index.js';
-import { bmObserved, bmServers, bmTracked } from '@rust-companion/core/db/schema.js';
+import { bmObserved, bmServers, bmTracked, rustState } from '@rust-companion/core/db/schema.js';
 import type { Log } from '@rust-companion/core/log.js';
 import { neutral, printable } from '@rust-companion/core/rustplus/ports.js';
 import type {
@@ -40,11 +40,18 @@ export const BM_TOKEN_URL = 'https://www.battlemetrics.com/developers';
 const TOKEN_KEY = 'desktopBmToken';
 /** Druckbare ASCII-Zeichen ohne Leerzeichen: so kann der Token nichts in die Kopfzeile der Anfrage schmuggeln */
 const TOKEN_RE = /^[\x21-\x7e]{20,4000}$/;
-const SEARCH_MIN_MS = 2_000;
+/** Mindestabstand zwischen zwei gleichen Anfragen auf Nutzeraktion (Suche, Zuordnen, Tracken per ID) */
+export const USER_MIN_MS = 2_000;
+/**
+ * So weit darf die Uhr seit der letzten bekannten Zeit (letzte Beobachtung, letzter Takt) vorgerückt sein, damit die
+ * Aufbewahrung löscht. Springt sie weiter (verstellte Uhr, sehr langer Ruhezustand), löscht dieser Lauf nichts.
+ */
+export const PLAUSIBLE_MS = 7 * 24 * 3_600_000;
 const DEFAULT_GROUP = 'Allgemein';
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const LIMITED = 'Battlemetrics: Limit erreicht. Bitte später erneut versuchen.';
+const WAIT = 'Bitte einen Augenblick warten.';
 const OFF = 'Kein Battlemetrics-Token hinterlegt.';
 
 type Interval = { online: boolean; start: number; end: number };
@@ -185,9 +192,62 @@ export function createTracker(opts: {
   let lastPoll = -Infinity;
   let lastRelay: string | undefined;
   let lastSearch = -Infinity;
+  let lastAssign = -Infinity;
+  let lastTrack = -Infinity;
   let lastPrune = -Infinity;
-  /** Eigene Pause nach „Limit erreicht“ bei einer Anfrage auf Nutzeraktion */
+  /** Pause nach „Limit erreicht“, gleich bei welcher Anfrage (Abruf, Suche, Token-Prüfung): solange fragt die App nichts */
   let pausedUntil = 0;
+  /** Der letzte Abruf kam nach einer Lücke über `GAP_MS` (Ruhezustand, Ausfall): seine Meldungen entfallen */
+  let muted = false;
+  /** Zählt Änderungen an `bm_observed`; die Wochenwerte der Ansicht werden nur danach neu gerechnet */
+  let version = 0;
+  let weekCache: { key: string; lastLogin: Map<string, number>; weekMs: Map<string, number> } | undefined;
+  /** Letzte Zeit, der die App traut: größtes Ende einer Beobachtung, danach in Schritten bis `PLAUSIBLE_MS` */
+  let trusted: number | null =
+    db
+      .select({ end: sql<number | null>`max(${bmObserved.end})` })
+      .from(bmObserved)
+      .get()?.end ?? null;
+  /** Ist `t` eine glaubwürdige Zeit? Rückt die bekannte Zeit dann vor. */
+  function plausible(t: number): boolean {
+    if (trusted !== null && t > trusted + PLAUSIBLE_MS) return false;
+    trusted = Math.max(trusted ?? t, t);
+    return true;
+  }
+  try {
+    // gelöschte und überschriebene Werte (der Token) nullt SQLite auf dieser Verbindung, statt sie nur freizugeben
+    db.$client.pragma('secure_delete = ON');
+  } catch (e) {
+    log('bm', `secure_delete nicht gesetzt: ${e instanceof Error ? e.name : 'Fehler'}`);
+  }
+  /** Leert das WAL: dort stünden sonst ältere Fassungen der Seite mit dem Token */
+  function scrub(): void {
+    try {
+      db.$client.pragma('wal_checkpoint(TRUNCATE)');
+    } catch (e) {
+      log('bm', `WAL nicht geleert: ${e instanceof Error ? e.name : 'Fehler'}`);
+    }
+  }
+  /** Zugang zur API, der sich bei jeder Anfrage (auch denen des Kerns) die Pause nach „Limit erreicht“ merkt */
+  function guarded(inner: Battlemetrics): Battlemetrics {
+    const watch =
+      <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+      async (...args: A): Promise<R> => {
+        try {
+          return await call(...args);
+        } catch (e) {
+          if (e instanceof BattlemetricsError && e.code === 'RATE_LIMITED') {
+            pausedUntil = Math.max(pausedUntil, now() + (e.retryAfterMs ?? POLL_MS));
+          }
+          throw e;
+        }
+      };
+    return {
+      searchServers: watch((name) => inner.searchServers(name)),
+      server: watch((id) => inner.server(id)),
+      player: watch((id, serverId) => inner.player(id, serverId)),
+    };
+  }
 
   const token = (): string => {
     const raw = store.read<unknown>(TOKEN_KEY, '');
@@ -210,7 +270,7 @@ export function createTracker(opts: {
     ({
       send: async (_channel: number, text: string) => {
         const relayId = snapshot?.relayId;
-        if (stopped || mine !== generation || !relayId) return 0;
+        if (stopped || mine !== generation || muted || !relayId) return 0;
         const type = text.startsWith('Login:') ? 'login' : text.startsWith('Logout:') ? 'logout' : 'rename';
         opts.onEvent({ relayId, type, text });
         return 0;
@@ -228,12 +288,16 @@ export function createTracker(opts: {
         const last = tx
           .select()
           .from(bmObserved)
-          .where(and(eq(bmObserved.bmPlayerId, id), eq(bmObserved.bmId, s.bmId)))
+          // Abschnitte, die erst nach jetzt beginnen (die Uhr stand einmal vor), bleiben außen vor
+          .where(and(eq(bmObserved.bmPlayerId, id), eq(bmObserved.bmId, s.bmId), lte(bmObserved.start, s.at)))
           .orderBy(sql`${bmObserved.end} desc, ${bmObserved.id} desc`)
           .limit(1)
           .get();
-        // verstellte Uhr: nichts schreiben, bis die Zeit den letzten Abschnitt überholt hat
-        if (last && s.at < last.end) continue;
+        // zurückgestellte Uhr: den Abschnitt bei jetzt kappen und von hier weiterschreiben
+        if (last && last.end > s.at) {
+          tx.update(bmObserved).set({ end: s.at }).where(eq(bmObserved.id, last.id)).run();
+          last.end = s.at;
+        }
         const joined = last !== undefined && s.at - last.end <= GAP_MS;
         if (joined && last.online === online) {
           tx.update(bmObserved).set({ end: s.at }).where(eq(bmObserved.id, last.id)).run();
@@ -248,13 +312,15 @@ export function createTracker(opts: {
         tx.insert(bmObserved).values({ bmId: s.bmId, bmPlayerId: id, online, start, end: s.at }).run();
       }
     });
+    version++;
   }
 
   function build(secret: string): void {
     const make = opts.api;
     if (!make) return;
-    port = make(secret);
+    port = guarded(make(secret));
     snapshot = undefined;
+    muted = false;
     const mine = ++generation;
     module = createBm({
       db,
@@ -268,6 +334,9 @@ export function createTracker(opts: {
       log,
       onSnapshot(s) {
         if (stopped || mine !== generation) return;
+        // der Kern vergleicht mit seinem alten Stand im Speicher: nach einer langen Lücke wäre das eine Flut
+        const prev = snapshot;
+        muted = prev !== undefined && prev.relayId === s.relayId && prev.bmId === s.bmId && s.at - prev.at > GAP_MS;
         snapshot = s;
         try {
           record(s);
@@ -280,16 +349,19 @@ export function createTracker(opts: {
 
   function prune(): void {
     const t = now();
-    if (t - lastPrune < DAY) return;
+    // nur bei glaubwürdiger Zeit: eine vorgestellte Uhr würde sonst den ganzen Verlauf löschen
+    if (t - lastPrune < DAY || !plausible(t)) return;
     lastPrune = t;
     db.delete(bmObserved)
       .where(lt(bmObserved.end, t - KEEP_DAYS * DAY))
       .run();
+    version++;
   }
 
   /** Löscht den Verlauf von Spielern, die in keiner Gruppe mehr stehen */
   function dropOrphans(): void {
     db.run(sql`delete from bm_observed where bm_player_id not in (select bm_player_id from bm_tracked)`);
+    version++;
   }
 
   /** Stand des Kerns für den aktiven Server; `undefined` ohne Abruf oder nach geänderter Zuordnung */
@@ -306,16 +378,17 @@ export function createTracker(opts: {
     return text;
   }
 
-  const limited = () => now() < pausedUntil || module?.listReason() === 'Limit erreicht';
+  /** Kam die letzte gleiche Anfrage vor weniger als `USER_MIN_MS`? (Eine zurückgestellte Uhr sperrt nicht.) */
+  const tooSoon = (last: number) => now() >= last && now() - last < USER_MIN_MS;
 
-  /** Text für einen Fehler der API; merkt sich die Pause bei „Limit erreicht“ */
+  /** Läuft die Pause nach „Limit erreicht“? Gilt gleich für Abruf, Token-Prüfung und jede Nutzeraktion. */
+  const limited = () => now() < pausedUntil;
+
+  /** Text für einen Fehler der API (die Pause bei „Limit erreicht“ merkt sich `guarded`) */
   function failure(e: unknown): string {
     if (!(e instanceof BattlemetricsError)) return 'Die Anfrage an Battlemetrics ist fehlgeschlagen.';
     if (e.code === 'UNAUTHORIZED') return 'Battlemetrics lehnt den Token ab.';
-    if (e.code === 'RATE_LIMITED') {
-      pausedUntil = now() + (e.retryAfterMs ?? POLL_MS);
-      return LIMITED;
-    }
+    if (e.code === 'RATE_LIMITED') return LIMITED;
     if (e.code === 'NOT_FOUND') return 'Battlemetrics kennt das nicht.';
     return 'Battlemetrics ist nicht erreichbar. Bitte später erneut versuchen.';
   }
@@ -325,14 +398,17 @@ export function createTracker(opts: {
     if (all.length === 0) return [];
     const t = now();
     const here = new Map(s?.players.map((p) => [p.id, p]));
-    const lastLogin = new Map<string, number>();
-    const weekMs = new Map<string, number>();
-    if (mapping) {
-      const from = weekStart(t, offset);
+    let lastLogin = new Map<string, number>();
+    let weekMs = new Map<string, number>();
+    const from = weekStart(t, offset);
+    // die beiden Abfragen laufen nur nach einer Änderung am Verlauf (je Abruf einmal), nicht je Aufruf der Ansicht
+    const key = mapping ? `${mapping.bmId}:${from}:${version}` : '';
+    if (mapping && weekCache?.key === key) ({ lastLogin, weekMs } = weekCache);
+    else if (mapping) {
       const logins = db
         .select({ id: bmObserved.bmPlayerId, at: sql<number>`max(${bmObserved.start})` })
         .from(bmObserved)
-        .where(and(eq(bmObserved.bmId, mapping.bmId), eq(bmObserved.online, true)))
+        .where(and(eq(bmObserved.bmId, mapping.bmId), eq(bmObserved.online, true), lte(bmObserved.start, t)))
         .groupBy(bmObserved.bmPlayerId)
         .all();
       for (const l of logins) lastLogin.set(l.id, l.at);
@@ -345,6 +421,7 @@ export function createTracker(opts: {
         const ms = Math.min(w.end, t) - Math.max(w.start, from);
         if (ms > 0) weekMs.set(w.bmPlayerId, (weekMs.get(w.bmPlayerId) ?? 0) + ms);
       }
+      weekCache = { key, lastLogin, weekMs };
     }
     const keys = [...new Set(all.map((r) => r.groupKey))];
     return keys.map((key) => {
@@ -373,8 +450,12 @@ export function createTracker(opts: {
     const server = active();
     if (stopped || !module || !server) return;
     const t = now();
+    plausible(t);
+    // Pause nach „Limit erreicht“, auch wenn eine Suche oder die Token-Prüfung sie ausgelöst hat
+    if (t < pausedUntil) return;
     const wait = server.relayId !== lastRelay ? SWITCH_MIN_MS : POLL_MS;
-    if (!force && t - lastPoll < wait) return;
+    // `t < lastPoll`: die Uhr wurde zurückgestellt; dann nicht bis zur alten Zeit warten
+    if (!force && t >= lastPoll && t - lastPoll < wait) return;
     lastPoll = t;
     lastRelay = server.relayId;
     try {
@@ -446,11 +527,13 @@ export function createTracker(opts: {
         return bad('Das ist kein Token: 20 bis 4000 Zeichen ohne Leerzeichen, so wie Battlemetrics ihn anzeigt.');
       }
       if (busy) return bad('Eine Prüfung läuft bereits.');
-      if (now() < pausedUntil) return bad(LIMITED);
+      if (limited()) return bad(LIMITED);
       busy = true;
+      // entfernt oder ersetzt jemand den Token, während die Prüfung läuft, gilt ihr Ergebnis nicht mehr
+      const before = generation;
       try {
         // eine Anfrage: lehnt Battlemetrics sie nicht ab, gilt der Token
-        await make(next).searchServers(active()?.name ?? 'Rust');
+        await guarded(make(next)).searchServers(active()?.name ?? 'Rust');
       } catch (e) {
         if (!(e instanceof BattlemetricsError && e.code === 'NOT_FOUND')) {
           const text = failure(e);
@@ -465,7 +548,10 @@ export function createTracker(opts: {
         busy = false;
       }
       if (stopped) return bad('Die App wird beendet.');
+      if (generation !== before) return bad('Der Token wurde inzwischen entfernt und deshalb nicht gespeichert.');
       store.write(TOKEN_KEY, next);
+      // ein ersetzter Token soll nicht im WAL stehen bleiben
+      scrub();
       build(next);
       lastPoll = -Infinity;
       log('bm', 'Token hinterlegt');
@@ -474,9 +560,12 @@ export function createTracker(opts: {
     },
 
     removeToken() {
-      if (!module && !token()) return bad(OFF);
-      store.write(TOKEN_KEY, '');
+      // auch ohne hinterlegten Token: eine laufende Prüfung speichert danach nichts mehr
       generation++;
+      if (!module && !token()) return bad(OFF);
+      // die Zeile löschen (nicht nur leeren) und das WAL leeren, damit der Klartext nicht in der Datei bleibt
+      db.delete(rustState).where(eq(rustState.key, TOKEN_KEY)).run();
+      scrub();
       module = undefined;
       port = undefined;
       snapshot = undefined;
@@ -490,7 +579,7 @@ export function createTracker(opts: {
       if (query.length < 3) return bad('Bitte mindestens 3 Zeichen eingeben.');
       if (limited()) return bad(LIMITED);
       const t = now();
-      if (t - lastSearch < SEARCH_MIN_MS) return bad('Bitte einen Augenblick warten.');
+      if (tooSoon(lastSearch)) return bad(WAIT);
       lastSearch = t;
       try {
         const found = await port.searchServers(query);
@@ -514,6 +603,8 @@ export function createTracker(opts: {
       if (!id || id.length > 12)
         return bad('Das ist keine Battlemetrics-Server-ID und keine Adresse …/servers/rust/<ID>.');
       if (limited()) return bad(LIMITED);
+      if (tooSoon(lastAssign)) return bad(WAIT);
+      lastAssign = now();
       const text = await module.bm('desktop', id);
       if (text.startsWith('zugeordnet:')) return done(upper(text));
       onChange();
@@ -539,6 +630,8 @@ export function createTracker(opts: {
       if (index >= 0) text = await module.track(`${index + 1} "${group}"`);
       else {
         if (limited()) return bad(LIMITED);
+        if (tooSoon(lastTrack)) return bad(WAIT);
+        lastTrack = now();
         text = await module.track(`https://www.battlemetrics.com/players/${id} "${group}"`);
       }
       if (text.startsWith('getrackt:')) return done(upper(text));
@@ -633,6 +726,7 @@ export function createTracker(opts: {
             .run();
         }
       });
+      version++;
       onChange();
       return true;
     },

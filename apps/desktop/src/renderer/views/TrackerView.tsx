@@ -12,7 +12,7 @@ import {
   IconUserPlus,
   IconUsersGroup,
 } from '@tabler/icons-react';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type {
   ActionResult,
   BmSearchResult,
@@ -25,6 +25,8 @@ import { useNow, when } from '../alarms.js';
 import { duration, Notice, SkelLines, STAMP } from '../ui.js';
 
 const POLL_MS = 10_000;
+/** Meldet der Hauptprozess Änderungen dicht hintereinander, lädt die Ansicht frühestens so oft neu */
+const RELOAD_MIN_MS = 5_000;
 const ONLINE_SHOWN = 100;
 const GROUP_MAX = 32;
 const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
@@ -34,16 +36,29 @@ const CELL_MIN_MS = 10 * 60_000;
 /** Letzter Stand des Hauptprozesses: bei `rc:changed` und alle 10 s (löst keine Anfrage an Battlemetrics aus) */
 function useTracker(): { data: TrackerState | undefined; reload: () => void } {
   const [data, setData] = useState<TrackerState>();
+  const last = useRef(0);
   const load = useCallback(() => {
+    last.current = Date.now();
     window.rc.tracker().then(setData, () => undefined);
   }, []);
   useEffect(() => {
     load();
-    const off = window.rc.onChanged(load);
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    // `rc:changed` kommt von allen Modulen der App: gedrosselt nachladen, die letzte Meldung geht nicht verloren
+    const off = window.rc.onChanged(() => {
+      if (pending !== undefined) return;
+      const wait = RELOAD_MIN_MS - (Date.now() - last.current);
+      if (wait <= 0) return load();
+      pending = setTimeout(() => {
+        pending = undefined;
+        load();
+      }, wait);
+    });
     const timer = setInterval(load, POLL_MS);
     return () => {
       off();
       clearInterval(timer);
+      clearTimeout(pending);
     };
   }, [load]);
   return { data, reload: load };

@@ -208,7 +208,13 @@ function Battlemetrics() {
             </button>
             {has && confirm ? (
               <>
-                <button type="button" className="btn sm danger" data-testid="bm-token-remove-confirm" onClick={remove}>
+                <button
+                  type="button"
+                  className="btn sm danger"
+                  disabled={busy}
+                  data-testid="bm-token-remove-confirm"
+                  onClick={remove}
+                >
                   Wirklich entfernen
                 </button>
                 <button type="button" className="btn sm" onClick={() => setConfirm(false)}>
@@ -216,7 +222,13 @@ function Battlemetrics() {
                 </button>
               </>
             ) : has ? (
-              <button type="button" className="btn sm" data-testid="bm-token-remove" onClick={() => setConfirm(true)}>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={busy}
+                data-testid="bm-token-remove"
+                onClick={() => setConfirm(true)}
+              >
                 Token entfernen
               </button>
             ) : null}
