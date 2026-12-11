@@ -65,6 +65,30 @@ export type RustDirPickResult =
 export type FightsPeriod = 'wipe' | 'today' | 'session';
 export const FIGHTS_PERIODS: readonly FightsPeriod[] = ['wipe', 'today', 'session'];
 
+/** Umschalter der Ansicht „Kämpfe“ (RCP-0050): andere Spieler, Fallen/Tiere/NPCs/Feuer, beides */
+export type FightsScope = 'players' | 'env' | 'all';
+export const FIGHTS_SCOPES: readonly FightsScope[] = ['players', 'env', 'all'];
+
+/** Kategorie einer Umweltquelle (RCP-0050) */
+export type FightEnvCategory = 'trap' | 'animal' | 'npc' | 'fire' | 'other';
+
+/** Umweltquelle: technische Bezeichnung des Spiels, lesbarer Name, Kategorie */
+export interface FightSource {
+  id: string;
+  label: string;
+  category: FightEnvCategory;
+}
+
+/**
+ * Zuweisung von Hand an einem Kampf (RCP-0050). `active`: der Name gilt; `uncertain`: er gilt, aber die Kennung gehörte
+ * vorher oder später laut Todesmeldung jemand anderem; `suspended`: ausgesetzt (Kampf liegt jenseits eines
+ * Widerspruchs); `overridden`: eine Todesmeldung nennt hier einen anderen Spieler; `confirmed`: sie nennt denselben
+ */
+export interface FightAssignmentMark {
+  name: string;
+  state: 'active' | 'uncertain' | 'suspended' | 'overridden' | 'confirmed';
+}
+
 /** Trefferzonen, wie die Ansicht sie zusammenfasst */
 export type FightZoneId = 'head' | 'chest' | 'arm' | 'stomach' | 'leg' | 'other';
 
@@ -95,8 +119,19 @@ export interface FightSummary {
   opponent: string;
   /** Verweis in die Gegnerliste; `null` bei einem Tod ohne Spieler */
   opponentKey: string | null;
-  /** Woher der Name stammt: Todesmeldung dieses Kampfes, eines anderen Todes, oder kein Name */
-  named: 'death' | 'earlier' | null;
+  /**
+   * Woher der Name stammt: Todesmeldung dieses Kampfes, eines anderen Todes derselben Verbindung, einer stabilen
+   * Kennung im Wipe (RCP-0050), von Hand zugewiesen (RCP-0050), oder kein Name
+   */
+  named: 'death' | 'earlier' | 'stable' | 'assigned' | null;
+  /** Gegenseite: Spieler, Umweltquelle (RCP-0050) oder keine (Tod ohne erkannte Ursache) */
+  kind: 'player' | 'env' | 'none';
+  /** Umweltquelle (nur `kind` `env`) */
+  source: FightSource | null;
+  /** Zuweisung von Hand für die Kennung dieses Kampfes, falls es eine gibt */
+  assignment: FightAssignmentMark | null;
+  /** „Zuweisen …“ ist möglich (unbekannter oder von Hand benannter Spieler) */
+  canAssign: boolean;
   /** Getötete Gegner in diesem Kampf (in aller Regel 0 oder 1) */
   kills: number;
   death: boolean;
@@ -140,6 +175,41 @@ export interface FightOpponent {
   /** Letzte Begegnung, ms seit Epoche */
   lastAt: number;
   canTrack: boolean;
+  /** Name von Hand zugewiesen (RCP-0050) */
+  assigned: boolean;
+  /** Eine Zuweisung dieser Zeile ist unsicher oder teilweise ausgesetzt (Widerspruch) */
+  uncertain: boolean;
+  /** „Zuweisen …“ ist möglich */
+  canAssign: boolean;
+  /** Die Zeile gilt für eine stabile Kennung (RCP-0050) */
+  stable: boolean;
+}
+
+/** Eine Umweltquelle in der Auswertung „Umwelt“ (RCP-0050) */
+export interface FightSourceRow extends FightSource {
+  /** Schaden durch die Quelle / an der Quelle */
+  taken: number;
+  dealt: number;
+  /** Tode durch sie, von mir erlegt */
+  deaths: number;
+  kills: number;
+  hitsIn: number;
+  hitsOut: number;
+  lastAt: number;
+}
+
+/** Was die App über die Kennungen `player_<Zahl>` dieses Servers im laufenden Wipe weiß (RCP-0050) */
+export interface FightIdsInfo {
+  /** Belegte Paarungen Kennung ↔ Spieler (Todesmeldungen, die das Kampf-Log eindeutig zuordnet) */
+  pairings: number;
+  /** Kennungen mit mindestens zwei Belegen */
+  repeated: number;
+  /** Kennungen, die als stabil gelten */
+  stable: number;
+  /** Kennungen mit Widerspruch (später ein anderer Spieler) */
+  contradictions: number;
+  /** Zuweisungen von Hand in diesem Wipe */
+  assignments: number;
 }
 
 export interface FightWeapon {
@@ -188,7 +258,44 @@ export interface FightsState {
   zones: { zone: FightZoneId; out: number; in: number }[];
   /** Gespeicherte Treffer und Tode über alle Server (für „Kampf-Daten löschen“) */
   stored: { hits: number; deaths: number };
+  /** Umschalter (RCP-0050); Liste, Kennzahlen, Waffen und Zonen gelten für ihn */
+  scope: FightsScope;
+  /** Umweltquellen nach letzter Begegnung (leer bei `players`) */
+  sources: FightSourceRow[];
+  /** Begegnungen je Umschalter im Zeitraum (für die Zahlen am Umschalter) */
+  scopeCounts: Record<FightsScope, number>;
+  ids: FightIdsInfo;
 }
+
+/** Auswahl und Auskunft für „Zuweisen …“ (RCP-0050) */
+export interface FightAssignInfo {
+  /** Bezeichnung des Ziels, wie die Ansicht sie zeigt („Unbekannt #3“, zugewiesener Name) */
+  label: string;
+  /** Kennungen, für die die Zuweisung gälte (mehr als eine bei einer zusammengefassten Zeile) */
+  kennungen: number;
+  /** Bestehende Zuweisung */
+  current: { name: string; via: 'opponent' | 'tracked' | 'name'; state: FightAssignmentMark['state'] } | null;
+  /** Belege dieser Kennung(en) in diesem Wipe */
+  evidence: {
+    pairings: number;
+    connections: number;
+    /** Abstand zwischen erstem und letztem Beleg (ms) */
+    spanMs: number;
+    contradiction: boolean;
+    stable: boolean;
+    /** Name aus den Belegen (jüngster), falls es welche gibt */
+    name: string | null;
+  };
+  server: FightIdsInfo;
+  /** Bekannte Gegner dieses Servers (Namen aus Todesmeldungen), ohne SteamID */
+  opponents: { key: string; name: string }[];
+  /** Getrackte Spieler (nur Namen und BM-Spieler-ID); `null`: Battlemetrics-Modul nicht eingerichtet */
+  tracked: { id: string; name: string }[] | null;
+}
+
+/** Auswahl beim Zuweisen: bekannter Gegner (`n<Nummer>`), getrackter Spieler (BM-ID) oder freier Name */
+export type FightAssignChoice =
+  { kind: 'opponent'; key: string } | { kind: 'tracked'; id: string } | { kind: 'name'; name: string };
 
 export interface FightHits {
   /** In zeitlicher Folge, höchstens 60 */
@@ -332,13 +439,19 @@ export interface DesktopApi {
     rustDir?: string;
   }): Promise<AutoServerResult>;
   /** Ansicht „Kämpfe“ (RCP-0048): Auswertung für den aktiven Server, ohne Dateizugriff */
-  fights(query?: { period?: FightsPeriod; limit?: number }): Promise<FightsState>;
+  fights(query?: { period?: FightsPeriod; limit?: number; scope?: FightsScope }): Promise<FightsState>;
   /** Treffer eines Kampfes aus dem letzten Stand von `fights` */
   fightHits(id: string, period: FightsPeriod): Promise<FightHits | null>;
   /** „Tracken“ an einem Gegner: liefert die Eingabe für „Spieler hinzufügen“; trackt nichts */
   fightTrack(opponentKey: string): Promise<FightTrackResult>;
   /** „Kampf-Daten löschen“: alle gespeicherten Treffer und Tode, für alle Server */
   clearFights(): Promise<ActionResult>;
+  /** „Zuweisen …“ (RCP-0050): Auswahl und Auskunft zu einem Kampf (`id`) oder einer Zeile der Gegnerliste (`key`) */
+  fightAssignInfo(key: string, period: FightsPeriod): Promise<FightAssignInfo | null>;
+  /** Weist der Kennung hinter `key` einen Spieler zu (ersetzt eine bestehende Zuweisung) */
+  fightAssign(key: string, period: FightsPeriod, choice: FightAssignChoice): Promise<ActionResult>;
+  /** Hebt die Zuweisung(en) hinter `key` auf */
+  fightUnassign(key: string, period: FightsPeriod): Promise<ActionResult>;
   /**
    * Öffnet die Ordnerauswahl des Systems für den Rust-Ordner; den Pfad liefert der Dialog im Hauptprozess, die
    * Oberfläche löst nur aus. Geprüft wie das Textfeld.
@@ -473,6 +586,9 @@ export const CHANNELS = {
   fightHits: 'rc:fight-hits',
   fightTrack: 'rc:fight-track',
   clearFights: 'rc:fights-clear',
+  fightAssignInfo: 'rc:fight-assign-info',
+  fightAssign: 'rc:fight-assign',
+  fightUnassign: 'rc:fight-unassign',
   update: 'rc:update',
   setUpdateCheck: 'rc:update-set',
   dismissUpdate: 'rc:update-dismiss',

@@ -63,7 +63,8 @@ export interface BridgeDeps {
   >;
   autoServer: Pick<AutoServer, 'state' | 'set'> & Partial<Pick<AutoServer, 'choose'>>;
   /** Ansicht „Kämpfe“ (RCP-0048); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
-  fights?: Pick<DesktopFights, 'read' | 'hits' | 'trackInput' | 'clear'>;
+  fights?: Pick<DesktopFights, 'read' | 'hits' | 'trackInput' | 'clear'> &
+    Partial<Pick<DesktopFights, 'assignInfo' | 'assign' | 'unassign'>>;
   update: Pick<UpdateCheck, 'state' | 'setEnabled' | 'dismiss'>;
   automation: AutomationApi;
   /** Öffnet die Release-Seite der gemeldeten Version; nimmt bewusst keine Adresse entgegen */
@@ -353,6 +354,24 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
       if (deps.viewer(event) !== 'main') return { ok: false as const, text: 'Nur im Hauptfenster.' };
       return fights.clear();
     });
+    // Zuweisen (RCP-0050): nur das Hauptfenster; Schlüssel, Namen und Verweise prüft `fights.ts`
+    const { assignInfo, assign, unassign } = fights;
+    if (assignInfo && assign && unassign) {
+      ipc.handle(CHANNELS.fightAssignInfo, (event: unknown, key: unknown, period: unknown) => {
+        if (!deps.trusted(event) || deps.viewer(event) !== 'main') throw new Error('Aufruf nicht erlaubt');
+        return assignInfo(key, period);
+      });
+      ipc.handle(CHANNELS.fightAssign, (event: unknown, key: unknown, period: unknown, choice: unknown) => {
+        if (!deps.trusted(event)) throw new Error('Aufruf nicht erlaubt');
+        if (deps.viewer(event) !== 'main') return { ok: false as const, text: 'Nur im Hauptfenster.' };
+        return assign(key, period, choice);
+      });
+      ipc.handle(CHANNELS.fightUnassign, (event: unknown, key: unknown, period: unknown) => {
+        if (!deps.trusted(event)) throw new Error('Aufruf nicht erlaubt');
+        if (deps.viewer(event) !== 'main') return { ok: false as const, text: 'Nur im Hauptfenster.' };
+        return unassign(key, period);
+      });
+    }
   }
   ipc.handle(
     CHANNELS.update,

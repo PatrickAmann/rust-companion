@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|clearFights|closeCamera|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|fightHits|fightTrack|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|clearFights|closeCamera|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -1098,16 +1098,92 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await cdp.eval('window.rc.tracker().then((t) => t.tracked)')).toBe(0);
       await shots(cdp, 'kaempfe-tracken');
 
+      // RCP-0050: Fallen, Tiere, NPCs unter „Umwelt“; einem Unbekannten einen Namen zuweisen und wieder aufheben
+      await nav('fights');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=fight]").length === 2', 'Kämpfe wieder da');
+      expect(await cdp.eval('window.rc.probe("fight", "env")')).toBe(true);
+      await cdp.waitFor('document.querySelectorAll("[data-testid=fight]").length === 3', 'Probe-Umwelt', 20_000);
+      expect(await text('[data-testid=fights-note]')).toContain('„Umwelt“');
+      // „Spieler“ bleibt ohne Umwelt: keine Kategorie-Abzeichen, keine Quellen
+      expect(await count('[data-testid=fight-category]')).toBe(0);
+      expect(await count('[data-testid=fight-sources]')).toBe(0);
+      await click('[data-testid=fights-scope-env]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=fight-sources]")', 'Umwelt');
+      expect(
+        await cdp.eval('[...document.querySelectorAll("[data-testid=fight-who]")].map((e) => e.innerText)'),
+      ).toEqual(['Wolf', 'Geschützturm']);
+      expect(await text('[data-testid=fight-sources]')).toContain('Geschützturm');
+      expect(await text('[data-testid=fight-sources]')).toContain('Tier');
+      expect(await count('[data-testid=fight-opponents]')).toBe(0);
+      expect(await text('[data-testid=fights-tile-kills]')).toContain('Erlegt');
+      await shots(cdp, 'kaempfe-umwelt');
+      await click('[data-testid=fights-scope-all]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=fight]").length === 5', 'Alle');
+      await click('[data-testid=fights-scope-players]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=fight]").length === 3', 'Spieler');
+      const unknown = 'gegen Unbekannt #3';
+      // der neueste Kampf: der Unbekannte aus dem Probe-Log
+      expect(await text('[data-testid=fight] [data-testid=fight-who]')).toBe(unknown);
+      await click('[data-testid=fight] [data-testid=fight-assign]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=assign-name]")', 'Zuweisen-Feld');
+      const info = await text('[data-testid=assign-panel]');
+      expect(info).toContain('weiß die App nicht sicher');
+      expect(info).toContain('noch keine Todesmeldung');
+      expect(
+        await cdp.eval(
+          '[...document.querySelectorAll("[data-testid=assign-select] option")].map((o) => o.textContent)',
+        ),
+      ).toEqual(['Freier Name …', enemy]);
+      await typeInto(cdp, '[data-testid=assign-name]', 'Probe Zugewiesen');
+      await shots(cdp, 'kaempfe-zuweisen');
+      await click('[data-testid=assign-submit]');
+      await cdp.waitFor('!document.querySelector("[data-testid=assign-panel]")', 'zugewiesen');
+      await cdp.waitFor(
+        '[...document.querySelectorAll("[data-testid=fight-who]")].some((e) => e.innerText === "gegen Probe Zugewiesen")',
+        'Name am Kampf',
+      );
+      expect(await count('[data-testid=fight-assigned]')).toBe(1);
+      expect(await text('[data-testid=fight-opponents]')).toContain('Probe Zugewiesen');
+      expect(await count('[data-testid=opponent-assigned]')).toBe(1);
+      expect(await cdp.eval('window.rc.fights().then((s) => JSON.stringify(s))')).not.toContain(steamId);
+      await shots(cdp, 'kaempfe-zugewiesen');
+      // aufheben
+      await click('[data-testid=opponent-assign]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=assign-remove]")', 'Aufheben');
+      expect(await text('[data-testid=assign-current]')).toContain('Probe Zugewiesen');
+      await click('[data-testid=assign-remove]');
+      await cdp.waitFor(
+        '[...document.querySelectorAll("[data-testid=fight-who]")].some((e) => e.innerText === "gegen Unbekannt #3")',
+        'wieder unbekannt',
+      );
+      expect(await count('[data-testid=fight-assigned]')).toBe(0);
+      // Widerspruch: dieselbe Kennung, eine andere Todesmeldung
+      expect(await cdp.eval('window.rc.probe("fight", "reuse")')).toBe(true);
+      await cdp.waitFor('!!document.querySelector("[data-testid=fights-ids-warning]")', 'Widerspruch', 20_000);
+      expect(await text('[data-testid=fights-ids-warning]')).toContain('offenbar neu vergeben');
+      expect(await text('[data-testid=fights-ids]')).toContain('1 Widerspruch');
+      await shots(cdp, 'kaempfe-widerspruch');
+
       // nichts aus dem Log des Clients im Log der App
       const appLog = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
-      for (const secret of [enemy, 'Probe Gegner', steamId, '192.0.2', 'player_4242', 'You died']) {
+      for (const secret of [
+        enemy,
+        'Probe Gegner',
+        steamId,
+        '76561190000000043',
+        '192.0.2',
+        'player_4242',
+        'You died',
+        'Probe Zugewiesen',
+        '9001',
+      ]) {
         expect(appLog, secret).not.toContain(secret);
       }
 
-      // „Kampf-Daten löschen“ mit Bestätigung
+      // „Kampf-Daten löschen“ mit Bestätigung (zwei Tode: der Probe-Tod und der Widerspruch aus RCP-0050)
       await nav('settings');
       await cdp.waitFor(
-        'document.querySelector("[data-testid=fights-stored]")?.innerText.includes("1 Tode")',
+        'document.querySelector("[data-testid=fights-stored]")?.innerText.includes("2 Tode")',
         'gespeichert',
       );
       await click('[data-testid=fights-clear]');

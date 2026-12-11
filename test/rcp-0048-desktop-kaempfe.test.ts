@@ -1945,6 +1945,13 @@ describe('RCP-0048 Nacharbeit nach Review', () => {
     expect(causeLabel('killed by Bear')).toBe('killed by Bear');
     const s = setup();
     await s.append(`${stamp(T0 + 60_000)}You died: killed by GunTrap\n`);
-    expect(s.fights.read().fights[0]).toMatchObject({ cause: 'killed by GunTrap', opponent: '', death: true });
+    // seit RCP-0050 eine Umweltquelle: unter „Umwelt“ und „Alle“, nicht mehr unter „Spieler“
+    expect(s.fights.read({ scope: 'all' }).fights[0]).toMatchObject({
+      cause: 'killed by GunTrap',
+      opponent: 'Selbstschussanlage',
+      kind: 'env',
+      death: true,
+    });
+    expect(s.fights.read().fights).toEqual([]);
   });
 });

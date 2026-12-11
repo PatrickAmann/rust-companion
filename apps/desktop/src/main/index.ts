@@ -445,7 +445,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
       writeFileSync(file, probeLog.lines('start', Date.now()));
       return true;
     }
-    if (kind !== 'death' && kind !== 'log') return false;
+    if (kind !== 'death' && kind !== 'log' && kind !== 'env' && kind !== 'reuse') return false;
     appendFileSync(file, probeLog.lines(kind, Date.now()));
     return true;
   };

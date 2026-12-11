@@ -323,7 +323,10 @@ export const fightHits = sqliteTable(
     /** ms seit Epoche (Zeitstempel der Kopfzeile minus „Sekunden her“) */
     at: integer('at').notNull(),
     epoch: integer('epoch').notNull(),
-    /** Kennung des Gegners ohne `player_`; leer bei einem Schuss „durch Deckung“ ohne Ziel */
+    /**
+     * Kennung des Gegners ohne `player_`; leer bei einem Schuss „durch Deckung“ ohne Ziel; seit RCP-0050 `e:<Bezeichnung
+     * des Spiels>` für Fallen, Tiere, NPCs und Feuer
+     */
     opponent: text('opponent').notNull(),
     /** `true`: der Nutzer hat getroffen, `false`: er wurde getroffen */
     out: integer('out', { mode: 'boolean' }).notNull(),
@@ -372,4 +375,32 @@ export const fightOpponents = sqliteTable(
     nr: integer('nr').notNull(),
   },
   (t) => [unique('fight_opponents_key').on(t.relayId, t.epoch, t.opponent)],
+);
+
+/**
+ * Zuweisungen von Hand (RCP-0050, Desktop-App; der Bot nutzt sie nicht): der Nutzer gibt einer Kennung
+ * `player_<Zahl>` aus dem Kampf-Log einen Namen. Eine Zeile gilt für ihre Kennung auf ihrem Server im Wipe, in
+ * dem sie gesetzt wurde (`wipe_at`, sonst `at`), und nur im Abschnitt zwischen zwei Widersprüchen, in dem `anchor_at`
+ * liegt (je Abschnitt höchstens eine).
+ * `ref_kind`/`ref_id` verweisen optional auf einen bekannten Gegner (`opponent`: dessen SteamID aus `fight_deaths`)
+ * oder einen getrackten Spieler (`tracked`: Battlemetrics-Spieler-ID); eine SteamID wird nie erfunden.
+ */
+export const fightAssignments = sqliteTable(
+  'fight_assignments',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    relayId: text('relay_id').notNull(),
+    /** Kennung ohne `player_` */
+    opponent: text('opponent').notNull(),
+    name: text('name').notNull(),
+    refKind: text('ref_kind'),
+    refId: text('ref_id'),
+    /** Zeitpunkt des Kampfes, an dem zugewiesen wurde (ms seit Epoche) */
+    anchorAt: integer('anchor_at').notNull(),
+    /** Wipe-Zeit des Servers beim Zuweisen; `null`: damals unbekannt */
+    wipeAt: integer('wipe_at'),
+    /** Zeitpunkt der Zuweisung (ms seit Epoche) */
+    at: integer('at').notNull(),
+  },
+  (t) => [index('fight_assignments_relay_idx').on(t.relayId, t.opponent)],
 );

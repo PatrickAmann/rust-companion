@@ -3,7 +3,7 @@
 import { and, eq, or } from 'drizzle-orm';
 import type { Battlemetrics } from '@rust-companion/core/battlemetrics/ports.js';
 import type { Db } from '@rust-companion/core/db/index.js';
-import { accounts, serverPlayers } from '@rust-companion/core/db/schema.js';
+import { accounts, bmTracked, serverPlayers } from '@rust-companion/core/db/schema.js';
 import type { Log } from '@rust-companion/core/log.js';
 import {
   printable,
@@ -395,6 +395,11 @@ export function createDesktopCore(opts: {
     self: () => account()?.steamId,
     source: () => autoServer.state(),
     trackable: () => tracker.hasToken(),
+    // „Zuweisen …“ (RCP-0050): nur ID und Name der getrackten Spieler, nur mit eingerichtetem Modul
+    tracked: () =>
+      tracker.hasToken()
+        ? db.select({ id: bmTracked.bmPlayerId, name: bmTracked.name }).from(bmTracked).orderBy(bmTracked.name).all()
+        : undefined,
     onChange,
   });
   const autoServer: AutoServer = createAutoServer({

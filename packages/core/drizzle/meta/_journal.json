@@ -92,6 +92,13 @@
       "when": 1796996212007,
       "tag": "0012_milky_gauntlet",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1797002317198,
+      "tag": "0013_slim_genesis",
+      "breakpoints": true
     }
   ]
 }

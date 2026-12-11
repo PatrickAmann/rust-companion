@@ -121,8 +121,8 @@ Unabhängiges Review nach dem Commit `21c623c`; dazu drei Tatsachen aus dem echt
 
 ## Offen / nicht geprüft
 
-- **Lebensdauer der Kennung `player_<Zahl>`:** unbekannt (Sitzung des Spielers, Verbindung, Tod und Respawn?). Die Grenzen aus Festlegung 6 sind vorsichtig gewählt, nicht belegt. Zeigt sich, dass die Kennung sich öfter ändert, entstehen mehr „Unbekannte“, aber keine falschen Namen; bleibt sie über Verbindungen gleich, gehen Namen verloren.
-- **Andere Todesarten** (Sturz, Tier, NPC, Selbstmord, Kälte, Tod durch Fahrzeug): im geprüften Log nicht gesehen. Die App übernimmt den Text ungedeutet.
+- **Lebensdauer der Kennung `player_<Zahl>`:** unbekannt (Sitzung des Spielers, Verbindung, Tod und Respawn?). Die Grenzen aus Festlegung 6 sind vorsichtig gewählt, nicht belegt. Zeigt sich, dass die Kennung sich öfter ändert, entstehen mehr „Unbekannte“, aber keine falschen Namen; bleibt sie über Verbindungen gleich, gehen Namen verloren. Weiter in RCP-0050 (`docs/specs/RCP-0050-desktop-kaempfe-umwelt-zuweisen.md`): Die App sammelt seitdem Belege selbst, dehnt den Namen einer über mehrere Verbindungen belegten Kennung auf den Wipe aus und lässt Unbekannte von Hand zuweisen.
+- **Andere Todesarten** (Sturz, Tier, NPC, Selbstmord, Kälte, Tod durch Fahrzeug): im geprüften Log nicht gesehen. Die App übernimmt den Text ungedeutet. Seit RCP-0050 gehören `killed by GunTrap` und `killed by entity` zu den Fallen, Tieren und NPCs; Treffer durch sie und auf sie wertet die App aus (Umschalter „Umwelt“), Festlegung 8 gilt damit nur noch für Bauteile und Objekte.
 - **`combatlog <n>` für mehr als 30 Zeilen:** nicht geprüft und nicht behauptet. Die App nimmt je Kopfzeile bis zu 64 Datenzeilen.
 - **Weitere Werte für `area`, `info`, Waffen, Munition:** nur die beobachteten haben eigene Namen; `zoneOf` kennt zusätzlich `chest` und `foot` als Vermutung (wirkt nur, wenn das Log sie so nennt).
 - **Registry (`HKCU\Software\Valve\Steam\SteamPath`):** Node und Electron bieten dafür keine eigene Schnittstelle; es bliebe ein Prozessstart (`reg query`) oder ein natives Modul. Beides ist nicht gebaut.

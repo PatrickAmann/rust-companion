@@ -2703,3 +2703,74 @@ nav button .navdot {
 .fgrid .stack > * {
   min-width: 0;
 }
+/* Kämpfe: Umwelt und Zuweisen (RCP-0050) */
+.fswitch {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.chip .cnt {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.chip.on .cnt {
+  color: inherit;
+}
+.badge.cat {
+  gap: 3px;
+  padding-left: 5px;
+}
+.badge.cat svg {
+  flex: none;
+}
+.badge.mine {
+  background: var(--bg-success);
+  color: var(--text-success);
+}
+.badge.warnb {
+  background: var(--bg-warning);
+  color: var(--text-warning);
+}
+.fnote {
+  margin-top: 1px;
+}
+.fact.left {
+  justify-content: flex-start;
+  margin-top: 8px;
+}
+/* in der Gegnerliste stehen „Zuweisen …“ und „Tracken“ untereinander, damit die Zahlen Platz behalten */
+.ftbl td .fact {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.assignform {
+  margin-bottom: 16px;
+  display: grid;
+  gap: 6px;
+  max-width: 760px;
+}
+.assignform code {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg-neutral);
+}
+.assignrow {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.assignrow select.input {
+  flex: 0 1 260px;
+}
+.assignrow input.input {
+  flex: 1 1 200px;
+}
+.assignform .ttl {
+  margin-bottom: 0;
+}

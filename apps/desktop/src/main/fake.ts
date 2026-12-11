@@ -874,15 +874,37 @@ export function fakeObserved(now: number): { online: boolean; start: number; end
 
 /** Probe-Gegner der Ansicht „Kämpfe“ (RCP-0048): erfundener Name mit Klammern und erfundene SteamID */
 export const FAKE_FIGHT_ENEMY = { name: 'Probe Gegner (Eins)', steamId: '76561190000000042', key: '4242' };
+/** Kennung eines Spielers ohne Namen im Probe-Log von `env` (RCP-0050: „Zuweisen …“) */
+export const FAKE_FIGHT_UNKNOWN = '9001';
+/** Ein anderer Spieler mit derselben Kennung wie `FAKE_FIGHT_ENEMY` (RCP-0050: Widerspruch) */
+export const FAKE_FIGHT_REUSE = { name: 'Probe Gegner (Zwei)', steamId: '76561190000000043' };
 
 /**
  * Zeilen für ein Probe-Log des Rust-Clients (RCP-0048), im Format des echten: Start mit Verbindung, eine
  * Todesmeldung, ein Kampf-Log mit dem Tod, einem Kill an einem Unbekannten und einem Treffer auf ein Bauteil.
  * Die Probe schreibt sie in eine eigene Datei im Datenordner, nie in einen Ordner des Spiels.
  */
-export function createFakeRustLog(): { lines(kind: 'start' | 'death' | 'log', now: number): string } {
+export function createFakeRustLog(): { lines(kind: 'start' | 'death' | 'log' | 'env' | 'reuse', now: number): string } {
   const stamp = (at: number) => `${new Date(at).toISOString()}|0x1a2b|`;
   let diedAt: number | undefined;
+  const tail = ['0', '1.00', '0.10s', '0.00m', '91'];
+  /** Kopfzeile mit Zeitstempel und Datenzeilen, Spaltenbreite wie im Spiel: längster Eintrag plus ein Leerzeichen */
+  const table = (now: number, data: (string | number)[][]): string => {
+    const rows = [
+      ['time', 'attacker', 'target', 'weapon', 'ammo', 'area', 'distance', 'old_hp', 'new_hp', 'info'],
+      ...data,
+    ].map(
+      (r, i) =>
+        [
+          typeof r[0] === 'number' ? `${r[0].toFixed(2)}s` : String(r[0]),
+          ...r.slice(1).map(String),
+          ...(i === 0 ? ['hits', 'integrity', 'travel', 'mismatch', 'desync'] : tail),
+        ] as string[],
+    );
+    const widths = rows[0]!.map((_, c) => Math.max(...rows.map((r) => r[c]!.length)) + 1);
+    const text = rows.map((r) => r.map((v, c) => v.padEnd(widths[c]!)).join('')).join('\n');
+    return `${stamp(now)}${text}\nUnityEngine.DebugLogHandler:Internal_Log(LogType, LogOption, String, Object)\n\n`;
+  };
   return {
     lines(kind, now) {
       if (kind === 'start') {
@@ -892,12 +914,75 @@ export function createFakeRustLog(): { lines(kind: 'start' | 'death' | 'log', no
         diedAt = now - 20_000;
         return `${stamp(diedAt)}You died: killed by ${FAKE_FIGHT_ENEMY.name} (${FAKE_FIGHT_ENEMY.steamId})\n`;
       }
+      if (kind === 'reuse') {
+        // RCP-0050: dieselbe Kennung tötet mich, die Todesmeldung nennt aber einen anderen Spieler (Widerspruch)
+        return (
+          `${stamp(now)}You died: killed by ${FAKE_FIGHT_REUSE.name} (${FAKE_FIGHT_REUSE.steamId})\n` +
+          table(now + 1000, [
+            [
+              1,
+              `player_${FAKE_FIGHT_ENEMY.key}`,
+              'you',
+              'm16a2.entity',
+              'riflebullet',
+              'head',
+              '30.0m',
+              '35.0',
+              '0.0',
+              'killed',
+            ],
+          ])
+        );
+      }
+      if (kind === 'env') {
+        // RCP-0050: Geschützturm und Wolf auf mich, ein erlegter Wolf, ein Bauteil und ein unbekannter Spieler
+        return table(now, [
+          [48, 'autoturret_deployed', 'you', 'python.entity', 'N/A', 'generic', '10.9m', '56.6', '36.5', ''],
+          [46.5, 'autoturret_deployed', 'you', 'python.entity', 'N/A', 'generic', '10.9m', '36.5', '20.1', ''],
+          [40, 'wolf2', 'you', 'N/A', 'N/A', 'leg', '1.2m', '20.1', '12.0', ''],
+          [39.2, 'you', 'wolf2', 'mp5.entity', 'pistolbullet', 'head', '2.0m', '45.0', '0.0', 'killed'],
+          [
+            38,
+            'you',
+            'wall.external.high.stone',
+            'mp5.entity',
+            'pistolbullet',
+            'generic',
+            '5.0m',
+            '500.0',
+            '497.0',
+            '',
+          ],
+          [
+            12,
+            `player_${FAKE_FIGHT_UNKNOWN}`,
+            'you',
+            'm16a2.entity',
+            'riflebullet',
+            'arm',
+            '61.0m',
+            '90.0',
+            '72.4',
+            '',
+          ],
+          [
+            11.4,
+            'you',
+            `player_${FAKE_FIGHT_UNKNOWN}`,
+            'mp5.entity',
+            'pistolbullet',
+            'stomach',
+            '60.2m',
+            '100.0',
+            '81.0',
+            '',
+          ],
+        ]);
+      }
       // Sekunden zwischen dem Tod und diesem Aufruf
       const d = (now - (diedAt ?? now - 20_000)) / 1000;
       const enemy = `player_${FAKE_FIGHT_ENEMY.key}`;
-      const tail = ['0', '1.00', '0.10s', '0.00m', '91'];
-      const rows = [
-        ['time', 'attacker', 'target', 'weapon', 'ammo', 'area', 'distance', 'old_hp', 'new_hp', 'info'],
+      return table(now, [
         [d + 101, 'you', 'player_777', 'sks.entity', 'riflebullet', 'stomach', '82.4m', '100.0', '60.0', ''],
         [d + 99, 'you', 'roof.triangle', 'sks.entity', 'riflebullet', 'generic', '80.0m', '1000.0', '1000.0', ''],
         [d + 95, 'you', 'player_777', 'sks.entity', 'riflebullet', 'head', '82.0m', '60.0', '0.0', 'killed'],
@@ -918,18 +1003,7 @@ export function createFakeRustLog(): { lines(kind: 'start' | 'death' | 'log', no
         ],
         [d + 3, enemy, 'you', 'm16a2.entity', 'riflebullet', 'arm', '48.8m', '72.2', '40.0', ''],
         [d + 0.2, enemy, 'you', 'm16a2.entity', 'riflebullet', 'head', '48.5m', '40.0', '0.0', 'killed'],
-      ].map(
-        (r, i) =>
-          [
-            typeof r[0] === 'number' ? `${r[0].toFixed(2)}s` : r[0],
-            ...r.slice(1),
-            ...(i === 0 ? ['hits', 'integrity', 'travel', 'mismatch', 'desync'] : tail),
-          ] as string[],
-      );
-      // Spaltenbreite wie im Spiel: längster Eintrag plus ein Leerzeichen
-      const widths = rows[0]!.map((_, c) => Math.max(...rows.map((r) => r[c]!.length)) + 1);
-      const text = rows.map((r) => r.map((v, c) => v.padEnd(widths[c]!)).join('')).join('\n');
-      return `${stamp(now)}${text}\nUnityEngine.DebugLogHandler:Internal_Log(LogType, LogOption, String, Object)\n\n`;
+      ]);
     },
   };
 }

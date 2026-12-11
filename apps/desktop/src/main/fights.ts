@@ -1,14 +1,17 @@
 // Ansicht „Kämpfe“ (RCP-0048): wertet Todesmeldungen und Kampf-Logs aus dem Log des Rust-Clients aus. Das Modul
 // liest selbst keine Datei: der eine Leser (`rustclient.ts`, `autoserver.ts`) reicht ihm über `feed`, was er bei
 // eingeschalteter Auswertung aus neuen Zeilen gehoben hat. Gespeichert werden Treffer zwischen dem Nutzer und anderen
-// Spielern und die eigenen Tode; Kämpfe, Gegnerliste und Kennzahlen rechnet `read` daraus.
+// Spielern und die eigenen Tode; Kämpfe, Gegnerliste und Kennzahlen rechnet `read` daraus. Seit RCP-0050 auch Treffer
+// zwischen dem Nutzer und Fallen, Tieren, NPCs und Feuer (Gegner `e:<Bezeichnung>`), dazu Zuweisungen von Hand
+// (`fight_assignments`) und die Belege Kennung ↔ SteamID, die die Todesmeldungen selbst sind.
 //
 // Namen und SteamIDs aus der Todesmeldung sind Angaben über Dritte: sie stehen nur in der Datenbank. Das Modul loggt
 // nur feste Texte, kennt weder Benachrichtigungen noch Protokoll, und die SteamID verlässt es allein über
 // `trackInput` (Klick des Nutzers auf „Tracken“). Adressen von Servern hält es nur im Speicher.
-import { and, eq, gte, isNotNull, lt, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, lt, lte, sql } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
 import {
+  fightAssignments,
   fightDeaths,
   fightHits,
   fightOpponents,
@@ -17,9 +20,17 @@ import {
   statsWipes,
 } from '@rust-companion/core/db/schema.js';
 import type { Log } from '@rust-companion/core/log.js';
+import { printable } from '@rust-companion/core/rustplus/ports.js';
 import {
   FIGHTS_PERIODS,
+  FIGHTS_SCOPES,
   type ActionResult,
+  type FightAssignInfo,
+  type FightAssignmentMark,
+  type FightIdsInfo,
+  type FightsScope,
+  type FightSource,
+  type FightSourceRow,
   type FightHit,
   type FightHits,
   type FightOpponent,
@@ -27,11 +38,10 @@ import {
   type FightsState,
   type FightSummary,
   type FightTrackResult,
-  type FightWeapon,
   type FightZoneId,
 } from '../shared/api.js';
-import { ZONE_ORDER, zoneOf } from '../shared/fights.js';
-import type { CombatRow } from './combatlog.js';
+import { causeSource, ENTITY_SOURCE, envSource, ZONE_ORDER, zoneOf } from '../shared/fights.js';
+import { NAME_MAX, type CombatRow } from './combatlog.js';
 import type { RelayOf } from './autoserver.js';
 import { addressKey, type Address, type LogRead } from './rustclient.js';
 import { scrubWal, type Store } from './settings.js';
@@ -69,6 +79,26 @@ const PRUNE_MS = 3_600_000;
 const CACHE_MS = 15_000;
 const KEY = 'desktopFights';
 const PLAYER = 'player_';
+/** Präfix des Gegners für Umweltquellen in `fight_hits.opponent` (RCP-0050) */
+export const ENV = 'e:';
+/**
+ * Ein unbekanntes Ziel eigener Treffer mit so vielen Lebenspunkten (oder mehr) ist ein Objekt, kein Gegner: Spieler
+ * haben höchstens 100, Bauteile und Kisten deutlich mehr (RCP-0050)
+ */
+export const OBJECT_HP = 100;
+/**
+ * Stabile Kennung (RCP-0050): so viele Belege mit derselben SteamID, aus so vielen verschiedenen Verbindungen des
+ * Clients, mindestens so weit auseinander, und kein Widerspruch. Erst dann gilt ein Name im ganzen Wipe.
+ */
+export const STABLE_MIN_PAIRINGS = 2;
+export const STABLE_MIN_CONNECTIONS = 2;
+export const STABLE_MIN_SPAN_MS = 30 * 60_000;
+/** Länge eines frei eingegebenen Namens (Steam erlaubt 32 Zeichen) */
+export const ASSIGN_NAME_MAX = 32;
+/** Höchstzahl der Zuweisungen je Server */
+export const ASSIGNMENTS_MAX = 500;
+const isPlayerId = (o: string) => o !== '' && !o.startsWith(ENV);
+const isEnvId = (o: string) => o.startsWith(ENV);
 /** Todesmeldung, die die eigene SteamID nennt */
 export const SELF_CAUSE = 'Selbsttötung';
 
@@ -127,8 +157,12 @@ export interface DesktopFights {
   hits(id: unknown, period: unknown): FightHits | null;
   /** Eingabe für „Spieler hinzufügen“ zu einem Gegner mit bekanntem Namen (die SteamID aus der Todesmeldung) */
   trackInput(key: unknown): FightTrackResult;
-  /** Löscht alle gespeicherten Treffer und Tode */
+  /** Löscht alle gespeicherten Treffer und Tode samt Zuweisungen */
   clear(): ActionResult;
+  /** „Zuweisen …“ (RCP-0050): Auswahl und Auskunft zu einem Kampf oder einer Zeile der Gegnerliste */
+  assignInfo(key: unknown, period: unknown): FightAssignInfo | null;
+  assign(key: unknown, period: unknown, choice: unknown): ActionResult;
+  unassign(key: unknown, period: unknown): ActionResult;
   /** Merkt die Wipe-Zeit des aktiven Servers und räumt auf; läuft im Takt von `watch()` */
   tick(): void;
 }
@@ -154,23 +188,58 @@ interface Fight {
   death?: DeathRow;
   /** Person hinter der Kennung, wenn ein Tod sie nennt */
   person?: { steamId: string; name: string; deathId: number };
-  named: 'death' | 'earlier' | null;
+  named: FightSummary['named'];
   cover: number;
+  /** Gegenseite und Umweltquelle (RCP-0050) */
+  kind: FightSummary['kind'];
+  source: FightSource | null;
+  /** Zuweisung von Hand, die für diesen Kampf gilt */
+  assigned?: AssignRow;
+  mark?: FightAssignmentMark;
   /** Zeitpunkt des (letzten) tödlichen Treffers auf mich in diesem Kampf */
   fatalAt?: number;
   /** Der Tod dieses Kampfes steht schon als eigene Todesmeldung in der Liste und zählt dort */
   paired?: boolean;
 }
 
+type ScopeState = Pick<FightsState, 'totals' | 'fights' | 'fightCount' | 'opponents' | 'weapons' | 'zones' | 'sources'>;
+
+/** Kennung eines Spielers mit dem Zeitpunkt des Kampfes, an dem der Nutzer zuweist */
+interface Target {
+  opponent: string;
+  anchor: number;
+}
+
+/** Belege einer Kennung im laufenden Wipe: Todesmeldungen, die das Kampf-Log ihr eindeutig zuordnet (RCP-0050) */
+interface Evidence {
+  list: { at: number; steamId: string; name: string; epoch: number }[];
+  epochs: Set<number>;
+  /**
+   * Grenzen der Abschnitte: je Widerspruch (ein Beleg nennt eine andere SteamID als der vorige) der Zeitpunkt direkt
+   * nach dem vorigen Beleg. Was danach geschah, kann schon dem neuen Spieler gehören.
+   */
+  changes: number[];
+  stable: boolean;
+}
+
+type AssignRow = typeof fightAssignments.$inferSelect;
+
 interface Model {
-  state: Omit<FightsState, 'source' | 'lastLogAt' | 'stored'>;
+  base: Pick<FightsState, 'server' | 'relayId' | 'period' | 'from' | 'ids' | 'scopeCounts'>;
+  scopes: Record<FightsScope, ScopeState>;
   fights: Map<string, Fight>;
   /** Schlüssel der Gegnerliste → SteamID (nur für `trackInput`) */
   steamIds: Map<string, string>;
   labels: Map<string, string>;
   /** Kampf → Zeitpunkt seiner Todesmeldung (für den Todesort) */
   deathAt: Map<string, number>;
+  /** Kampf-ID oder Schlüssel der Gegnerliste → Kennungen, die „Zuweisen …“ dort betrifft */
+  targets: Map<string, Target[]>;
+  evidence: Map<string, Evidence>;
 }
+
+/** Abschnitt einer Kennung, in dem `at` liegt: Zahl der Widersprüche bis dahin */
+const segmentOf = (ev: Evidence | undefined, at: number) => (ev ? ev.changes.filter((c) => c <= at).length : 0);
 
 const damage = (h: { oldHp: number; newHp: number }) => Math.max(0, h.oldHp - h.newHp);
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -197,6 +266,11 @@ export function createFights(opts: {
   source: () => FightsSource;
   /** Ist das Battlemetrics-Modul eingerichtet („Tracken“ nur dann)? */
   trackable: () => boolean;
+  /**
+   * Getrackte Spieler aus „Spieler & Tracker“ (RCP-0050): nur BM-Spieler-ID und Name; `undefined`: Modul nicht
+   * eingerichtet
+   */
+  tracked?: () => { id: string; name: string }[] | undefined;
   onChange: () => void;
 }): DesktopFights {
   const { db, store, now, log } = opts;
@@ -252,8 +326,17 @@ export function createFights(opts: {
 
   type NewHit = Omit<HitRow, 'id'>;
 
-  /** Zeile des Kampf-Logs → Treffer; `undefined`: zählt nicht (Bauteil, Objekt, fremde Zeile) */
-  function toHit(row: CombatRow, headerAt: number, relayId: string, epochAt: number): NewHit | undefined {
+  /**
+   * Zeile des Kampf-Logs → Treffer; `undefined`: zählt nicht (Bauteil, Objekt, fremde Zeile). `objects`: unbekannte
+   * Ziele eigener Treffer, die in diesem Kampf-Log 100 Lebenspunkte oder mehr zeigen (RCP-0050)
+   */
+  function toHit(
+    row: CombatRow,
+    headerAt: number,
+    relayId: string,
+    epochAt: number,
+    objects: Set<string>,
+  ): NewHit | undefined {
     const at = Math.round(headerAt - row.ago * 1000);
     const base = {
       relayId,
@@ -268,15 +351,24 @@ export function createFights(opts: {
       info: row.info,
     };
     const player = (v: string) => (v.startsWith(PLAYER) && /^\d{1,12}$/.test(v.slice(PLAYER.length)) ? v.slice(7) : '');
+    // eigene Schüsse nach dem eigenen Tod (am echten Log `you died first ()`, `you died first (killed)`)
+    if (row.info.startsWith('you died first')) return undefined;
+    /** Umweltquelle (RCP-0050): bekannt, nach Muster oder „Sonstiges“; unbekannte Ziele mit vielen Lebenspunkten nicht */
+    const env = (token: string, out: boolean) => {
+      const src = envSource(token);
+      if (!src || src.id === ENTITY_SOURCE) return '';
+      if (out && src.category === 'other' && objects.has(token)) return '';
+      return ENV + token;
+    };
     if (row.attacker === 'you') {
-      const opponent = player(row.target);
+      const opponent = player(row.target) || env(row.target, true);
       if (opponent) return { ...base, opponent, out: true };
       // ein Schuss, der an Deckung endete: kein Ziel, zählt nur als Vermerk am Kampf
       if (row.target === 'N/A' && row.info === 'projectile_los_detailed') return { ...base, opponent: '', out: true };
       return undefined;
     }
     if (row.target === 'you') {
-      const opponent = player(row.attacker);
+      const opponent = player(row.attacker) || env(row.attacker, false);
       if (opponent) return { ...base, opponent, out: false };
     }
     return undefined;
@@ -327,6 +419,8 @@ export function createFights(opts: {
             eq(fightHits.epoch, d.epoch),
             eq(fightHits.out, false),
             eq(fightHits.info, 'killed'),
+            // nur Spieler nennen sich in der Todesmeldung mit SteamID (RCP-0050: keine Umweltquellen)
+            sql`${fightHits.opponent} not like 'e:%'`,
           ),
         )
         .all();
@@ -364,6 +458,19 @@ export function createFights(opts: {
       tx.delete(fightOpponents)
         .where(lt(fightOpponents.epoch, old - NAME_MAX_MS))
         .run();
+      // Zuweisungen (RCP-0050): älter als die Aufbewahrung oder aus einem früheren Wipe
+      removed += tx.delete(fightAssignments).where(lt(fightAssignments.at, old)).run().changes;
+      for (const [relayId, wipe] of Object.entries(memo.wipes)) {
+        removed += tx
+          .delete(fightAssignments)
+          .where(
+            and(
+              eq(fightAssignments.relayId, relayId),
+              sql`((${fightAssignments.wipeAt} is not null and ${fightAssignments.wipeAt} <> ${wipe}) or (${fightAssignments.wipeAt} is null and ${fightAssignments.at} < ${wipe}))`,
+            ),
+          )
+          .run().changes;
+      }
     });
     if (removed > 0) version++;
   }
@@ -461,8 +568,10 @@ export function createFights(opts: {
         continue;
       }
       const hits: NewHit[] = [];
+      const objects = new Set<string>();
+      for (const row of e.rows) if (row.attacker === 'you' && row.oldHp >= OBJECT_HP) objects.add(row.target);
       for (const row of e.rows) {
-        const hit = toHit(row, e.at, relayId, ep.at);
+        const hit = toHit(row, e.at, relayId, ep.at, objects);
         if (hit && usable(hit.at)) hits.push(hit);
       }
       if (hits.length > 0) tables.push({ at: e.at, hits });
@@ -547,7 +656,7 @@ export function createFights(opts: {
           }
           const id = Number(tx.insert(fightHits).values(hit).run().lastInsertRowid);
           taken.add(id);
-          if (hit.opponent) ensureOpponent(tx, hit.relayId, hit.epoch, hit.opponent);
+          if (isPlayerId(hit.opponent)) ensureOpponent(tx, hit.relayId, hit.epoch, hit.opponent);
           added++;
         }
         parts.delete(table.at);
@@ -567,6 +676,84 @@ export function createFights(opts: {
     if (period === 'today') return dayStart(now());
     if (period === 'session') return session ?? null;
     return memo.wipes[relayId] ?? null;
+  }
+
+  /** Gilt die Zuweisung im laufenden Wipe? Ohne bekannte Wipe-Zeit jede */
+  const inWipe = (a: AssignRow, wipe: number | undefined) =>
+    wipe === undefined || a.wipeAt === wipe || (a.wipeAt === null && a.at >= wipe);
+
+  /**
+   * Belege je Kennung im laufenden Wipe (ohne bekannte Wipe-Zeit: alles Gespeicherte): Todesmeldungen, die das
+   * Kampf-Log eindeutig einer Kennung zugeordnet hat (`fight_deaths.opponent`, RCP-0048). Eigene Tabelle gibt es nicht.
+   */
+  function evidenceOf(relayId: string): Map<string, Evidence> {
+    const rows = db
+      .select({
+        at: fightDeaths.at,
+        epoch: fightDeaths.epoch,
+        opponent: fightDeaths.opponent,
+        steamId: fightDeaths.steamId,
+        name: fightDeaths.name,
+      })
+      .from(fightDeaths)
+      .where(
+        and(
+          eq(fightDeaths.relayId, relayId),
+          gte(fightDeaths.at, memo.wipes[relayId] ?? 0),
+          isNotNull(fightDeaths.opponent),
+          isNotNull(fightDeaths.steamId),
+        ),
+      )
+      .orderBy(fightDeaths.at)
+      .all();
+    const out = new Map<string, Evidence>();
+    for (const r of rows) {
+      if (!r.opponent || !r.steamId || !isPlayerId(r.opponent)) continue;
+      let ev = out.get(r.opponent);
+      if (!ev) out.set(r.opponent, (ev = { list: [], epochs: new Set(), changes: [], stable: false }));
+      const prev = ev.list.at(-1);
+      if (prev && prev.steamId !== r.steamId) ev.changes.push(prev.at + 1);
+      ev.list.push({ at: r.at, steamId: r.steamId, name: r.name ?? '', epoch: r.epoch });
+      ev.epochs.add(r.epoch);
+    }
+    for (const ev of out.values()) {
+      ev.stable =
+        ev.changes.length === 0 &&
+        ev.list.length >= STABLE_MIN_PAIRINGS &&
+        ev.epochs.size >= STABLE_MIN_CONNECTIONS &&
+        ev.list.at(-1)!.at - ev.list[0]!.at >= STABLE_MIN_SPAN_MS;
+    }
+    return out;
+  }
+
+  /** Zuweisungen von Hand des laufenden Wipes je Kennung, neueste zuerst */
+  function assignmentsOf(relayId: string): Map<string, AssignRow[]> {
+    const wipe = memo.wipes[relayId];
+    const out = new Map<string, AssignRow[]>();
+    const rows = db
+      .select()
+      .from(fightAssignments)
+      .where(eq(fightAssignments.relayId, relayId))
+      .orderBy(desc(fightAssignments.at), desc(fightAssignments.id))
+      .all();
+    for (const a of rows) {
+      if (!inWipe(a, wipe)) continue;
+      const list = out.get(a.opponent);
+      if (list) list.push(a);
+      else out.set(a.opponent, [a]);
+    }
+    return out;
+  }
+
+  function idsInfo(evidence: Map<string, Evidence>, assigns: Map<string, AssignRow[]>): FightIdsInfo {
+    const all = [...evidence.values()];
+    return {
+      pairings: all.reduce((n, ev) => n + ev.list.length, 0),
+      repeated: all.filter((ev) => ev.list.length >= 2).length,
+      stable: all.filter((ev) => ev.stable).length,
+      contradictions: all.filter((ev) => ev.changes.length > 0).length,
+      assignments: [...assigns.values()].reduce((n, l) => n + l.length, 0),
+    };
   }
 
   function build(relayId: string, name: string, period: FightsPeriod): Model {
@@ -613,12 +800,25 @@ export function createFights(opts: {
       const cur = latestName.get(d.steamId);
       if (!cur || d.at >= cur.at) latestName.set(d.steamId, { name: d.name, deathId: d.id, at: d.at });
     }
-    const personOf = (steamId: string) => {
-      const p = latestName.get(steamId)!;
+    /** Person zu einer SteamID; liegt ihr Tod vor dem gelesenen Zeitraum (stabile Kennung, Zuweisung), ein Nachschlag */
+    const personOf = (steamId: string): { steamId: string; name: string; deathId: number } | undefined => {
+      let p = latestName.get(steamId);
+      if (!p) {
+        const r = db
+          .select({ id: fightDeaths.id, name: fightDeaths.name, at: fightDeaths.at })
+          .from(fightDeaths)
+          .where(and(eq(fightDeaths.relayId, relayId), eq(fightDeaths.steamId, steamId)))
+          .orderBy(desc(fightDeaths.at))
+          .limit(1)
+          .get();
+        if (!r?.name) return undefined;
+        p = { name: r.name, deathId: r.id, at: r.at };
+        latestName.set(steamId, p);
+      }
       return { steamId, name: p.name, deathId: p.deathId };
     };
 
-    // Kämpfe: Treffer je Kennung, getrennt bei mehr als 30 s Pause
+    // Kämpfe: Treffer je Kennung bzw. Umweltquelle, getrennt bei mehr als 30 s Pause
     const fights: Fight[] = [];
     const byKey = new Map<string, Fight[]>();
     const cover: HitRow[] = [];
@@ -632,7 +832,19 @@ export function createFights(opts: {
       if (!list) byKey.set(key, (list = []));
       let f = list.at(-1);
       if (!f || h.at - f.end > FIGHT_GAP_MS) {
-        f = { id: '', epoch: h.epoch, opponent: h.opponent, hits: [], start: h.at, end: h.at, named: null, cover: 0 };
+        const env = isEnvId(h.opponent);
+        f = {
+          id: '',
+          epoch: h.epoch,
+          opponent: h.opponent,
+          hits: [],
+          start: h.at,
+          end: h.at,
+          named: null,
+          cover: 0,
+          kind: env ? 'env' : 'player',
+          source: env ? (envSource(h.opponent.slice(ENV.length)) ?? null) : null,
+        };
         list.push(f);
         fights.push(f);
       }
@@ -641,7 +853,7 @@ export function createFights(opts: {
       if (!h.out && h.info === 'killed') f.fatalAt = h.at;
     }
     // Tode: zum Kampf der zugeordneten Kennung, sonst zunächst lose
-    const loose: DeathRow[] = [];
+    let loose: DeathRow[] = [];
     for (const d of deathRows) {
       if (d.at < since) continue;
       const f = d.opponent
@@ -652,30 +864,60 @@ export function createFights(opts: {
       if (f) f.death = d;
       else loose.push(d);
     }
+    /** Erster Index mit Zeit ≥ `at` */
+    const lower = <T>(list: T[], at: number, time: (v: T) => number): number => {
+      let lo = 0;
+      let hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (time(list[mid]!) < at) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const deathsNear = (at: number) =>
+      lower(loose, at + DEATH_MATCH_MS + 1, (d) => d.at) - lower(loose, at - DEATH_MATCH_MS, (d) => d.at);
+    // Tode ohne Spieler und Umwelt-Kämpfe mit tödlichem Treffer auf mich, höchstens 5 s auseinander (RCP-0050): ein
+    // eindeutiges Paar wird ein Kampf. `killed by GunTrap` nur mit der Selbstschussanlage, `killed by entity` mit
+    // jeder Quelle; unbekannte Todesarten nie.
+    const envFatals = fights
+      .filter((f) => f.kind === 'env' && f.fatalAt !== undefined)
+      .sort((x, y) => x.fatalAt! - y.fatalAt!);
+    if (envFatals.length > 0 && loose.length > 0) {
+      const merged = new Set<DeathRow>();
+      for (const d of loose) {
+        if (d.steamId || !d.cause) continue;
+        const cs = causeSource(d.cause);
+        if (!cs) continue;
+        const near: Fight[] = [];
+        for (
+          let i = lower(envFatals, d.at - DEATH_MATCH_MS, (f) => f.fatalAt!);
+          i < envFatals.length && envFatals[i]!.fatalAt! <= d.at + DEATH_MATCH_MS;
+          i++
+        ) {
+          const f = envFatals[i]!;
+          if (!f.death && (cs.id === ENTITY_SOURCE || f.opponent === ENV + cs.id)) near.push(f);
+        }
+        if (near.length === 1 && deathsNear(near[0]!.fatalAt!) === 1) {
+          near[0]!.death = d;
+          merged.add(d);
+        }
+      }
+      if (merged.size > 0) loose = loose.filter((d) => !merged.has(d));
+    }
     // Lose Tode und Kämpfe mit tödlichem Treffer auf mich ohne Todesmeldung, höchstens 5 s auseinander, sind derselbe
     // Tod (das Kampf-Log ließ sich der Meldung nicht eindeutig zuordnen, oder die Verbindung wurde verschieden
     // erkannt): eindeutige Paare werden ein Kampf mit Namen; bei mehreren Möglichkeiten zählt der Tod nur einmal,
     // der Kampf bleibt ohne Namen neben der Meldung stehen.
-    const fatals = fights.filter((f) => !f.death && f.fatalAt !== undefined).sort((x, y) => x.fatalAt! - y.fatalAt!);
+    const fatals = fights
+      .filter((f) => f.kind === 'player' && !f.death && f.fatalAt !== undefined)
+      .sort((x, y) => x.fatalAt! - y.fatalAt!);
     if (fatals.length > 0 && loose.length > 0) {
-      /** Erster Index mit Zeit ≥ `at` */
-      const lower = <T>(list: T[], at: number, time: (v: T) => number): number => {
-        let lo = 0;
-        let hi = list.length;
-        while (lo < hi) {
-          const mid = (lo + hi) >> 1;
-          if (time(list[mid]!) < at) lo = mid + 1;
-          else hi = mid;
-        }
-        return lo;
-      };
-      const deathsNear = (at: number) =>
-        lower(loose, at + DEATH_MATCH_MS + 1, (d) => d.at) - lower(loose, at - DEATH_MATCH_MS, (d) => d.at);
       const merged = new Set<DeathRow>();
       for (const d of loose) {
-        const from = lower(fatals, d.at - DEATH_MATCH_MS, (f) => f.fatalAt!);
+        const start = lower(fatals, d.at - DEATH_MATCH_MS, (f) => f.fatalAt!);
         const near: Fight[] = [];
-        for (let i = from; i < fatals.length && fatals[i]!.fatalAt! <= d.at + DEATH_MATCH_MS; i++) {
+        for (let i = start; i < fatals.length && fatals[i]!.fatalAt! <= d.at + DEATH_MATCH_MS; i++) {
           if (!fatals[i]!.death && !fatals[i]!.paired) near.push(fatals[i]!);
         }
         if (near.length === 0) continue;
@@ -688,9 +930,19 @@ export function createFights(opts: {
         for (const f of near) if (Math.abs(f.fatalAt! - d.at) < Math.abs(best.fatalAt! - d.at)) best = f;
         best.paired = true;
       }
-      if (merged.size > 0) loose.splice(0, loose.length, ...loose.filter((d) => !merged.has(d)));
+      if (merged.size > 0) loose = loose.filter((d) => !merged.has(d));
+    }
+    // Ein Umwelt-Kampf mit tödlichem Treffer ohne eigene Todesmeldung, neben dem eine andere steht: der Tod zählt dort
+    if (envFatals.length > 0) {
+      const times = deathRows.filter((d) => d.at >= since).map((d) => d.at);
+      for (const f of envFatals) {
+        if (f.death) continue;
+        const i = lower(times, f.fatalAt! - DEATH_MATCH_MS, (t) => t);
+        if (i < times.length && times[i]! <= f.fatalAt! + DEATH_MATCH_MS) f.paired = true;
+      }
     }
     for (const d of loose) {
+      const cs = !d.steamId && d.cause ? causeSource(d.cause) : undefined;
       fights.push({
         id: '',
         epoch: d.epoch,
@@ -701,6 +953,8 @@ export function createFights(opts: {
         death: d,
         named: null,
         cover: 0,
+        kind: d.steamId ? 'player' : cs ? 'env' : 'none',
+        source: cs ?? null,
       });
     }
     // Kennung des Kampfes: die Todesmeldung, sonst der zuerst gespeicherte Treffer. Beides ändert sich nicht, wenn
@@ -713,26 +967,52 @@ export function createFights(opts: {
         f.id = `h${min}`;
       }
     }
-    // Namen: der eigene Tod des Kampfes, sonst der zeitlich nächste Tod derselben Kennung in derselben Verbindung
+    // Namen: der eigene Tod des Kampfes, sonst der zeitlich nächste Tod derselben Kennung in derselben Verbindung,
+    // sonst eine stabile Kennung im Wipe (RCP-0050), sonst eine Zuweisung von Hand (RCP-0050)
+    const evidence = evidenceOf(relayId);
+    const assigns = assignmentsOf(relayId);
+    const wipeFrom = memo.wipes[relayId];
     for (const f of fights) {
       if (f.death?.steamId && f.death.name) {
         f.person = personOf(f.death.steamId);
-        f.named = 'death';
-        continue;
-      }
-      if (!f.opponent) continue;
-      let best: DeathRow | undefined;
-      let gap = Infinity;
-      for (const d of namings.get(`${f.epoch}:${f.opponent}`) ?? []) {
-        const g = d.at < f.start ? f.start - d.at : d.at > f.end ? d.at - f.end : 0;
-        if (g <= NAME_MAX_MS && g < gap) {
-          best = d;
-          gap = g;
+        if (f.person) f.named = 'death';
+      } else if (isPlayerId(f.opponent)) {
+        let best: DeathRow | undefined;
+        let gap = Infinity;
+        for (const d of namings.get(`${f.epoch}:${f.opponent}`) ?? []) {
+          const g = d.at < f.start ? f.start - d.at : d.at > f.end ? d.at - f.end : 0;
+          if (g <= NAME_MAX_MS && g < gap) {
+            best = d;
+            gap = g;
+          }
+        }
+        if (best?.steamId) {
+          f.person = personOf(best.steamId);
+          if (f.person) f.named = 'earlier';
+        }
+        const ev = evidence.get(f.opponent);
+        if (!f.person && ev?.stable && (wipeFrom === undefined || f.start >= wipeFrom)) {
+          f.person = personOf(ev.list.at(-1)!.steamId);
+          if (f.person) f.named = 'stable';
         }
       }
-      if (best?.steamId) {
-        f.person = personOf(best.steamId);
-        f.named = 'earlier';
+      if (!isPlayerId(f.opponent) || f.hits.length === 0) continue;
+      const list = assigns.get(f.opponent);
+      if (!list || (wipeFrom !== undefined && f.end < wipeFrom)) continue;
+      const ev = evidence.get(f.opponent);
+      const seg = segmentOf(ev, f.start);
+      const a = list.find((x) => segmentOf(ev, x.anchorAt) === seg);
+      if (!a) f.mark = { name: list[0]!.name, state: 'suspended' };
+      else if (f.person) {
+        // ein Beleg aus einer Todesmeldung geht vor; die Ansicht zeigt das
+        f.mark = {
+          name: a.name,
+          state: a.refKind === 'opponent' && a.refId === f.person.steamId ? 'confirmed' : 'overridden',
+        };
+      } else {
+        f.assigned = a;
+        f.named = 'assigned';
+        f.mark = { name: a.name, state: ev && ev.changes.length > 0 ? 'uncertain' : 'active' };
       }
     }
     // Schüsse „durch Deckung“: zum zeitlich nächsten Kampf mit Treffern, wenn er höchstens 30 s entfernt ist.
@@ -740,7 +1020,7 @@ export function createFights(opts: {
     if (cover.length > 0) {
       const slots = new Map<string, Fight[]>();
       for (const f of fights) {
-        if (f.hits.length === 0) continue;
+        if (f.hits.length === 0 || f.kind !== 'player') continue;
         for (let b = Math.floor(f.start / FIGHT_GAP_MS); b <= Math.floor(f.end / FIGHT_GAP_MS); b++) {
           const key = `${f.epoch}:${b}`;
           const list = slots.get(key);
@@ -766,30 +1046,38 @@ export function createFights(opts: {
     }
     fights.sort((a, b) => b.end - a.end || b.start - a.start);
 
+    // Zeilen für frei eingegebene Namen: gleicher Name (Groß-/Kleinschreibung egal), eine Zeile
+    const freeKey = new Map<string, number>();
+    for (const list of assigns.values()) {
+      for (const a of list) {
+        if (a.refKind) continue;
+        const k = a.name.toLocaleLowerCase('de-DE');
+        freeKey.set(k, Math.min(freeKey.get(k) ?? Infinity, a.id));
+      }
+    }
+
     const trackable = opts.trackable();
     const steamIds = new Map<string, string>();
     const labels = new Map<string, string>();
-    interface Agg extends FightOpponent {
-      theirs: string[];
-    }
-    const opponents = new Map<string, Agg>();
-    const totals: FightsState['totals'] = {
-      kills: 0,
-      killsNamed: 0,
-      deaths: 0,
-      deathsNamed: 0,
-      dealt: 0,
-      taken: 0,
-      hitsOut: 0,
-      hitsIn: 0,
-      headOut: 0,
-      woundedOut: 0,
-      woundedIn: 0,
+    const targets = new Map<string, Target[]>();
+    const addTarget = (key: string, t: Target) => {
+      const list = targets.get(key) ?? [];
+      const same = list.find((x) => x.opponent === t.opponent);
+      if (same) same.anchor = Math.max(same.anchor, t.anchor);
+      else list.push(t);
+      targets.set(key, list);
     };
-    const weapons = new Map<string, { hits: number; damage: number; head: number; dist: number; distN: number }>();
-    const zones = new Map<FightZoneId, { out: number; in: number }>(ZONE_ORDER.map((z) => [z, { out: 0, in: 0 }]));
 
-    const summaries: FightSummary[] = [];
+    interface Calc {
+      f: Fight;
+      summary: FightSummary;
+      out: HitRow[];
+      inn: HitRow[];
+      counted: boolean;
+      dealt: number;
+      taken: number;
+    }
+    const calcs: Calc[] = [];
     const deathAt = new Map<string, number>();
     for (const f of fights) {
       const out = f.hits.filter((h) => h.out);
@@ -817,23 +1105,53 @@ export function createFights(opts: {
       const number = numbers.get(`${f.epoch}:${f.opponent}`);
       let key: string | null = null;
       let label = '';
+      let canTrack = false;
       if (f.person) {
         key = `n${f.person.deathId}`;
         label = f.person.name;
         steamIds.set(key, f.person.steamId);
-      } else if (f.opponent) {
+        canTrack = trackable;
+      } else if (f.assigned) {
+        const a = f.assigned;
+        const p = a.refKind === 'opponent' && a.refId ? personOf(a.refId) : undefined;
+        if (p) {
+          // derselbe Spieler wie ein bekannter Gegner: dieselbe Zeile, „Tracken“ wie dort
+          key = `n${p.deathId}`;
+          label = p.name;
+          steamIds.set(key, p.steamId);
+          canTrack = trackable;
+        } else if (a.refKind === 'tracked' && a.refId) {
+          key = `t${a.refId}`;
+          label = a.name;
+        } else {
+          key = `a${freeKey.get(a.name.toLocaleLowerCase('de-DE')) ?? a.id}`;
+          label = a.name;
+          canTrack = trackable;
+        }
+      } else if (f.kind === 'player' && f.opponent) {
         key = `u${number?.id ?? `${f.epoch}.${f.opponent}`}`;
         label = number ? `Unbekannt #${number.nr}` : 'Unbekannt';
+      } else if (f.source) {
+        label = f.source.label;
       }
       labels.set(f.id, label);
-      const canTrack = trackable && !!f.person;
-      summaries.push({
+      // auch an einem Kampf, dessen Name aus einer Todesmeldung kommt, wenn dort eine Zuweisung steht (ändern, aufheben)
+      const canAssign = f.kind === 'player' && isPlayerId(f.opponent) && f.hits.length > 0 && (!f.person || !!f.mark);
+      if (canAssign) {
+        addTarget(f.id, { opponent: f.opponent, anchor: f.start });
+        if (key) addTarget(key, { opponent: f.opponent, anchor: f.start });
+      }
+      const summary: FightSummary = {
         id: f.id,
         start: f.start,
         durationMs: f.end - f.start,
         opponent: label,
-        opponentKey: key,
-        named: f.person ? f.named : null,
+        opponentKey: f.kind === 'player' ? key : null,
+        named: f.named,
+        kind: f.kind,
+        source: f.source,
+        assignment: f.mark ?? null,
+        canAssign,
         kills,
         death,
         cause: f.death && !f.death.steamId ? (f.death.cause ?? null) : null,
@@ -850,115 +1168,181 @@ export function createFights(opts: {
         cover: f.cover,
         woundedOut: out.filter((h) => h.info === 'wounded').length,
         woundedIn: inn.filter((h) => h.info === 'wounded').length,
-        canTrack,
+        canTrack: canTrack && f.kind === 'player',
         place: null,
-      });
+      };
       if (f.death) deathAt.set(f.id, f.death.at);
       // der Tod zählt einmal: steht die Todesmeldung daneben für sich, dann dort
-      const counted = death && !f.paired;
-
-      totals.kills += kills;
-      if (f.person) totals.killsNamed += kills;
-      if (counted) {
-        totals.deaths++;
-        if (f.person) totals.deathsNamed++;
-      }
-      totals.dealt += dealt;
-      totals.taken += taken;
-      totals.hitsOut += out.length;
-      totals.hitsIn += inn.length;
-      for (const h of f.hits) {
-        const z = zones.get(zoneOf(h.area))!;
-        if (h.out) z.out++;
-        else z.in++;
-        if (h.info === 'wounded') {
-          if (h.out) totals.woundedOut++;
-          else totals.woundedIn++;
-        }
-      }
-      for (const h of out) {
-        if (h.area === 'head') totals.headOut++;
-        const w = weapons.get(h.weapon) ?? { hits: 0, damage: 0, head: 0, dist: 0, distN: 0 };
-        w.hits++;
-        w.damage += damage(h);
-        if (h.area === 'head') w.head++;
-        if (h.distance !== null) {
-          w.dist += h.distance;
-          w.distN++;
-        }
-        weapons.set(h.weapon, w);
-      }
-      if (key) {
-        const o =
-          opponents.get(key) ??
-          ({
-            key,
-            name: label,
-            anon: !f.person,
-            kills: 0,
-            deaths: 0,
-            dealt: 0,
-            taken: 0,
-            weapons: [],
-            lastAt: 0,
-            canTrack,
-            theirs: [],
-          } satisfies Agg);
-        o.kills += kills;
-        if (counted) o.deaths++;
-        o.dealt += dealt;
-        o.taken += taken;
-        o.lastAt = Math.max(o.lastAt, f.end);
-        o.theirs.push(...inn.map((h) => h.weapon).filter((w) => w && w !== 'N/A'));
-        opponents.set(key, o);
-      }
+      calcs.push({ f, summary, out, inn, counted: death && !f.paired, dealt, taken });
     }
 
-    const weaponList: FightWeapon[] = [...weapons.entries()]
-      .map(([weapon, w]) => ({
-        weapon,
-        hits: w.hits,
-        damage: round1(w.damage),
-        headHits: w.head,
-        avgDistance: w.distN > 0 ? round1(w.dist / w.distN) : null,
-      }))
-      .sort((a, b) => b.damage - a.damage || b.hits - a.hits)
-      .slice(0, 12);
-    const opponentList: FightOpponent[] = [...opponents.values()]
-      .map(({ theirs, ...o }) => ({
-        ...o,
-        dealt: round1(o.dealt),
-        taken: round1(o.taken),
-        weapons: ranked(theirs).slice(0, 3),
-      }))
-      .sort((a, b) => b.lastAt - a.lastAt)
-      .slice(0, 50);
-    totals.dealt = round1(totals.dealt);
-    totals.taken = round1(totals.taken);
+    const inScope = (c: Calc, scope: FightsScope) =>
+      scope === 'all' || (scope === 'env' ? c.f.kind === 'env' : c.f.kind !== 'env');
+    const aggregate = (scope: FightsScope): ScopeState => {
+      interface Agg extends FightOpponent {
+        theirs: string[];
+      }
+      const opponents = new Map<string, Agg>();
+      const sources = new Map<string, FightSourceRow>();
+      const totals: FightsState['totals'] = { ...EMPTY_TOTALS };
+      const weapons = new Map<string, { hits: number; damage: number; head: number; dist: number; distN: number }>();
+      const zones = new Map<FightZoneId, { out: number; in: number }>(ZONE_ORDER.map((z) => [z, { out: 0, in: 0 }]));
+      const list: FightSummary[] = [];
+      for (const c of calcs) {
+        if (!inScope(c, scope)) continue;
+        const { f, summary, out, inn, counted, dealt, taken } = c;
+        list.push(summary);
+        const named = f.named !== null;
+        totals.kills += summary.kills;
+        if (named) totals.killsNamed += summary.kills;
+        if (counted) {
+          totals.deaths++;
+          if (named) totals.deathsNamed++;
+        }
+        totals.dealt += dealt;
+        totals.taken += taken;
+        totals.hitsOut += out.length;
+        totals.hitsIn += inn.length;
+        for (const h of f.hits) {
+          const z = zones.get(zoneOf(h.area))!;
+          if (h.out) z.out++;
+          else z.in++;
+          if (h.info === 'wounded') {
+            if (h.out) totals.woundedOut++;
+            else totals.woundedIn++;
+          }
+        }
+        for (const h of out) {
+          if (h.area === 'head') totals.headOut++;
+          const w = weapons.get(h.weapon) ?? { hits: 0, damage: 0, head: 0, dist: 0, distN: 0 };
+          w.hits++;
+          w.damage += damage(h);
+          if (h.area === 'head') w.head++;
+          if (h.distance !== null) {
+            w.dist += h.distance;
+            w.distN++;
+          }
+          weapons.set(h.weapon, w);
+        }
+        const key = summary.opponentKey;
+        if (f.kind === 'player' && key) {
+          const o =
+            opponents.get(key) ??
+            ({
+              key,
+              name: summary.opponent,
+              anon: f.named === null,
+              kills: 0,
+              deaths: 0,
+              dealt: 0,
+              taken: 0,
+              weapons: [],
+              lastAt: 0,
+              canTrack: summary.canTrack,
+              assigned: false,
+              uncertain: false,
+              canAssign: false,
+              stable: false,
+              theirs: [],
+            } satisfies Agg);
+          o.kills += summary.kills;
+          if (counted) o.deaths++;
+          o.dealt += dealt;
+          o.taken += taken;
+          o.lastAt = Math.max(o.lastAt, f.end);
+          o.theirs.push(...inn.map((h) => h.weapon).filter((w) => w && w !== 'N/A'));
+          if (f.named === 'assigned') o.assigned = true;
+          if (f.named === 'stable') o.stable = true;
+          if (f.mark && (f.mark.state === 'uncertain' || f.mark.state === 'suspended')) o.uncertain = true;
+          if (summary.canAssign) o.canAssign = true;
+          // eine Zeile mit Namen bleibt mit Namen, auch wenn ein Kampf darin von Hand benannt ist
+          if (f.named !== null) o.anon = false;
+          opponents.set(key, o);
+        }
+        if (f.kind === 'env' && f.source) {
+          const r =
+            sources.get(f.source.id) ??
+            ({
+              ...f.source,
+              taken: 0,
+              dealt: 0,
+              deaths: 0,
+              kills: 0,
+              hitsIn: 0,
+              hitsOut: 0,
+              lastAt: 0,
+            } satisfies FightSourceRow);
+          r.taken += taken;
+          r.dealt += dealt;
+          if (counted) r.deaths++;
+          r.kills += summary.kills;
+          r.hitsIn += inn.length;
+          r.hitsOut += out.length;
+          r.lastAt = Math.max(r.lastAt, f.end);
+          sources.set(f.source.id, r);
+        }
+      }
+      totals.dealt = round1(totals.dealt);
+      totals.taken = round1(totals.taken);
+      return {
+        totals,
+        fights: list,
+        fightCount: list.length,
+        opponents: [...opponents.values()]
+          .map(({ theirs, ...o }) => ({
+            ...o,
+            dealt: round1(o.dealt),
+            taken: round1(o.taken),
+            weapons: ranked(theirs).slice(0, 3),
+          }))
+          .sort((a, b) => b.lastAt - a.lastAt)
+          .slice(0, 50),
+        weapons: [...weapons.entries()]
+          .map(([weapon, w]) => ({
+            weapon,
+            hits: w.hits,
+            damage: round1(w.damage),
+            headHits: w.head,
+            avgDistance: w.distN > 0 ? round1(w.dist / w.distN) : null,
+          }))
+          .sort((a, b) => b.damage - a.damage || b.hits - a.hits)
+          .slice(0, 12),
+        zones: ZONE_ORDER.map((zone) => ({ zone, ...zones.get(zone)! })),
+        sources: [...sources.values()]
+          .map((r) => ({ ...r, taken: round1(r.taken), dealt: round1(r.dealt) }))
+          .sort((a, b) => b.lastAt - a.lastAt)
+          .slice(0, 50),
+      };
+    };
+    const scopes = {
+      players: aggregate('players'),
+      env: aggregate('env'),
+      all: aggregate('all'),
+    } satisfies Record<FightsScope, ScopeState>;
 
     return {
-      state: {
+      base: {
         server: name,
         relayId,
         period,
         from,
-        totals,
-        fights: summaries,
-        fightCount: summaries.length,
-        opponents: opponentList,
-        weapons: weaponList,
-        zones: ZONE_ORDER.map((zone) => ({ zone, ...zones.get(zone)! })),
+        ids: idsInfo(evidence, assigns),
+        scopeCounts: { players: scopes.players.fightCount, env: scopes.env.fightCount, all: scopes.all.fightCount },
       },
+      scopes,
       fights: new Map(fights.map((f) => [f.id, f])),
       steamIds,
       labels,
       deathAt,
+      targets,
+      evidence,
     };
   }
 
   /** Gerechneter Stand je Zeitraum: gilt, bis sich die Daten (`version`) oder der Zeitraum ändern */
   function model(relayId: string, name: string, period: FightsPeriod): Model {
-    const key = `${relayId}|${periodStart(relayId, period)}|${version}|${opts.trackable()}`;
+    // Belege und Zuweisungen hängen an der Wipe-Zeit, auch für „Heute“ und „Diese Sitzung“
+    const key = `${relayId}|${periodStart(relayId, period)}|${memo.wipes[relayId]}|${version}|${opts.trackable()}`;
     const hit = cache.get(period);
     if (hit && hit.key === key) return hit.model;
     const built = build(relayId, name, period);
@@ -1045,6 +1429,117 @@ export function createFights(opts: {
   };
   const periodOf = (raw: unknown): FightsPeriod =>
     FIGHTS_PERIODS.includes(raw as FightsPeriod) ? (raw as FightsPeriod) : 'wipe';
+  const scopeOf = (raw: unknown): FightsScope =>
+    FIGHTS_SCOPES.includes(raw as FightsScope) ? (raw as FightsScope) : 'players';
+  const EMPTY_IDS: FightIdsInfo = { pairings: 0, repeated: 0, stable: 0, contradictions: 0, assignments: 0 };
+
+  /** Ziele hinter einem Schlüssel der Ansicht (Kampf-ID oder Zeile der Gegnerliste), nur auf dem aktiven Server */
+  function targetsOf(
+    key: unknown,
+    period: unknown,
+  ): { relayId: string; m: Model; key: string; targets: Target[] } | undefined {
+    const active = opts.active();
+    if (!active || typeof key !== 'string' || !/^[dhunat][0-9.]{1,40}$/.test(key)) return undefined;
+    const m = model(active.relayId, active.name, periodOf(period));
+    const targets = m.targets.get(key);
+    return targets && targets.length > 0 ? { relayId: active.relayId, m, key, targets } : undefined;
+  }
+
+  /** Bekannte Gegner dieses Servers: Namen aus Todesmeldungen, jüngster Name je SteamID, ohne SteamID nach außen */
+  function knownOpponents(relayId: string): { key: string; name: string }[] {
+    const rows = db
+      .select({ id: fightDeaths.id, steamId: fightDeaths.steamId, name: fightDeaths.name })
+      .from(fightDeaths)
+      .where(and(eq(fightDeaths.relayId, relayId), isNotNull(fightDeaths.steamId), isNotNull(fightDeaths.name)))
+      .orderBy(desc(fightDeaths.at))
+      .limit(DEATHS_MAX)
+      .all();
+    const seen = new Set<string>();
+    const out: { key: string; name: string }[] = [];
+    for (const r of rows) {
+      if (!r.steamId || !r.name || seen.has(r.steamId)) continue;
+      seen.add(r.steamId);
+      out.push({ key: `n${r.id}`, name: r.name });
+      if (out.length >= 50) break;
+    }
+    return out;
+  }
+
+  /** Getrackte Spieler: BM-Spieler-ID und Name, sonst nichts; `null` ohne Modul */
+  function trackedList(): { id: string; name: string }[] | null {
+    const list = opts.tracked?.();
+    if (!list) return null;
+    const seen = new Set<string>();
+    const out: { id: string; name: string }[] = [];
+    for (const t of list) {
+      const name = printable(t.name, NAME_MAX);
+      if (!/^[0-9A-Za-z]{1,24}$/.test(t.id) || !name || seen.has(t.id)) continue;
+      seen.add(t.id);
+      out.push({ id: t.id, name });
+      if (out.length >= 100) break;
+    }
+    return out;
+  }
+
+  /** Auswahl beim Zuweisen → Name und Verweis; `string`: Fehlertext */
+  function choiceOf(
+    relayId: string,
+    raw: unknown,
+  ): { name: string; refKind: string | null; refId: string | null } | string {
+    const c = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    if (c.kind === 'opponent') {
+      if (typeof c.key !== 'string' || !/^n\d{1,12}$/.test(c.key)) return 'Diesen Gegner gibt es nicht mehr.';
+      const row = db
+        .select({ steamId: fightDeaths.steamId, name: fightDeaths.name })
+        .from(fightDeaths)
+        .where(and(eq(fightDeaths.id, Number(c.key.slice(1))), eq(fightDeaths.relayId, relayId)))
+        .get();
+      if (!row?.steamId || !row.name) return 'Diesen Gegner gibt es nicht mehr.';
+      return { name: row.name, refKind: 'opponent', refId: row.steamId };
+    }
+    if (c.kind === 'tracked') {
+      const list = trackedList();
+      if (!list) return 'Das Battlemetrics-Modul ist nicht eingerichtet.';
+      const t = typeof c.id === 'string' ? list.find((x) => x.id === c.id) : undefined;
+      if (!t) return 'Diesen Spieler trackt die App nicht (mehr).';
+      return { name: printable(t.name, ASSIGN_NAME_MAX), refKind: 'tracked', refId: t.id };
+    }
+    if (c.kind === 'name') {
+      const name = typeof c.name === 'string' && c.name.length <= 200 ? printable(c.name, ASSIGN_NAME_MAX) : '';
+      if (!name) return `Bitte einen Namen eingeben (höchstens ${ASSIGN_NAME_MAX} Zeichen).`;
+      return { name, refKind: null, refId: null };
+    }
+    return 'Unbekannte Auswahl.';
+  }
+
+  /** Zuweisungen einer Kennung, die im Abschnitt von `anchor` gelten (bzw. aus einem früheren Wipe stammen) */
+  function sameSegment(
+    relayId: string,
+    m: Model,
+    t: Target,
+  ): { stale: AssignRow[]; same: AssignRow[]; all: AssignRow[] } {
+    const wipe = memo.wipes[relayId];
+    const ev = m.evidence.get(t.opponent);
+    const seg = segmentOf(ev, t.anchor);
+    const rows = db
+      .select()
+      .from(fightAssignments)
+      .where(and(eq(fightAssignments.relayId, relayId), eq(fightAssignments.opponent, t.opponent)))
+      .orderBy(desc(fightAssignments.at), desc(fightAssignments.id))
+      .all();
+    const all = rows.filter((a) => inWipe(a, wipe));
+    return {
+      stale: rows.filter((a) => !inWipe(a, wipe)),
+      same: all.filter((a) => segmentOf(ev, a.anchorAt) === seg),
+      all,
+    };
+  }
+
+  const changed = () => {
+    version++;
+    cache.clear();
+    notify();
+  };
 
   const EMPTY_TOTALS: FightsState['totals'] = {
     kills: 0,
@@ -1073,6 +1568,7 @@ export function createFights(opts: {
     read(query) {
       const q = query && typeof query === 'object' ? (query as Record<string, unknown>) : {};
       const period = periodOf(q.period);
+      const scope = scopeOf(q.scope);
       const limit =
         typeof q.limit === 'number' && Number.isInteger(q.limit)
           ? Math.max(1, Math.min(FIGHTS_LIMIT_MAX, q.limit))
@@ -1091,19 +1587,24 @@ export function createFights(opts: {
           opponents: [],
           weapons: [],
           zones: ZONE_ORDER.map((zone) => ({ zone, out: 0, in: 0 })),
+          scope,
+          sources: [],
+          scopeCounts: { players: 0, env: 0, all: 0 },
+          ids: EMPTY_IDS,
           ...rest,
         };
       }
       learnWipe();
       const m = model(active.relayId, active.name, period);
+      const state = m.scopes[scope];
       const wipeFrom = memo.wipes[active.relayId];
       const where = places(active.relayId);
-      const fights = m.state.fights.slice(0, limit).map((f) => {
+      const fights = state.fights.slice(0, limit).map((f) => {
         const at = m.deathAt.get(f.id);
         // nur Tode des laufenden Wipes: der Ort gehört zur Karte dieses Wipes
         return at !== undefined && wipeFrom !== undefined && at >= wipeFrom ? { ...f, place: placeOf(where, at) } : f;
       });
-      return { ...m.state, fights, ...rest };
+      return { ...m.base, ...state, fights, scope, ...rest };
     },
     hits(id, rawPeriod) {
       const active = opts.active();
@@ -1126,10 +1627,19 @@ export function createFights(opts: {
     },
     trackInput(key) {
       const active = opts.active();
-      if (!active || typeof key !== 'string' || !/^n\d{1,12}$/.test(key)) {
+      if (!active || typeof key !== 'string' || !/^[na]\d{1,12}$/.test(key)) {
         return { ok: false, text: 'Diesen Gegner gibt es nicht mehr.' };
       }
       if (!opts.trackable()) return { ok: false, text: 'Das Battlemetrics-Modul ist nicht eingerichtet.' };
+      if (key.startsWith('a')) {
+        // von Hand benannt (RCP-0050): nur der Name, eine SteamID gibt es dazu nicht
+        const a = db
+          .select({ name: fightAssignments.name, refKind: fightAssignments.refKind })
+          .from(fightAssignments)
+          .where(and(eq(fightAssignments.id, Number(key.slice(1))), eq(fightAssignments.relayId, active.relayId)))
+          .get();
+        return a && !a.refKind ? { ok: true, input: a.name } : { ok: false, text: 'Diesen Gegner gibt es nicht mehr.' };
+      }
       // nur ein Tod dieses Servers mit SteamID: die Oberfläche kann nichts anderes erfragen
       const row = db
         .select({ steamId: fightDeaths.steamId })
@@ -1144,6 +1654,7 @@ export function createFights(opts: {
           tx.delete(fightHits).run();
           tx.delete(fightDeaths).run();
           tx.delete(fightOpponents).run();
+          tx.delete(fightAssignments).run();
         });
         // Namen und SteamIDs sollen auch nicht im WAL stehen bleiben
         scrubWal(db, log, 'app');
@@ -1158,6 +1669,107 @@ export function createFights(opts: {
       } catch (e) {
         log('app', `Kämpfe: Löschen fehlgeschlagen: ${e instanceof Error ? e.name : 'Fehler'}`);
         return { ok: false, text: 'Die Kampf-Daten ließen sich nicht löschen.' };
+      }
+    },
+    assignInfo(key, period) {
+      const t = targetsOf(key, period);
+      if (!t) return null;
+      const { m, targets, relayId } = t;
+      const evs = targets.map((x) => m.evidence.get(x.opponent)).filter((e): e is Evidence => !!e);
+      const list = evs.flatMap((e) => e.list).sort((a, b) => a.at - b.at);
+      const first = targets[0]!;
+      const seg = sameSegment(relayId, m, first);
+      const cur = seg.same[0];
+      const ev = m.evidence.get(first.opponent);
+      const label =
+        m.labels.get(t.key) ??
+        FIGHTS_SCOPES.flatMap((sc) => m.scopes[sc].opponents).find((o) => o.key === t.key)?.name ??
+        '';
+      return {
+        label,
+        kennungen: targets.length,
+        current: cur
+          ? {
+              name: cur.name,
+              via: cur.refKind === 'opponent' ? 'opponent' : cur.refKind === 'tracked' ? 'tracked' : 'name',
+              state: ev && ev.changes.length > 0 ? 'uncertain' : 'active',
+            }
+          : null,
+        evidence: {
+          pairings: list.length,
+          connections: new Set(list.map((x) => x.epoch)).size,
+          spanMs: list.length > 0 ? list.at(-1)!.at - list[0]!.at : 0,
+          contradiction: evs.some((e) => e.changes.length > 0),
+          stable: evs.some((e) => e.stable),
+          name: list.at(-1)?.name || null,
+        },
+        server: m.base.ids,
+        opponents: knownOpponents(relayId),
+        tracked: trackedList(),
+      };
+    },
+    assign(key, period, rawChoice) {
+      try {
+        const t = targetsOf(key, period);
+        if (!t) return { ok: false, text: 'Diesen Gegner gibt es nicht mehr.' };
+        const choice = choiceOf(t.relayId, rawChoice);
+        if (typeof choice === 'string') return { ok: false, text: choice };
+        const count =
+          db
+            .select({ n: sql<number>`count(*)` })
+            .from(fightAssignments)
+            .where(eq(fightAssignments.relayId, t.relayId))
+            .get()?.n ?? 0;
+        if (count + t.targets.length > ASSIGNMENTS_MAX) {
+          return { ok: false, text: `Höchstens ${ASSIGNMENTS_MAX} Zuweisungen je Server.` };
+        }
+        const wipe = memo.wipes[t.relayId];
+        const at = now();
+        db.transaction((tx) => {
+          for (const target of t.targets) {
+            const { stale, same } = sameSegment(t.relayId, t.m, target);
+            for (const a of [...stale, ...same]) tx.delete(fightAssignments).where(eq(fightAssignments.id, a.id)).run();
+            tx.insert(fightAssignments)
+              .values({
+                relayId: t.relayId,
+                opponent: target.opponent,
+                name: choice.name,
+                refKind: choice.refKind,
+                refId: choice.refId,
+                anchorAt: target.anchor,
+                wipeAt: wipe ?? null,
+                at,
+              })
+              .run();
+          }
+        });
+        changed();
+        return { ok: true, text: `Zugewiesen: ${choice.name}` };
+      } catch (e) {
+        log('app', `Kämpfe: Zuweisen fehlgeschlagen: ${e instanceof Error ? e.name : 'Fehler'}`);
+        return { ok: false, text: 'Die Zuweisung ließ sich nicht speichern.' };
+      }
+    },
+    unassign(key, period) {
+      try {
+        const t = targetsOf(key, period);
+        if (!t) return { ok: false, text: 'Diesen Gegner gibt es nicht mehr.' };
+        let removed = 0;
+        db.transaction((tx) => {
+          for (const target of t.targets) {
+            const { stale, same, all } = sameSegment(t.relayId, t.m, target);
+            // eine ausgesetzte Zuweisung (anderer Abschnitt) hebt „Aufheben“ ebenso auf
+            for (const a of [...stale, ...(same.length > 0 ? same : all)]) {
+              removed += tx.delete(fightAssignments).where(eq(fightAssignments.id, a.id)).run().changes;
+            }
+          }
+        });
+        if (removed === 0) return { ok: false, text: 'Hier gibt es keine Zuweisung.' };
+        changed();
+        return { ok: true, text: 'Zuweisung aufgehoben.' };
+      } catch (e) {
+        log('app', `Kämpfe: Aufheben fehlgeschlagen: ${e instanceof Error ? e.name : 'Fehler'}`);
+        return { ok: false, text: 'Die Zuweisung ließ sich nicht aufheben.' };
       }
     },
     tick() {
