@@ -696,7 +696,7 @@ describe('RCP-0031 Probe-Daten', () => {
         ['Tor alt', 'switch', 'unreachable', null],
       ]);
       const tc = core.devices().devices[2]!.storage!;
-      expect(tc).toMatchObject({ cupboard: true, slots: 5, capacity: 24 });
+      expect(tc).toMatchObject({ cupboard: true, slots: 7, capacity: 24 });
       expect(tc.items[0]).toEqual({ itemId: -2099697608, quantity: 9800, blueprint: false });
       expect(tc.protectionExpiry - Date.now()).toBeGreaterThan(7 * 3_600_000);
       expect(tc.protectionExpiry - Date.now()).toBeLessThan(8 * 3_600_000);

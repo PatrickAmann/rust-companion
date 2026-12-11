@@ -343,7 +343,7 @@ export type DeviceKind = 'switch' | 'alarm' | 'storage' | 'other';
 
 /** Inhalt eines Storage Monitors */
 export interface StorageSummary {
-  /** Gleiche Gegenstände zusammengezählt, größte Menge zuerst; Namen kennt die App noch nicht, nur die ID */
+  /** Gleiche Gegenstände zusammengezählt, größte Menge zuerst; Namen löst `shared/items.ts` aus der ID auf (RCP-0044) */
   items: { itemId: number; quantity: number; blueprint: boolean }[];
   /** Belegte Plätze */
   slots: number;

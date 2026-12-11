@@ -661,7 +661,7 @@ h2 {
 }
 .items {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
   gap: 6px;
 }
 .items span {
@@ -680,6 +680,15 @@ h2 {
 .items b {
   color: var(--text-primary);
   font-weight: 600;
+}
+.items em {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-style: normal;
+}
+.items .unknown em {
+  color: var(--text-muted);
 }
 .devacts,
 .devform {

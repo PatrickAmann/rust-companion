@@ -10,6 +10,7 @@ import {
 } from '@tabler/icons-react';
 import { useCallback, useState, type FormEvent } from 'react';
 import type { DeviceKind, DeviceSummary } from '../../shared/api.js';
+import { itemLabel, knownItem, orderItems, unknownItems } from '../../shared/items.js';
 import { useAutomation } from '../automation.js';
 import { useCameras } from '../cameras.js';
 import { deviceState, Toggle, upkeep, useDevices, type DevicesHandle } from '../devices.js';
@@ -36,6 +37,7 @@ function DeviceCard(props: { device: DeviceSummary; icon: Icon; connected: boole
   const lit = d.state === 'ok' && d.on === true;
   const storage = d.state === 'unreachable' ? null : d.storage;
   const cupboard = storage ? upkeep(storage, now) : null;
+  const unknown = storage ? unknownItems(storage.items) : 0;
 
   const save = (e: FormEvent) => {
     e.preventDefault();
@@ -69,20 +71,32 @@ function DeviceCard(props: { device: DeviceSummary; icon: Icon; connected: boole
         <>
           {storage.items.length > 0 ? (
             <div className="items" data-testid="device-items">
-              {storage.items.map((i) => (
-                <span key={`${i.itemId}:${i.blueprint}`} title={i.blueprint ? 'Blaupause' : undefined}>
-                  ID {i.itemId}
-                  {i.blueprint ? ' (BP)' : ''}
-                  <b>{NUMBER.format(i.quantity)}</b>
-                </span>
-              ))}
+              {orderItems(storage.items, storage.cupboard).map((i) => {
+                const known = knownItem(i.itemId);
+                return (
+                  <span
+                    key={`${i.itemId}:${i.blueprint}`}
+                    className={known ? undefined : 'unknown'}
+                    title={known ? `${known.shortname} · ID ${i.itemId}` : 'Diesen Gegenstand kennt die App nicht'}
+                    data-testid="device-item"
+                  >
+                    <em>{itemLabel(i)}</em>
+                    <b>{NUMBER.format(i.quantity)}</b>
+                  </span>
+                );
+              })}
             </div>
           ) : (
             <div className="k">Der Behälter ist leer.</div>
           )}
-          <div className="m">
-            {cupboard ? `${storage.slots} von ${storage.capacity} Plätzen belegt · ` : ''}
-            {d.at ? `Stand ${CLOCK.format(d.at)} · ` : ''}Namen der Gegenstände kennt die App noch nicht.
+          <div className="m" data-testid="device-items-note">
+            {[
+              cupboard ? `${storage.slots} von ${storage.capacity} Plätzen belegt` : '',
+              d.at ? `Stand ${CLOCK.format(d.at)}` : '',
+              unknown === 1 ? '1 unbekannter Gegenstand' : unknown > 1 ? `${unknown} unbekannte Gegenstände` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </div>
         </>
       ) : null}

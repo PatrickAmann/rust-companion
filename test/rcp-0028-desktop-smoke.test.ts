@@ -270,10 +270,23 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(alarm).toContain('Zuletzt ausgelöst: noch nie');
       const storage = await text('[data-testid=devices-storage]');
       expect(storage).toMatch(/Haupt-TC\s+Storage Monitor · Upkeep reicht noch 7 h \d+ min/);
-      // Gegenstände mit ID und Menge, gleiche zusammengezählt (Holz 1000 + 3200)
-      expect(storage).toMatch(/ID -151838493\s*4\.200/);
-      expect(storage).toMatch(/ID 317398316\s*38/);
-      expect(storage).toContain('5 von 24 Plätzen belegt');
+      // RCP-0044: Gegenstände mit Namen und Menge, gleiche zusammengezählt (Holz 1000 + 3200); am Tool Cupboard die
+      // Upkeep-Ressourcen in fester Reihenfolge vorn, Blaupause benannt, Unbekanntes ehrlich als ID
+      expect(
+        await cdp.eval(
+          '[...document.querySelectorAll("[data-testid=devices-storage] [data-testid=device-item]")].map((e) => e.innerText.replace(/\\s+/g, " ").trim())',
+        ),
+      ).toEqual([
+        'Holz 4.200',
+        'Steine 9.800',
+        'Metallfragmente 1.100',
+        'Hochwertiges Metall 38',
+        'ID 123456789 3',
+        'Blaupause: Garagentor 1',
+      ]);
+      expect(storage).toContain('7 von 24 Plätzen belegt');
+      expect(await text('[data-testid=device-items-note]')).toContain('1 unbekannter Gegenstand');
+      expect(storage).not.toContain('kennt die App noch nicht');
       expect(await cdp.eval('document.querySelector("[data-testid=devices-storage] .warn") !== null')).toBe(true);
       // RCP-0036: Kameras (Liste, Live-Bild, Umschalten, Steuerung, Abo-Ende)
       expect(await text('[data-testid=cameras-empty]')).toContain('Noch keine Kamera eingetragen');

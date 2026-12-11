@@ -355,12 +355,16 @@ export async function createFakePorts(
           capacity: 24,
           hasProtection: true,
           protectionExpiry: upkeepUntil,
+          // Holz (zwei Stapel), Steine, Metallfragmente, hochwertiges Metall: echte IDs (shared/items.ts)
           items: [
             { itemId: -151838493, quantity: 1000, itemIsBlueprint: false },
             { itemId: -151838493, quantity: 3200, itemIsBlueprint: false },
             { itemId: -2099697608, quantity: 9800, itemIsBlueprint: false },
             { itemId: 69511070, quantity: 1100, itemIsBlueprint: false },
             { itemId: 317398316, quantity: 38, itemIsBlueprint: false },
+            // RCP-0044: eine Blaupause (Garagentor) und eine ID, die die App nicht kennt
+            { itemId: -148794216, quantity: 1, itemIsBlueprint: true },
+            { itemId: 123456789, quantity: 3, itemIsBlueprint: false },
           ],
         },
       };
