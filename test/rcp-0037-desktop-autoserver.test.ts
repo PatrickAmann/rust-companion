@@ -194,6 +194,19 @@ describe('RCP-0037 menu_data.json', () => {
     expect(parseMenuData(text, T0).saved).toEqual([{ name: 'X', address: A, lastConnected: undefined }]);
   });
 
+  it('[AK Parser] Felder des echten Clients: Address, ConnectionPort, LastConnected in Sekunden', async () => {
+    const at = Date.UTC(2026, 11, 9, 20, 0, 0);
+    const text = JSON.stringify({
+      SavedServers: [{ Address: '192.0.2.10', ConnectionPort: 28015, LastConnected: at / 1000, Name: 'X' }],
+      ReadNotifications: [],
+    });
+    expect(parseMenuData(text, T0)).toEqual({
+      saved: [{ name: 'X', address: A, lastConnected: at }],
+      orphans: [],
+      truncated: false,
+    });
+  });
+
   it('[AK Parser] Zeitpunkt als Sekunden, Millisekunden, .NET-Ticks oder Datumstext; Unglaubwürdiges entfällt', async () => {
     const at = Date.UTC(2026, 11, 9, 20, 0, 0);
     expect(parseWhen(at / 1000, T0)).toBe(at);

@@ -197,7 +197,8 @@ export function parseMenuData(text: string, now: number): MenuData {
     const clean = printable(name, 100);
     if (!clean) continue;
     const ip = field(o, 'ip', 'address');
-    const port = field(o, 'port');
+    // der echte Client schreibt `ConnectionPort`
+    const port = field(o, 'connectionport', 'port');
     const addr =
       typeof ip === 'string' && (typeof port === 'number' || typeof port === 'string')
         ? address(ip.trim(), typeof port === 'string' ? port.trim() : port)
