@@ -71,6 +71,13 @@
       "when": 1796935313202,
       "tag": "0009_fair_abomination",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796946283185,
+      "tag": "0010_cute_thunderbolt",
+      "breakpoints": true
     }
   ]
 }

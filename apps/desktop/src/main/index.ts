@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, screen, shell } from 'electron';
+import { BattlemetricsApi } from '@rust-companion/core/battlemetrics/api.js';
 import { openDb, type Db } from '@rust-companion/core/db/index.js';
 import { createLog } from '@rust-companion/core/log.js';
 import { FacepunchAuth, FacepunchPush, LOGIN_RETURN_URL } from '@rust-companion/core/rustplus/facepunch.js';
@@ -14,7 +15,7 @@ import { registerBridge } from './bridge.js';
 import { createCameraRecorder } from './camera-record.js';
 import { fileThumbCache } from './cameras.js';
 import { createDesktopCore, type DesktopCore } from './core.js';
-import { createFakePorts } from './fake.js';
+import { createFakePorts, fakeObserved } from './fake.js';
 import { captureLogin } from './login.js';
 import { fileMapCache } from './map.js';
 import { createMinimap, MINIMAP_MIN_HEIGHT, MINIMAP_MIN_WIDTH, type Bounds, type Minimap } from './minimap.js';
@@ -22,6 +23,7 @@ import type { Notice } from './notify.js';
 import { dataDir, dataPaths } from './paths.js';
 import { nodeClientFiles } from './rustclient.js';
 import { createStore } from './settings.js';
+import { BM_TOKEN_URL } from './tracker.js';
 import { githubReleases } from './update.js';
 import { isOwnSender, sendToWindows } from './windows.js';
 
@@ -327,6 +329,8 @@ if (!app.requestSingleInstanceLock()) {
         version: app.getVersion(),
         source: 'release' in ports ? ports.release : realUpdateCheck ? githubReleases(app.getVersion()) : undefined,
       },
+      // Battlemetrics (RCP-0041): echte API nur mit dem Token des Nutzers; im Probe-Modus die unechte, ohne Netz
+      battlemetrics: 'battlemetrics' in ports ? ports.battlemetrics : (token) => new BattlemetricsApi(token),
     });
     core = desktop;
     const area = (d: Electron.Display): Bounds => ({ ...d.workArea });
@@ -377,6 +381,13 @@ if (!app.requestSingleInstanceLock()) {
         else void shell.openExternal(url);
         return true;
       },
+      tracker: desktop.tracker,
+      openBmTokens: () => {
+        // feste Adresse aus `tracker.ts`; aus der Oberfläche kommt keine
+        if (fake) opened.push(BM_TOKEN_URL);
+        else void shell.openExternal(BM_TOKEN_URL);
+        return true;
+      },
       viewer: (event) => {
         const sender = (event as { sender?: unknown }).sender;
         if (isOwnSender(sender, [mainWindow])) return 'main';
@@ -403,6 +414,11 @@ if (!app.requestSingleInstanceLock()) {
                 return typeof arg === 'number' && desktop.startTimer('Probe-Timer', Math.max(100, arg)).ok;
               }
               if (name === 'click') return void openAlarms();
+              // Battlemetrics: ein Probe-Spieler kommt oder geht, danach sofort ein Abruf
+              if (name === 'bm') return ports.probe.bm() && desktop.tracker.tick(true).then(() => true);
+              if (name === 'bmHistory') {
+                return typeof arg === 'string' && desktop.tracker.feed(arg.slice(0, 12), fakeObserved(Date.now()));
+              }
               if (name === 'state') {
                 return {
                   shown,
@@ -412,6 +428,7 @@ if (!app.requestSingleInstanceLock()) {
                   minimapSets,
                   cameras: ports.probe.cameras(),
                   releaseRequests: ports.probe.releaseRequests(),
+                  bmRequests: ports.probe.bmRequests(),
                 };
               }
               return null;

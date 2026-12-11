@@ -68,6 +68,8 @@ export interface Activity {
   serverDetected(relayId: string): void;
   /** Beobachtet die Verbindung (entprellt); der Hauptprozess ruft es regelmäßig auf */
   watch(): void;
+  /** Login, Logout oder Namenswechsel eines getrackten Spielers (Battlemetrics, RCP-0041) */
+  tracker(e: { relayId: string; type: string; text: string }): void;
   /** Legt einen Timer mit beliebiger Dauer an (Probe-Modus, Tests) */
   startTimer(name: string, ms: number, by: string | null): ActionResult;
 }
@@ -116,6 +118,8 @@ export function createActivity(opts: {
   time: () => Promise<string>;
   /** Letzter Team-Stand des Servers aus der Übersicht, höchstens `maxAge` alt */
   lastTeam: (relayId: string, maxAge: number) => TeamMemberSummary[] | undefined;
+  /** Zeilen des Battlemetrics-Moduls zu einem Alarm („Getrackte Gegner online“, RCP-0041); ohne Angabe keine */
+  enemies?: (relayId: string, at: number) => string[];
 }): Activity {
   const { db, servers, now, log, onChange, lastTeam } = opts;
   const store = createStore(db);
@@ -249,6 +253,12 @@ export function createActivity(opts: {
       onChange();
       return;
     }
+    let enemies: string[] = [];
+    try {
+      enemies = opts.enemies?.(relayId, t) ?? [];
+    } catch (e) {
+      log('app', `Gegner zum Alarm nicht lesbar: ${String(e)}`);
+    }
     const entry = record({
       relayId,
       kind: 'alarm',
@@ -256,6 +266,7 @@ export function createActivity(opts: {
       data: {
         type: 'alarm',
         name,
+        ...(enemies.length > 0 && { enemies }),
         message: s.source === 'push' ? s.message : '',
         sources: [s.source],
         count: 1,
@@ -352,6 +363,7 @@ export function createActivity(opts: {
               last: Number(d.last ?? e.at),
               teamOnline: Array.isArray(d.teamOnline) ? d.teamOnline.map(String) : null,
               teamTotal: typeof d.teamTotal === 'number' ? d.teamTotal : null,
+              enemies: Array.isArray(d.enemies) ? d.enemies.slice(0, 4).map((x) => printable(String(x), 400)) : [],
             }
           : null,
     };
@@ -554,6 +566,12 @@ export function createActivity(opts: {
         text: `Server automatisch erkannt: ${serverName(relayId)}`,
         data: { type: 'auto' },
       });
+    },
+    tracker(e) {
+      if (stopped) return;
+      // nur gekoppelte Server, wie beim Alarm-Push
+      if (!db.select().from(serverTable).where(eq(serverTable.relayId, e.relayId)).get()) return;
+      record({ relayId: e.relayId, kind: 'tracker', text: e.text, data: { type: e.type } });
     },
     watch,
   };

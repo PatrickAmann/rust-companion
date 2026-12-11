@@ -1,0 +1,644 @@
+// Spieler und Tracker der App (RCP-0041): das Battlemetrics-Modul des Kerns (`createBm`) ohne Chat, dazu Token,
+// Gruppen und der Verlauf getrackter Spieler aus den eigenen Abrufen. Nur öffentliche Daten der offiziellen API mit
+// dem Token des Nutzers; nichts davon wird mit Rust+-Daten (Positionen, Karte, Kameras) verknüpft.
+import { and, asc, eq, gt, lt, sql } from 'drizzle-orm';
+import { parseBmPlayerRef, parseBmServerRef } from '@rust-companion/core/battlemetrics/api.js';
+import { BattlemetricsError, type Battlemetrics } from '@rust-companion/core/battlemetrics/ports.js';
+import { createBm, NO_MAPPING, type BmModule, type BmSnapshot } from '@rust-companion/core/bm.js';
+import type { ChatPort } from '@rust-companion/core/chat.js';
+import type { Db } from '@rust-companion/core/db/index.js';
+import { bmObserved, bmServers, bmTracked } from '@rust-companion/core/db/schema.js';
+import type { Log } from '@rust-companion/core/log.js';
+import { neutral, printable } from '@rust-companion/core/rustplus/ports.js';
+import type {
+  ActionResult,
+  BmSearchResult,
+  TrackerGroup,
+  TrackerHistory,
+  TrackerState,
+  TrackerWeek,
+} from '../shared/api.js';
+import type { Store } from './settings.js';
+
+/** Takt des Abrufs wie im Bot (`server(id)` je Minute) */
+export const POLL_MS = 60_000;
+/** Nach einem Serverwechsel darf der nächste Abruf früher kommen, aber nicht öfter als so */
+export const SWITCH_MIN_MS = 10_000;
+/** Ab diesem Alter gilt der Stand als „Letzter Stand“ (wie im Kern) */
+export const STALE_MS = 5 * 60_000;
+/** Liegen zwei Abrufe höchstens so weit auseinander, schließt die Beobachtung lückenlos an */
+export const GAP_MS = 5 * 60_000;
+/** Aufbewahrung des Verlaufs */
+export const KEEP_DAYS = 90;
+/** Höchstzahl getrackter Spieler und Einträge (ein Spieler kann in mehreren Gruppen stehen) */
+export const MAX_PLAYERS = 50;
+export const MAX_ROWS = 100;
+export const GROUP_MAX = 32;
+export const HISTORY_WEEKS = 8;
+/** Seite, auf der Battlemetrics die eigenen Tokens verwaltet; die App öffnet nur diese feste Adresse */
+export const BM_TOKEN_URL = 'https://www.battlemetrics.com/developers';
+const TOKEN_KEY = 'desktopBmToken';
+/** Druckbare ASCII-Zeichen ohne Leerzeichen: so kann der Token nichts in die Kopfzeile der Anfrage schmuggeln */
+const TOKEN_RE = /^[\x21-\x7e]{20,4000}$/;
+const SEARCH_MIN_MS = 2_000;
+const DEFAULT_GROUP = 'Allgemein';
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const LIMITED = 'Battlemetrics: Limit erreicht. Bitte später erneut versuchen.';
+const OFF = 'Kein Battlemetrics-Token hinterlegt.';
+
+type Interval = { online: boolean; start: number; end: number };
+/** Minuten, die die Ortszeit vor UTC liegt (MEZ: 60) */
+export type Offset = (ms: number) => number;
+const systemOffset: Offset = (ms) => -new Date(ms).getTimezoneOffset();
+
+/** Montag 00:00 Ortszeit der Woche, in der `at` liegt (ms seit Epoche) */
+export function weekStart(at: number, offset: Offset = systemOffset): number {
+  const day = Math.floor((at + offset(at) * 60_000) / DAY);
+  const monday = (day - ((day + 3) % 7)) * DAY;
+  // der Abstand zu UTC am Montag kann ein anderer sein als jetzt (Sommerzeit)
+  return monday - offset(monday - offset(at) * 60_000) * 60_000;
+}
+
+/**
+ * Spielzeit je Woche und Raster Wochentag × Uhrzeit aus beobachteten Abschnitten, in Ortszeit. Ein Abschnitt wird
+ * an jeder vollen Stunde der Ortszeit geteilt (Mitternacht, Wochengrenze, Zeitumstellung fallen auf volle Stunden).
+ */
+export function aggregate(
+  rows: Interval[],
+  now: number,
+  offset: Offset = systemOffset,
+  weeks = HISTORY_WEEKS,
+): Pick<TrackerHistory, 'since' | 'observedMs' | 'onlineMs' | 'weeks' | 'online' | 'observed'> {
+  const local = (ms: number) => ms + offset(ms) * 60_000;
+  const today = Math.floor(local(now) / DAY);
+  const firstDay = today - ((today + 3) % 7) - (weeks - 1) * 7;
+  const iso = (day: number) => new Date(day * DAY).toISOString().slice(0, 10);
+  const list: TrackerWeek[] = Array.from({ length: weeks }, (_, i) => ({
+    start: iso(firstDay + i * 7),
+    onlineMs: 0,
+    observedMs: 0,
+  }));
+  const grid = () => Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
+  const online = grid();
+  const observed = grid();
+  let since: number | null = null;
+  let observedMs = 0;
+  let onlineMs = 0;
+  // einen Tag vor dem Fenster beginnen: der Abstand zu UTC ist nie größer
+  const from = (firstDay - 1) * DAY;
+  for (const row of rows) {
+    const end = Math.min(row.end, now);
+    if (end <= row.start) continue;
+    since = since === null ? row.start : Math.min(since, row.start);
+    observedMs += end - row.start;
+    if (row.online) onlineMs += end - row.start;
+    let t = Math.max(row.start, from);
+    while (t < end) {
+      const l = local(t);
+      const next = Math.min(end, t + HOUR - (((l % HOUR) + HOUR) % HOUR));
+      const day = Math.floor(l / DAY);
+      const week = Math.floor((day - firstDay) / 7);
+      if (week >= 0 && week < weeks) {
+        const weekday = (((day + 3) % 7) + 7) % 7;
+        const hour = Math.floor((l - day * DAY) / HOUR);
+        const span = next - t;
+        list[week]!.observedMs += span;
+        observed[weekday]![hour]! += span;
+        if (row.online) {
+          list[week]!.onlineMs += span;
+          online[weekday]![hour]! += span;
+        }
+      }
+      t = next;
+    }
+  }
+  return { since, observedMs, onlineMs, weeks: list, online, observed };
+}
+
+const span = (ms: number): string => {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  if (minutes < 60) return `${minutes} min`;
+  return minutes % 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${Math.floor(minutes / 60)} h`;
+};
+const hhmm = (ms: number): string => {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+export interface TrackerEvent {
+  relayId: string;
+  type: 'login' | 'logout' | 'rename';
+  text: string;
+}
+
+export interface DesktopTracker {
+  state(): TrackerState;
+  /** Verlauf eines getrackten Spielers auf dem zugeordneten Battlemetrics-Server */
+  history(playerId: string): TrackerHistory | null;
+  /** Prüft den Token mit einer Anfrage und hinterlegt ihn; der Token steht nie in der Antwort */
+  setToken(token: string): Promise<ActionResult>;
+  removeToken(): ActionResult;
+  /** Sucht Battlemetrics-Server nach Namen (eine Anfrage je Aufruf) */
+  search(query: string): Promise<BmSearchResult>;
+  /** Ordnet dem aktiven Server einen Battlemetrics-Server zu (ID oder Adresse von battlemetrics.com) */
+  assign(ref: string): Promise<ActionResult>;
+  /** Trackt einen Spieler (BM-ID oder Adresse) in einer Gruppe; leerer Name: „Allgemein“ */
+  track(ref: string, group: string): Promise<ActionResult>;
+  /** Entfernt den Spieler aus einer Gruppe; `groupKey` `null`: aus allen */
+  untrack(playerId: string, groupKey: string | null): ActionResult;
+  removeGroup(groupKey: string): ActionResult;
+  renameGroup(groupKey: string, name: string): ActionResult;
+  /** Verschiebt den Spieler aus einer Gruppe in eine andere (legt sie bei Bedarf an) */
+  move(playerId: string, groupKey: string, toGroup: string): ActionResult;
+  /** Gegner-Zeilen für einen Raid-Alarm (wie im Bot); leer ohne Modul oder Zuordnung */
+  alarmLines(relayId: string, at: number): string[];
+  /** Fälliger Abruf (60 s; nach Serverwechsel früher); `force`: sofort (Probe-Modus) */
+  tick(force?: boolean): Promise<void>;
+  /** Trägt gestellte Abschnitte für einen getrackten Spieler ein (Probe-Modus) */
+  feed(playerId: string, rows: Interval[]): boolean;
+  stop(): void;
+}
+
+export function createTracker(opts: {
+  db: Db;
+  store: Store;
+  active: () => { relayId: string; name: string } | undefined;
+  now: () => number;
+  log: Log;
+  /** Zugang zur API mit diesem Token; ohne Angabe gibt es das Modul nicht (Tests ohne Netz) */
+  api?: (token: string) => Battlemetrics;
+  /** Login, Logout, Namenswechsel eines getrackten Spielers */
+  onEvent: (e: TrackerEvent) => void;
+  onChange: () => void;
+  offset?: Offset;
+}): DesktopTracker {
+  const { db, store, active, now, log, onChange } = opts;
+  const offset = opts.offset ?? systemOffset;
+  let module: BmModule | undefined;
+  let port: Battlemetrics | undefined;
+  /** Letzter Abruf mit Spieler-IDs (der Kern gibt in `onlineList` nur Namen heraus) */
+  let snapshot: BmSnapshot | undefined;
+  let stopped = false;
+  let busy = false;
+  let lastPoll = -Infinity;
+  let lastRelay: string | undefined;
+  let lastSearch = -Infinity;
+  let lastPrune = -Infinity;
+  /** Eigene Pause nach „Limit erreicht“ bei einer Anfrage auf Nutzeraktion */
+  let pausedUntil = 0;
+
+  const token = (): string => {
+    const raw = store.read<unknown>(TOKEN_KEY, '');
+    return typeof raw === 'string' && TOKEN_RE.test(raw) ? raw : '';
+  };
+  const mappingOf = (relayId: string) => db.select().from(bmServers).where(eq(bmServers.relayId, relayId)).get();
+  const rows = () => db.select().from(bmTracked).orderBy(asc(bmTracked.id)).all();
+  const cleanGroup = (raw: string): string | null => {
+    const text = printable(raw, 200);
+    return text.length > GROUP_MAX || text.includes('"') ? null : text;
+  };
+  /** Gruppenname, wie ihn der Kern ablegt */
+  const groupName = (text: string) => neutral(text, GROUP_MAX) || DEFAULT_GROUP;
+
+  /** Zählt die Module: ein Abruf, der noch läuft, während der Token ersetzt oder entfernt wird, bleibt ohne Wirkung */
+  let generation = 0;
+
+  /** Meldungen des Kerns (dort an den Kanal `events`) gehen ins Protokoll der App */
+  const chatFor = (mine: number) =>
+    ({
+      send: async (_channel: number, text: string) => {
+        const relayId = snapshot?.relayId;
+        if (stopped || mine !== generation || !relayId) return 0;
+        const type = text.startsWith('Login:') ? 'login' : text.startsWith('Logout:') ? 'logout' : 'rename';
+        opts.onEvent({ relayId, type, text });
+        return 0;
+      },
+    }) as unknown as ChatPort;
+
+  /** Schreibt den Stand der getrackten Spieler als Abschnitte fort */
+  function record(s: BmSnapshot): void {
+    const ids = [...new Set(rows().map((r) => r.bmPlayerId))];
+    const here = new Map(s.players.map((p) => [p.id, p]));
+    db.transaction((tx) => {
+      for (const id of ids) {
+        const p = here.get(id);
+        const online = p !== undefined;
+        const last = tx
+          .select()
+          .from(bmObserved)
+          .where(and(eq(bmObserved.bmPlayerId, id), eq(bmObserved.bmId, s.bmId)))
+          .orderBy(sql`${bmObserved.end} desc, ${bmObserved.id} desc`)
+          .limit(1)
+          .get();
+        // verstellte Uhr: nichts schreiben, bis die Zeit den letzten Abschnitt überholt hat
+        if (last && s.at < last.end) continue;
+        const joined = last !== undefined && s.at - last.end <= GAP_MS;
+        if (joined && last.online === online) {
+          tx.update(bmObserved).set({ end: s.at }).where(eq(bmObserved.id, last.id)).run();
+          continue;
+        }
+        let start = s.at;
+        if (joined) {
+          // Wechsel zwischen zwei Abrufen: den Sitzungsbeginn von Battlemetrics nur, wenn er in diese Lücke fällt
+          if (p?.known && p.since > last.end && p.since <= s.at) start = p.since;
+          tx.update(bmObserved).set({ end: start }).where(eq(bmObserved.id, last.id)).run();
+        }
+        tx.insert(bmObserved).values({ bmId: s.bmId, bmPlayerId: id, online, start, end: s.at }).run();
+      }
+    });
+  }
+
+  function build(secret: string): void {
+    const make = opts.api;
+    if (!make) return;
+    port = make(secret);
+    snapshot = undefined;
+    const mine = ++generation;
+    module = createBm({
+      db,
+      bm: port,
+      chat: chatFor(mine),
+      active,
+      isStaff: () => true,
+      channelFor: () => 1,
+      formatDuration: span,
+      now,
+      log,
+      onSnapshot(s) {
+        if (stopped || mine !== generation) return;
+        snapshot = s;
+        try {
+          record(s);
+        } catch (e) {
+          log('bm', `Verlauf nicht geschrieben: ${e instanceof Error ? e.name : 'Fehler'}`);
+        }
+      },
+    });
+  }
+
+  function prune(): void {
+    const t = now();
+    if (t - lastPrune < DAY) return;
+    lastPrune = t;
+    db.delete(bmObserved)
+      .where(lt(bmObserved.end, t - KEEP_DAYS * DAY))
+      .run();
+  }
+
+  /** Löscht den Verlauf von Spielern, die in keiner Gruppe mehr stehen */
+  function dropOrphans(): void {
+    db.run(sql`delete from bm_observed where bm_player_id not in (select bm_player_id from bm_tracked)`);
+  }
+
+  /** Stand des Kerns für den aktiven Server; `undefined` ohne Abruf oder nach geänderter Zuordnung */
+  function current(): BmSnapshot | undefined {
+    const list = module?.onlineList();
+    return list && snapshot && snapshot.at === list.at && snapshot.relayId === active()?.relayId ? snapshot : undefined;
+  }
+
+  function reasonText(): string | null {
+    if (!module) return null;
+    const text = module.listReason();
+    if (text === 'noch keine Daten') return current() ? null : 'noch keine Daten';
+    if (text.startsWith('zugeordneter Server unbekannt')) return 'zugeordneter Server unbekannt, bitte neu zuordnen';
+    return text;
+  }
+
+  const limited = () => now() < pausedUntil || module?.listReason() === 'Limit erreicht';
+
+  /** Text für einen Fehler der API; merkt sich die Pause bei „Limit erreicht“ */
+  function failure(e: unknown): string {
+    if (!(e instanceof BattlemetricsError)) return 'Die Anfrage an Battlemetrics ist fehlgeschlagen.';
+    if (e.code === 'UNAUTHORIZED') return 'Battlemetrics lehnt den Token ab.';
+    if (e.code === 'RATE_LIMITED') {
+      pausedUntil = now() + (e.retryAfterMs ?? POLL_MS);
+      return LIMITED;
+    }
+    if (e.code === 'NOT_FOUND') return 'Battlemetrics kennt das nicht.';
+    return 'Battlemetrics ist nicht erreichbar. Bitte später erneut versuchen.';
+  }
+
+  function groupsOf(mapping: { bmId: string } | undefined, s: BmSnapshot | undefined): TrackerGroup[] {
+    const all = rows();
+    if (all.length === 0) return [];
+    const t = now();
+    const here = new Map(s?.players.map((p) => [p.id, p]));
+    const lastLogin = new Map<string, number>();
+    const weekMs = new Map<string, number>();
+    if (mapping) {
+      const from = weekStart(t, offset);
+      const logins = db
+        .select({ id: bmObserved.bmPlayerId, at: sql<number>`max(${bmObserved.start})` })
+        .from(bmObserved)
+        .where(and(eq(bmObserved.bmId, mapping.bmId), eq(bmObserved.online, true)))
+        .groupBy(bmObserved.bmPlayerId)
+        .all();
+      for (const l of logins) lastLogin.set(l.id, l.at);
+      const week = db
+        .select()
+        .from(bmObserved)
+        .where(and(eq(bmObserved.bmId, mapping.bmId), eq(bmObserved.online, true), gt(bmObserved.end, from)))
+        .all();
+      for (const w of week) {
+        const ms = Math.min(w.end, t) - Math.max(w.start, from);
+        if (ms > 0) weekMs.set(w.bmPlayerId, (weekMs.get(w.bmPlayerId) ?? 0) + ms);
+      }
+    }
+    const keys = [...new Set(all.map((r) => r.groupKey))];
+    return keys.map((key) => {
+      const members = all.filter((r) => r.groupKey === key);
+      return {
+        key,
+        name: members[0]!.groupName,
+        members: members.map((r) => {
+          const p = here.get(r.bmPlayerId);
+          return {
+            id: r.bmPlayerId,
+            name: p?.name ?? r.name,
+            online: p !== undefined,
+            since: p ? p.since : null,
+            known: p?.known ?? false,
+            lastSeen: r.lastSeen,
+            lastLogin: lastLogin.get(r.bmPlayerId) ?? null,
+            weekMs: weekMs.get(r.bmPlayerId) ?? 0,
+          };
+        }),
+      };
+    });
+  }
+
+  async function tick(force = false): Promise<void> {
+    const server = active();
+    if (stopped || !module || !server) return;
+    const t = now();
+    const wait = server.relayId !== lastRelay ? SWITCH_MIN_MS : POLL_MS;
+    if (!force && t - lastPoll < wait) return;
+    lastPoll = t;
+    lastRelay = server.relayId;
+    try {
+      await module.poll();
+    } catch (e) {
+      log('bm', `Abruf fehlgeschlagen: ${e instanceof Error ? e.name : 'Fehler'}`);
+    }
+    if (stopped) return;
+    prune();
+    onChange();
+  }
+
+  const done = (text?: string): ActionResult => {
+    onChange();
+    return text === undefined ? { ok: true } : { ok: true, text };
+  };
+  const bad = (text: string): { ok: false; text: string } => ({ ok: false, text });
+
+  const secret = token();
+  if (secret) build(secret);
+  prune();
+
+  return {
+    state() {
+      const server = active();
+      const mapping = server && mappingOf(server.relayId);
+      const s = current();
+      const all = rows();
+      const tracked = new Map<string, string[]>();
+      for (const r of all) tracked.set(r.bmPlayerId, [...(tracked.get(r.bmPlayerId) ?? []), r.groupName]);
+      return {
+        available: opts.api !== undefined,
+        token: module !== undefined,
+        relayId: server?.relayId ?? null,
+        server: server?.name ?? null,
+        mapping: mapping ? { bmId: mapping.bmId, name: mapping.name } : null,
+        at: s?.at ?? null,
+        stale: s !== undefined && now() - s.at > STALE_MS,
+        reason: reasonText(),
+        online: (s?.players ?? []).map((p) => ({ ...p, groups: tracked.get(p.id) ?? [] })),
+        groups: module ? groupsOf(mapping, s) : [],
+        tracked: tracked.size,
+        maxTracked: MAX_PLAYERS,
+      };
+    },
+
+    history(playerId) {
+      const row = rows().find((r) => r.bmPlayerId === playerId);
+      const server = active();
+      const mapping = server && mappingOf(server.relayId);
+      if (!module || !row) return null;
+      const list = mapping
+        ? db
+            .select()
+            .from(bmObserved)
+            .where(and(eq(bmObserved.bmPlayerId, playerId), eq(bmObserved.bmId, mapping.bmId)))
+            .orderBy(asc(bmObserved.start))
+            .all()
+        : [];
+      const name = current()?.players.find((p) => p.id === playerId)?.name ?? row.name;
+      return { id: playerId, name, keepDays: KEEP_DAYS, ...aggregate(list, now(), offset) };
+    },
+
+    async setToken(raw) {
+      const make = opts.api;
+      if (!make) return bad('Battlemetrics steht in dieser App nicht zur Verfügung.');
+      const next = raw.trim();
+      if (!TOKEN_RE.test(next)) {
+        return bad('Das ist kein Token: 20 bis 4000 Zeichen ohne Leerzeichen, so wie Battlemetrics ihn anzeigt.');
+      }
+      if (busy) return bad('Eine Prüfung läuft bereits.');
+      if (now() < pausedUntil) return bad(LIMITED);
+      busy = true;
+      try {
+        // eine Anfrage: lehnt Battlemetrics sie nicht ab, gilt der Token
+        await make(next).searchServers(active()?.name ?? 'Rust');
+      } catch (e) {
+        if (!(e instanceof BattlemetricsError && e.code === 'NOT_FOUND')) {
+          const text = failure(e);
+          log('bm', `Token nicht übernommen: ${e instanceof BattlemetricsError ? e.code : 'Fehler'}`);
+          return bad(
+            e instanceof BattlemetricsError && e.code === 'UNAUTHORIZED'
+              ? `${text} Bitte den Token prüfen.`
+              : `${text} Der Token wurde nicht gespeichert.`,
+          );
+        }
+      } finally {
+        busy = false;
+      }
+      if (stopped) return bad('Die App wird beendet.');
+      store.write(TOKEN_KEY, next);
+      build(next);
+      lastPoll = -Infinity;
+      log('bm', 'Token hinterlegt');
+      void tick(true);
+      return done('Token geprüft und hinterlegt.');
+    },
+
+    removeToken() {
+      if (!module && !token()) return bad(OFF);
+      store.write(TOKEN_KEY, '');
+      generation++;
+      module = undefined;
+      port = undefined;
+      snapshot = undefined;
+      log('bm', 'Token entfernt');
+      return done('Token entfernt. Battlemetrics wird nicht mehr abgefragt.');
+    },
+
+    async search(raw) {
+      if (!module || !port) return bad(OFF);
+      const query = printable(raw, 100);
+      if (query.length < 3) return bad('Bitte mindestens 3 Zeichen eingeben.');
+      if (limited()) return bad(LIMITED);
+      const t = now();
+      if (t - lastSearch < SEARCH_MIN_MS) return bad('Bitte einen Augenblick warten.');
+      lastSearch = t;
+      try {
+        const found = await port.searchServers(query);
+        return {
+          ok: true,
+          servers: found
+            .filter((s) => /^\d{1,12}$/.test(s.id))
+            .slice(0, 10)
+            .map((s) => ({ id: s.id, name: printable(s.name, 100), players: s.players, maxPlayers: s.maxPlayers })),
+        };
+      } catch (e) {
+        if (e instanceof BattlemetricsError && e.code === 'NOT_FOUND') return { ok: true, servers: [] };
+        return bad(failure(e));
+      }
+    },
+
+    async assign(ref) {
+      if (!module) return bad(OFF);
+      if (!active()) return bad('Kein aktiver Server.');
+      const id = parseBmServerRef(ref);
+      if (!id || id.length > 12)
+        return bad('Das ist keine Battlemetrics-Server-ID und keine Adresse …/servers/rust/<ID>.');
+      if (limited()) return bad(LIMITED);
+      const text = await module.bm('desktop', id);
+      if (text.startsWith('zugeordnet:')) return done(upper(text));
+      onChange();
+      if (text.startsWith('unbekannt:')) return bad('Battlemetrics kennt diesen Server nicht.');
+      return bad(upper(text));
+    },
+
+    async track(ref, rawGroup) {
+      if (!module) return bad(OFF);
+      const id = parseBmPlayerRef(ref);
+      if (!id || id.length > 12) return bad('Das ist keine Battlemetrics-Spieler-ID und keine Adresse …/players/<ID>.');
+      const group = cleanGroup(rawGroup);
+      if (group === null) return bad(`Gruppenname: höchstens ${GROUP_MAX} Zeichen, ohne Anführungszeichen.`);
+      const all = rows();
+      const players = new Set(all.map((r) => r.bmPlayerId));
+      if (!players.has(id) && players.size >= MAX_PLAYERS) {
+        return bad(`Höchstens ${MAX_PLAYERS} getrackte Spieler. Entferne zuerst einen.`);
+      }
+      if (all.length >= MAX_ROWS) return bad(`Höchstens ${MAX_ROWS} Einträge in allen Gruppen zusammen.`);
+      // steht der Spieler in der Online-Liste, braucht es keine Anfrage: der Kern nimmt die Listennummer
+      const index = current()?.players.findIndex((p) => p.id === id) ?? -1;
+      let text: string;
+      if (index >= 0) text = await module.track(`${index + 1} "${group}"`);
+      else {
+        if (limited()) return bad(LIMITED);
+        text = await module.track(`https://www.battlemetrics.com/players/${id} "${group}"`);
+      }
+      if (text.startsWith('getrackt:')) return done(upper(text));
+      onChange();
+      if (text === 'nicht gefunden') return bad('Battlemetrics kennt diesen Spieler nicht.');
+      if (text === NO_MAPPING) return bad('Dem aktiven Server ist kein Battlemetrics-Server zugeordnet.');
+      return bad(upper(text));
+    },
+
+    untrack(playerId, groupKey) {
+      const removed = db
+        .delete(bmTracked)
+        .where(
+          groupKey === null
+            ? eq(bmTracked.bmPlayerId, playerId)
+            : and(eq(bmTracked.bmPlayerId, playerId), eq(bmTracked.groupKey, groupKey)),
+        )
+        .returning()
+        .all();
+      if (removed.length === 0) return bad('Der Spieler ist nicht mehr getrackt.');
+      dropOrphans();
+      return done(`Nicht mehr getrackt: ${removed[0]!.name}`);
+    },
+
+    removeGroup(groupKey) {
+      const removed = db.delete(bmTracked).where(eq(bmTracked.groupKey, groupKey)).returning().all();
+      if (removed.length === 0) return bad('Die Gruppe gibt es nicht mehr.');
+      dropOrphans();
+      return done(`Gruppe ${removed[0]!.groupName} entfernt (${removed.length} Spieler).`);
+    },
+
+    renameGroup(groupKey, rawName) {
+      const wanted = cleanGroup(rawName);
+      if (!wanted) return bad(`Gruppenname: 1 bis ${GROUP_MAX} Zeichen, ohne Anführungszeichen.`);
+      const name = groupName(wanted);
+      const key = name.toLowerCase();
+      const all = rows();
+      const members = all.filter((r) => r.groupKey === groupKey);
+      if (members.length === 0) return bad('Die Gruppe gibt es nicht mehr.');
+      if (key === groupKey) {
+        db.update(bmTracked).set({ groupName: name }).where(eq(bmTracked.groupKey, key)).run();
+        return done();
+      }
+      // gibt es die Zielgruppe schon, gehen die Gruppen zusammen; wer in beiden stand, bleibt einmal
+      const target = all.filter((r) => r.groupKey === key);
+      const targetName = target[0]?.groupName ?? name;
+      db.transaction((tx) => {
+        for (const r of members) {
+          if (target.some((x) => x.bmPlayerId === r.bmPlayerId))
+            tx.delete(bmTracked).where(eq(bmTracked.id, r.id)).run();
+          else tx.update(bmTracked).set({ groupKey: key, groupName: targetName }).where(eq(bmTracked.id, r.id)).run();
+        }
+      });
+      return done(target.length > 0 ? `Mit Gruppe ${targetName} zusammengelegt.` : undefined);
+    },
+
+    move(playerId, groupKey, rawGroup) {
+      const wanted = cleanGroup(rawGroup);
+      if (wanted === null) return bad(`Gruppenname: höchstens ${GROUP_MAX} Zeichen, ohne Anführungszeichen.`);
+      const name = groupName(wanted);
+      const key = name.toLowerCase();
+      const all = rows();
+      const row = all.find((r) => r.bmPlayerId === playerId && r.groupKey === groupKey);
+      if (!row) return bad('Der Spieler steht nicht mehr in dieser Gruppe.');
+      if (key === groupKey) return done();
+      const target = all.filter((r) => r.groupKey === key);
+      if (target.some((r) => r.bmPlayerId === playerId)) db.delete(bmTracked).where(eq(bmTracked.id, row.id)).run();
+      else {
+        db.update(bmTracked)
+          .set({ groupKey: key, groupName: target[0]?.groupName ?? name })
+          .where(eq(bmTracked.id, row.id))
+          .run();
+      }
+      return done();
+    },
+
+    alarmLines(relayId, at) {
+      return module?.alarmLines(relayId, at, hhmm).map((line) => printable(line, 400)) ?? [];
+    },
+
+    tick,
+
+    feed(playerId, list) {
+      const server = active();
+      const mapping = server && mappingOf(server.relayId);
+      if (!mapping || !rows().some((r) => r.bmPlayerId === playerId)) return false;
+      db.transaction((tx) => {
+        for (const r of list) {
+          if (r.end <= r.start) continue;
+          tx.insert(bmObserved)
+            .values({ bmId: mapping.bmId, bmPlayerId: playerId, ...r })
+            .run();
+        }
+      });
+      onChange();
+      return true;
+    },
+
+    stop() {
+      stopped = true;
+    },
+  };
+}

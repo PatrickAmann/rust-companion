@@ -1,6 +1,7 @@
 // Kopplung und Server der Desktop-App auf den Bausteinen des Kerns (Ports, `createServerLink`, Tabellen).
 // Eigene, kleinere Fassung der Kontologik aus `createApp`: ein lokaler Besitzer, kein Chat.
 import { and, eq, or } from 'drizzle-orm';
+import type { Battlemetrics } from '@rust-companion/core/battlemetrics/ports.js';
 import type { Db } from '@rust-companion/core/db/index.js';
 import { accounts, serverPlayers } from '@rust-companion/core/db/schema.js';
 import type { Log } from '@rust-companion/core/log.js';
@@ -26,6 +27,7 @@ import type { ClientEnv, ClientFiles } from './rustclient.js';
 import { createStore } from './settings.js';
 import { listServers } from './servers.js';
 import { createStats, type DesktopStats } from './stats.js';
+import { createTracker, type DesktopTracker } from './tracker.js';
 import { createUpdateCheck, type ReleaseSource, type UpdateCheck } from './update.js';
 
 /** Besitzer aller Kopplungen der App (Spalte `accounts.fingerprint`; im Bot steht dort das Piscord-Mitglied) */
@@ -63,6 +65,8 @@ export interface DesktopCore {
   autoServer: AutoServer;
   /** Hinweis auf eine neue Version (siehe `update.ts`) */
   update: UpdateCheck;
+  /** Spieler und Tracker über Battlemetrics (siehe `tracker.ts`); `tick()` läuft über `watch()` */
+  tracker: DesktopTracker;
   /** Speist gestellte Team-Stände in die Statistik des aktiven Servers ein (Probe-Modus); `false` ohne bekannten Wipe */
   feedStats(samples: { at: number; team: unknown }[]): boolean;
   /** Legt einen Timer beliebiger Dauer für den aktiven Server an (Probe-Modus) */
@@ -100,6 +104,8 @@ export function createDesktopCore(opts: {
   client?: { files: ClientFiles; env: ClientEnv };
   /** Version der App und Quelle des neuesten Release; ohne Quelle fragt die App nie */
   updates?: { version: string; source: ReleaseSource | undefined };
+  /** Zugang zur Battlemetrics-API mit dem Token des Nutzers; ohne Angabe gibt es das Modul nicht (kein Netz in Tests) */
+  battlemetrics?: (token: string) => Battlemetrics;
 }): DesktopCore {
   const { db, auth, push, relay, log, onChange } = opts;
   const now = opts.now ?? Date.now;
@@ -188,6 +194,18 @@ export function createDesktopCore(opts: {
     speak: opts.speak ?? (() => {}),
     time: () => overview.time(),
     lastTeam: (relayId, maxAge) => overview.team(relayId, maxAge),
+    enemies: (relayId, at) => tracker.alarmLines(relayId, at),
+  });
+  // Battlemetrics-Modul des Kerns ohne Chat (RCP-0041): eigene Quelle, unabhängig von der Rust+-Verbindung
+  const tracker: DesktopTracker = createTracker({
+    db,
+    store: createStore(db),
+    active: () => servers.active(),
+    now,
+    log,
+    api: opts.battlemetrics,
+    onEvent: (e) => activity.tracker(e),
+    onChange,
   });
 
   const cameras: DesktopCameras = createCameras({
@@ -397,6 +415,7 @@ export function createDesktopCore(opts: {
     async stop() {
       stopped = true;
       stats.stop();
+      tracker.stop();
       activity.stop();
       // erst abbestellen (höchstens 1,5 s), dann die Verbindung schließen
       await Promise.race([cameras.stop(), new Promise((r) => setTimeout(r, 1_500))]);
@@ -456,6 +475,7 @@ export function createDesktopCore(opts: {
     map,
     stats,
     cameras,
+    tracker,
     feedStats(samples) {
       const active = servers.active();
       const wipe = active && wipeOf(active.relayId);
@@ -472,6 +492,8 @@ export function createDesktopCore(opts: {
     watch() {
       if (stopped) return;
       activity.watch();
+      // Battlemetrics: `tick()` fragt höchstens alle 60 s und nur mit Token und aktivem Server
+      tracker.tick().catch(failed('Battlemetrics'));
       // nur bei bestätigter Verbindung: steht bloß der WebSocket zum Relay, fragt die App nichts
       if (!servers.active() || !link.connected()) return;
       overview.read().catch(failed('Beobachten'));

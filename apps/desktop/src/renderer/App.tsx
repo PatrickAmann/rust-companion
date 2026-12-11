@@ -24,6 +24,7 @@ import { Placeholder } from './views/Placeholder.js';
 import { ServersView } from './views/ServersView.js';
 import { SettingsView } from './views/SettingsView.js';
 import { StatsView } from './views/StatsView.js';
+import { TrackerView } from './views/TrackerView.js';
 
 const POLL_MS = 3_000;
 
@@ -267,6 +268,13 @@ export function App() {
               name={shown?.name}
               goServers={() => select('servers')}
               goMap={() => select('map')}
+            />
+          ) : view === 'tracker' ? (
+            <TrackerView
+              key={shown?.id ?? 0}
+              name={shown?.name}
+              goServers={() => select('servers')}
+              goSettings={() => select('settings')}
             />
           ) : view === 'settings' ? (
             <SettingsView

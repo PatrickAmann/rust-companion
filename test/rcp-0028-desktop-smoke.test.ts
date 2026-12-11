@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|alarms|autoServer|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|createTimer|deleteMapItem|devices|dismissUpdate|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|onChanged|onNavigate|onSpeak|onTheme|openCamera|openRelease|overview|probe|reloadMap|removeCamera|removeDevice|renameCamera|renameDevice|resetMinimap|resetStats|saveMapItem|setAutoServer|setMapLayers|setMapPaths|setMinimap|setSettings|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|unlink|update|useServer',
+      'undefined,undefined,addCamera|alarms|assignBmServer|autoServer|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|createTimer|deleteMapItem|devices|dismissUpdate|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|overview|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|saveMapItem|searchBmServers|setAutoServer|setBmToken|setMapLayers|setMapPaths|setMinimap|setSettings|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -132,12 +132,17 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     );
     expect(await cdp.eval('document.querySelector("[data-testid=server-chip]").innerText')).toContain('Weekly');
 
+    // RCP-0041: „Spieler & Tracker“ ohne Token erklärt das Modul (bis dahin stand hier der Platzhalter)
     await cdp.eval('document.querySelector("nav button[data-view=tracker]").click()');
-    await cdp.waitFor('!!document.querySelector("[data-testid=view-placeholder]")', 'Platzhalter');
-    expect(await cdp.eval('document.querySelector("[data-testid=view-placeholder]").innerText')).toContain(
-      'Kommt noch',
-    );
+    await cdp.waitFor('!!document.querySelector("[data-testid=tracker-intro]")', 'Erklärung ohne Token');
+    expect(await cdp.eval('document.querySelector("[data-testid=tracker-intro]").innerText')).toContain('Freiwillig');
     expect(await cdp.eval('document.querySelector("h1").innerText')).toBe('Spieler & Tracker');
+    expect(await cdp.eval('!!document.querySelector("[data-testid=view-placeholder]")')).toBe(false);
+    expect(await cdp.eval('window.rc.tracker().then((t) => [t.available, t.token, t.online.length])')).toEqual([
+      true,
+      false,
+      0,
+    ]);
 
     // RCP-0035: Statistik ohne Verbindung und ohne Daten
     await cdp.eval('document.querySelector("nav button[data-view=stats]").click()');
@@ -965,6 +970,227 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await again.cdp.eval('!!document.querySelector("[data-testid=nav-dot]")')).toBe(false);
     },
     90_000,
+  );
+
+  // RCP-0041: Spieler und Tracker gegen das unechte Battlemetrics des Probe-Modus (kein Netz)
+  it.skipIf(!!packagedApp)(
+    '[RCP-0041] Token hinterlegen, Server zuordnen, tracken mit Gruppe, Login-Ereignis, Verlauf, entfernen, Token entfernen',
+    async () => {
+      const dataDir = tmp();
+      const { cdp } = await paired(dataDir);
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const nav = (view: string) => click(`nav button[data-view=${view}]`);
+      const token = 'probe-bm-token-0123456789';
+
+      // ohne Token: Erklärung, Link nur über den festen Kanal, keine Anfrage
+      await nav('tracker');
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-intro]")', 'Erklärung ohne Token');
+      expect(await text('[data-testid=tracker-intro]')).toContain('offizielle API');
+      expect(await count('[data-testid=view-tracker] [data-testid=skeleton]')).toBe(0);
+      await shots(cdp, 'tracker-ohne-token');
+      await click('[data-testid=tracker-token-page]');
+      await cdp.waitFor('window.rc.probe("state").then((s) => s.opened.length === 1)', 'Token-Seite geöffnet');
+      expect(await cdp.eval('window.rc.probe("state").then((s) => [s.opened, s.bmRequests])')).toEqual([
+        ['https://www.battlemetrics.com/developers'],
+        0,
+      ]);
+
+      // Einstellungen: falscher Token wird abgelehnt, richtiger geprüft und hinterlegt; das Feld ist ein Passwortfeld
+      await click('[data-testid=tracker-settings]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=bm-token-state]")', 'Abschnitt Battlemetrics');
+      expect(await text('[data-testid=bm-token-state]')).toBe('nicht hinterlegt');
+      expect(await cdp.eval('document.querySelector("[data-testid=bm-token]").type')).toBe('password');
+      await typeInto(cdp, '[data-testid=bm-token]', 'falscher-token-0123456789');
+      await click('[data-testid=bm-token-save]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=bm-token-note]")', 'Meldung zum Token');
+      expect(await text('[data-testid=bm-token-note]')).toContain('lehnt den Token ab');
+      expect(await text('[data-testid=bm-token-state]')).toBe('nicht hinterlegt');
+      await typeInto(cdp, '[data-testid=bm-token]', token);
+      await click('[data-testid=bm-token-save]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=bm-token-state]")?.innerText === "hinterlegt"',
+        'Token hinterlegt',
+      );
+      expect(await text('[data-testid=bm-token-note]')).toBe('Token geprüft und hinterlegt.');
+      expect(await cdp.eval('document.querySelector("[data-testid=bm-token]").value')).toBe('');
+      // der Token steht nirgends in der Oberfläche und kommt über keinen Aufruf zurück
+      expect(await cdp.eval(`document.documentElement.outerHTML.includes(${JSON.stringify(token)})`)).toBe(false);
+      expect(
+        await cdp.eval(
+          `Promise.all([window.rc.tracker(), window.rc.settings(), window.rc.state()]).then((a) => JSON.stringify(a).includes(${JSON.stringify(token)}))`,
+        ),
+      ).toBe(false);
+      await cdp.eval('document.querySelector("[data-testid=battlemetrics]").scrollIntoView()');
+      await shots(cdp, 'einstellungen-battlemetrics');
+
+      // Zuordnung: der Name des Probe-Servers ist bei Battlemetrics nicht genau gleich, also von Hand über die Suche
+      await nav('tracker');
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-mapping]")', 'Zuordnung');
+      expect(await text('[data-testid=tracker-mapping]')).toContain('noch kein Battlemetrics-Server zugeordnet');
+      expect(await cdp.eval('document.querySelector("[data-testid=mapping-input]").value')).toBe(
+        'Probe-Server | Solo/Duo | Monthly',
+      );
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=online-reason]")?.innerText.includes("kein Server zugeordnet")',
+        'Grund ohne Zuordnung',
+      );
+      await click('[data-testid=mapping-submit]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=mapping-hit]").length === 2', 'zwei Treffer');
+      await click('[data-testid=mapping-hit] button');
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-mapped]")', 'zugeordnet');
+      expect(await text('[data-testid=tracker-mapped]')).toContain('Probe-Server | Solo/Duo | Monthly [EU]');
+      expect(await text('[data-testid=tracker-mapped]')).toContain('ID 9000001');
+
+      // Online-Liste: längste Sitzung zuerst, Namen als Text, Suche
+      await cdp.waitFor('document.querySelectorAll("[data-testid=online-player]").length === 6', 'sechs online');
+      expect(await text('[data-testid=online-player]')).toContain('Hannelore');
+      expect(await text('[data-testid=online-player]')).toMatch(/9 h \d+ min/);
+      expect(await text('[data-testid=tracker-online]')).toContain('xX<b>RoofCamper</b>Xx');
+      expect(await count('[data-testid=tracker-online] b')).toBe(0);
+      expect(await text('[data-testid=tracker-online]')).toContain('mind.');
+      expect(await text('[data-testid=online-stand]')).toMatch(/^Stand vor \d+ s · 6 online$/);
+      expect(await text('[data-testid=tracker-sub]')).toContain('eigener Token, offizielle API');
+      await typeInto(cdp, '[data-testid=online-search]', 'NOXX');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=online-player]").length === 1', 'Suche');
+      await typeInto(cdp, '[data-testid=online-search]', '');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=online-player]").length === 6', 'Suche geleert');
+      expect(await text('[data-testid=tracker-empty]')).toContain('Noch kein Spieler getrackt');
+
+      // tracken per Klick aus der Liste, mit Gruppe
+      const requests = () => cdp.eval<number>('window.rc.probe("state").then((s) => s.bmRequests)');
+      const before = await requests();
+      await click('[data-testid=online-player][data-player="900101"] [data-testid=online-track]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=track-form]")', 'Formular');
+      await typeInto(cdp, '[data-testid=track-group]', 'Nachbarn Ost');
+      await click('[data-testid=track-submit]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 1', 'ein Spieler getrackt');
+      expect(await text('[data-testid=tracker-group] h2')).toContain('Gruppe „Nachbarn Ost“');
+      expect(await text('[data-testid=group-online]')).toBe('1 von 1 online');
+      expect(await text('[data-testid=notice]')).toBe('Getrackt: Hannelore (Gruppe Nachbarn Ost)');
+      // aus der Online-Liste: keine zusätzliche Anfrage
+      expect(await requests()).toBe(before);
+      expect(await text('[data-testid=online-player][data-player="900101"]')).toContain('Nachbarn Ost');
+
+      // tracken per ID (offline), Gruppe vorgeschlagen
+      await click('[data-testid=track-open]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=track-ref]")', 'Formular mit ID');
+      expect(
+        await cdp.eval('document.querySelector("[data-testid=track-panel] [data-testid=track-group]").value'),
+      ).toBe('Nachbarn Ost');
+      await typeInto(cdp, '[data-testid=track-ref]', 'https://www.battlemetrics.com/players/900104');
+      await click('[data-testid=track-panel] [data-testid=track-submit]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 2', 'zwei getrackt');
+      expect(await requests()).toBe(before + 1);
+      expect(await text('[data-testid=tracked][data-player="900104"] [data-testid=tracked-status]')).toMatch(
+        /^offline · seit /,
+      );
+      expect(await text('[data-testid=group-online]')).toBe('1 von 2 online');
+
+      // Login per Probe-Auslöser: Status, Ereignis der Art „Tracker“, Benachrichtigung
+      expect(await cdp.eval('window.rc.probe("bm")')).toBe(true);
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=tracked][data-player=\\"900104\\"] [data-testid=tracked-status]")?.innerText === "online"',
+        'Bärbel online',
+      );
+      expect(await text('[data-testid=group-online]')).toBe('2 von 2 online');
+      expect(
+        await cdp.eval(
+          'window.rc.events({ kinds: ["tracker"] }).then((p) => p.events.map((e) => [e.kind, e.type, e.text]))',
+        ),
+      ).toEqual([['tracker', 'login', 'Login: Bärbel (Nachbarn Ost)']]);
+      expect(await cdp.eval('window.rc.probe("state").then((s) => s.shown.map((n) => n.title))')).toContain(
+        'Login: Bärbel (Nachbarn Ost)',
+      );
+
+      // Raid-Alarm trägt die Zeilen des Moduls
+      await cdp.eval('window.rc.probe("alarm")');
+      await cdp.waitFor(
+        'window.rc.events({ kinds: ["alarm"], scope: "all" }).then((p) => p.events.length === 1)',
+        'Alarm im Protokoll',
+      );
+      const enemies = await cdp.eval<string[]>(
+        'window.rc.events({ kinds: ["alarm"], scope: "all" }).then((p) => p.events[0].alarm.enemies)',
+      );
+      expect(enemies[0]).toMatch(/^Getrackte Gegner online: Nachbarn Ost 2 von 2: Hannelore \(9 h \d+ min\), Bärbel/);
+      expect(enemies[1]).toMatch(/^Zuletzt eingeloggt: Bärbel \d\d:\d\d$/);
+      await nav('alarms');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=timeline-enemies]").length === 2', 'Gegner im Alarm');
+      expect(await text('[data-testid=timeline-item]')).toContain('Getrackte Gegner online');
+      await click('[data-filter=tracker]');
+      await cdp.waitFor(
+        'document.querySelectorAll("[data-testid=eventlog] [data-testid=event]").length === 1',
+        'Filter Tracker',
+      );
+      await shots(cdp, 'alarme-gegner');
+
+      // Verlauf: gestellte Beobachtung, Wochenwerte und Raster
+      await nav('tracker');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 2', 'Ansicht wieder da');
+      expect(await cdp.eval('window.rc.probe("bmHistory", "900104")')).toBe(true);
+      await click('[data-testid=tracked][data-player="900104"] [data-testid=tracked-history]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=history-week]").length === 8', 'acht Wochen');
+      expect(await count('[data-testid=history-heat] .hc')).toBe(168);
+      expect(await count('[data-testid=history-heat] .hc.nd')).toBeGreaterThan(40);
+      expect(await count('[data-testid=history-heat] .hc:not(.nd):not(.h0)')).toBeGreaterThan(10);
+      expect(await text('[data-testid=history-coverage]')).toMatch(/^Beobachtet seit .+ online\. Die App sieht nur/);
+      expect(await text('[data-testid=tracker-history] h2')).toContain('Bärbel');
+      expect(await text('[data-testid=tracked][data-player="900104"]')).toMatch(/\d+ (h|min)/);
+      await shots(cdp, 'tracker');
+      await cdp.eval('document.querySelector("[data-testid=tracker-history]").scrollIntoView()');
+      await shots(cdp, 'tracker-verlauf');
+
+      // Logout per Probe-Auslöser
+      await cdp.eval('window.rc.probe("bm")');
+      await cdp.waitFor(
+        'window.rc.events({ kinds: ["tracker"] }).then((p) => p.events[0]?.type === "logout")',
+        'Logout im Protokoll',
+      );
+
+      // Gruppe umbenennen, Spieler entfernen (mit Bestätigung), Gruppe entfernen
+      await click('[data-testid=group-rename]');
+      await typeInto(cdp, '[data-testid=group-name]', 'Feinde');
+      await click('[data-testid=group-rename-save]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=tracker-group] h2")?.innerText.includes("Gruppe „Feinde“")',
+        'umbenannt',
+      );
+      await click('[data-testid=tracked][data-player="900104"] [data-testid=tracked-remove]');
+      expect(await count('[data-testid=tracked]')).toBe(2);
+      await click('[data-testid=remove-confirm]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 1', 'entfernt');
+      expect(await cdp.eval('window.rc.trackerHistory("900104")')).toBeNull();
+      await click('[data-testid=group-remove]');
+      await click('[data-testid=group-remove-confirm]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-empty]")', 'Gruppe entfernt');
+
+      // im Log der App und im Ereignisprotokoll steht der Token nicht; in der Datenbank genau einmal
+      const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(logText).toContain('Token hinterlegt');
+      expect(logText).not.toContain(token);
+      expect(logText).not.toContain('falscher-token');
+
+      // Token entfernen: Modul aus, keine Anfrage mehr
+      await nav('settings');
+      await cdp.waitFor('!!document.querySelector("[data-testid=bm-token-remove]")', 'Token entfernen');
+      await click('[data-testid=bm-token-remove]');
+      await click('[data-testid=bm-token-remove-confirm]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=bm-token-state]")?.innerText === "nicht hinterlegt"',
+        'Token entfernt',
+      );
+      const after = await requests();
+      await nav('tracker');
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-intro]")', 'wieder die Erklärung');
+      expect(await cdp.eval('window.rc.probe("bm")')).toBe(true);
+      expect(await requests()).toBe(after);
+      const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
+      const state = db.select().from(rustState).all();
+      db.$client.close();
+      expect(state.some((r) => r.value.includes(token))).toBe(false);
+    },
+    120_000,
   );
 
   // RCP-0033: Karte gegen die Probe-Daten

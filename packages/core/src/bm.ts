@@ -47,6 +47,17 @@ interface Snapshot {
   players: (BmOnlinePlayer & { since: number; known: boolean })[];
 }
 
+/** Stand eines erfolgreichen Abrufs für `onSnapshot` (RCP-0041) */
+export interface BmSnapshot {
+  relayId: string;
+  bmId: string;
+  serverName: string;
+  /** ms seit Epoche: Zeitpunkt des Abrufs */
+  at: number;
+  /** längste Sitzung zuerst (Reihenfolge der Listennummern); `known`: Sitzungsbeginn laut Battlemetrics */
+  players: { id: string; name: string; since: number; known: boolean }[];
+}
+
 export interface BmModule {
   /** Erledigt, sobald alle laufenden Abrufe fertig sind (für `App.stop`) */
   settled(): Promise<void>;
@@ -114,6 +125,8 @@ export function createBm(opts: {
   formatDuration: (ms: number) => string;
   now: () => number;
   log: Log;
+  /** Jeder erfolgreiche Abruf des aktiven Servers, vor den Meldungen (RCP-0041, Desktop-App); der Bot nutzt es nicht */
+  onSnapshot?: (s: BmSnapshot) => void;
 }): BmModule {
   const { db, bm, chat, active, isStaff, channelFor, formatDuration, now, log } = opts;
 
@@ -272,6 +285,13 @@ export function createBm(opts: {
         players,
       };
       snapshot = next;
+      opts.onSnapshot?.({
+        relayId: next.relayId,
+        bmId: next.bmId,
+        serverName: next.serverName,
+        at,
+        players: players.map((p) => ({ id: p.id, name: p.name, since: p.since, known: p.known })),
+      });
       for (const text of diff(next, previous)) await announce(text);
     } catch (e) {
       fail(e);

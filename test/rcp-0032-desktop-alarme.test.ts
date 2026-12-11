@@ -442,6 +442,8 @@ describe('RCP-0032 Alarme', () => {
       last: T0,
       teamOnline: null,
       teamTotal: null,
+      // RCP-0041: ohne Battlemetrics-Modul keine Zeilen
+      enemies: [],
     });
     expect(s.shown).toEqual([
       { title: 'Raid-Alarm „Hauptbase“', body: 'Your base is under attack! · Server Eins', silent: false },

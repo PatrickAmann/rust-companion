@@ -250,3 +250,21 @@ export const statsDeaths = sqliteTable(
   },
   (t) => [unique('stats_deaths_key').on(t.memberId, t.at)],
 );
+
+/**
+ * Beobachtete Zeiten getrackter Spieler (RCP-0041, Desktop-App): je Spieler und Battlemetrics-Server aneinander
+ * anschließende Abschnitte „online“ oder „offline“, nur aus den eigenen Abrufen. Zeiten ohne Abruf fehlen.
+ */
+export const bmObserved = sqliteTable(
+  'bm_observed',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    bmId: text('bm_id').notNull(),
+    bmPlayerId: text('bm_player_id').notNull(),
+    online: integer('online', { mode: 'boolean' }).notNull(),
+    /** ms seit Epoche */
+    start: integer('start').notNull(),
+    end: integer('end').notNull(),
+  },
+  (t) => [index('bm_observed_player_idx').on(t.bmPlayerId, t.bmId, t.end)],
+);

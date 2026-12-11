@@ -168,6 +168,26 @@ export interface DesktopApi {
   dismissUpdate(): Promise<UpdateState>;
   /** Öffnet die Release-Seite der gemeldeten Version im Browser; die Adresse baut der Hauptprozess selbst */
   openRelease(): Promise<boolean>;
+  /** Spieler und Tracker über Battlemetrics (RCP-0041): letzter Stand, ohne eigene Anfrage */
+  tracker(): Promise<TrackerState>;
+  /** Verlauf eines getrackten Spielers (BM-Spieler-ID); `null`: nicht getrackt oder Modul aus */
+  trackerHistory(playerId: string): Promise<TrackerHistory | null>;
+  /** Prüft den Battlemetrics-Token und hinterlegt ihn; er kommt nie zurück an die Oberfläche */
+  setBmToken(token: string): Promise<ActionResult>;
+  removeBmToken(): Promise<ActionResult>;
+  /** Öffnet die Token-Seite von Battlemetrics im Browser; die Adresse steht fest im Hauptprozess */
+  openBmTokens(): Promise<boolean>;
+  /** Sucht Battlemetrics-Server nach Namen (eine Anfrage) */
+  searchBmServers(query: string): Promise<BmSearchResult>;
+  /** Ordnet dem aktiven Server einen Battlemetrics-Server zu (ID oder Adresse von battlemetrics.com) */
+  assignBmServer(ref: string): Promise<ActionResult>;
+  /** Trackt einen Spieler (BM-Spieler-ID oder Adresse) in einer Gruppe; leer: „Allgemein“ */
+  trackPlayer(ref: string, group: string): Promise<ActionResult>;
+  /** Entfernt einen Spieler aus einer Gruppe; `groupKey` `null`: aus allen */
+  untrackPlayer(playerId: string, groupKey: string | null): Promise<ActionResult>;
+  removeTrackerGroup(groupKey: string): Promise<ActionResult>;
+  renameTrackerGroup(groupKey: string, name: string): Promise<ActionResult>;
+  moveTrackedPlayer(playerId: string, groupKey: string, toGroup: string): Promise<ActionResult>;
   /** Nur im Probe-Modus (`AppInfo.fake`): löst Probe-Ereignisse aus bzw. liest gezählte Benachrichtigungen */
   probe(name: string, arg?: unknown): Promise<unknown>;
   /** Die App soll eine Ansicht öffnen (Klick auf eine Benachrichtigung) */
@@ -229,6 +249,18 @@ export const CHANNELS = {
   setUpdateCheck: 'rc:update-set',
   dismissUpdate: 'rc:update-dismiss',
   openRelease: 'rc:update-open',
+  tracker: 'rc:tracker',
+  trackerHistory: 'rc:tracker-history',
+  setBmToken: 'rc:bm-token-set',
+  removeBmToken: 'rc:bm-token-remove',
+  openBmTokens: 'rc:bm-token-open',
+  searchBmServers: 'rc:bm-search',
+  assignBmServer: 'rc:bm-assign',
+  trackPlayer: 'rc:tracker-track',
+  untrackPlayer: 'rc:tracker-untrack',
+  removeTrackerGroup: 'rc:tracker-group-remove',
+  renameTrackerGroup: 'rc:tracker-group-rename',
+  moveTrackedPlayer: 'rc:tracker-move',
   probe: 'rc:probe',
   navigate: 'rc:navigate',
   speak: 'rc:speak',
@@ -323,7 +355,7 @@ export type DeviceResult = { ok: true; text?: string } | { ok: false; text: stri
 
 export type ActionResult = DeviceResult;
 
-export const EVENT_KINDS = ['alarm', 'team', 'device', 'connection', 'timer'] as const;
+export const EVENT_KINDS = ['alarm', 'team', 'device', 'connection', 'timer', 'tracker'] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
 /** Ein Eintrag des Ereignisprotokolls */
@@ -349,6 +381,8 @@ export interface EventEntry {
     /** Wer vom Team online war; `null`: unbekannt */
     teamOnline: string[] | null;
     teamTotal: number | null;
+    /** Zeilen des Battlemetrics-Moduls zum Zeitpunkt des Alarms (RCP-0041); leer ohne Modul oder Zuordnung */
+    enemies: string[];
   } | null;
 }
 
@@ -410,6 +444,8 @@ export interface NotifySettings {
   silent: boolean;
   /** `!time` und `!timer` im Teamchat des Spiels beantworten, Timer dort ansagen */
   teamChat: boolean;
+  /** Benachrichtigung, wenn ein getrackter Spieler online kommt oder offline geht (RCP-0041) */
+  tracker: boolean;
 }
 
 export const MAP_LAYERS = ['grid', 'monuments', 'team', 'paths', 'deaths', 'markers', 'own'] as const;
@@ -753,3 +789,91 @@ export interface CameraLive {
   /** Das Bild, wenn es neuer ist als der Stand `since` der Anfrage; sonst `null` */
   image: CameraImage | null;
 }
+
+// --- Spieler und Tracker über Battlemetrics (RCP-0041) ---
+
+export interface TrackerOnline {
+  /** Battlemetrics-Spieler-ID */
+  id: string;
+  name: string;
+  /** Beginn der Sitzung (ms seit Epoche); ohne `known` nur „mindestens seit“ (erste Sichtung) */
+  since: number;
+  known: boolean;
+  /** Gruppen, in denen der Spieler getrackt ist */
+  groups: string[];
+}
+
+export interface TrackerMember {
+  id: string;
+  name: string;
+  online: boolean;
+  /** Beginn der laufenden Sitzung; `null`: offline */
+  since: number | null;
+  known: boolean;
+  /** Zuletzt online gesehen (ms seit Epoche); `null`: unbekannt */
+  lastSeen: number | null;
+  /** Beginn der letzten von der App beobachteten Sitzung; `null`: noch keine */
+  lastLogin: number | null;
+  /** Beobachtete Spielzeit seit Montag 00:00 Ortszeit */
+  weekMs: number;
+}
+
+export interface TrackerGroup {
+  /** Gruppenname in Kleinbuchstaben */
+  key: string;
+  name: string;
+  members: TrackerMember[];
+}
+
+export interface TrackerState {
+  /** Die App hat einen Zugang zur API (immer, außer in Tests ohne Netz) */
+  available: boolean;
+  /** Ein Token ist hinterlegt (der Token selbst verlässt den Hauptprozess nie) */
+  token: boolean;
+  relayId: string | null;
+  server: string | null;
+  /** Zugeordneter Battlemetrics-Server des aktiven Servers */
+  mapping: { bmId: string; name: string } | null;
+  /** Zeitpunkt des letzten Abrufs; `null`: noch keiner */
+  at: number | null;
+  /** Der Stand ist älter als 5 Minuten */
+  stale: boolean;
+  /** Warum es keine oder keine frischen Daten gibt (z. B. „Token abgelehnt“); `null`: alles in Ordnung */
+  reason: string | null;
+  /** Längste Sitzung zuerst */
+  online: TrackerOnline[];
+  groups: TrackerGroup[];
+  /** Zahl getrackter Spieler und die Obergrenze */
+  tracked: number;
+  maxTracked: number;
+}
+
+export interface TrackerWeek {
+  /** Montag der Woche in Ortszeit, `JJJJ-MM-TT` */
+  start: string;
+  onlineMs: number;
+  /** So lange hat die App den Spieler in dieser Woche beobachtet */
+  observedMs: number;
+}
+
+/** Verlauf eines getrackten Spielers: nur, was die App selbst beobachtet hat */
+export interface TrackerHistory {
+  id: string;
+  name: string;
+  /** Beginn der ältesten aufbewahrten Beobachtung; `null`: noch keine */
+  since: number | null;
+  /** Summen über die Aufbewahrung */
+  observedMs: number;
+  onlineMs: number;
+  /** Die letzten 8 Wochen, älteste zuerst */
+  weeks: TrackerWeek[];
+  /** Raster `[Wochentag 0 = Montag][Stunde 0–23]` in Ortszeit über dieselben 8 Wochen: online und beobachtet (ms) */
+  online: number[][];
+  observed: number[][];
+  /** Aufbewahrung in Tagen */
+  keepDays: number;
+}
+
+export type BmSearchResult =
+  | { ok: true; servers: { id: string; name: string; players: number; maxPlayers: number }[] }
+  | { ok: false; text: string };

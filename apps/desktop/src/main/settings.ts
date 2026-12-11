@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS: NotifySettings = {
   silent: false,
   // aus: läuft der Bot im selben Team, würden sonst zwei antworten
   teamChat: false,
+  tracker: true,
 };
 
 const SETTINGS_KEY = 'desktopSettings';

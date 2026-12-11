@@ -2028,3 +2028,143 @@ nav button .navdot {
     display: none;
   }
 }
+
+/* Spieler & Tracker (RCP-0041) */
+.intro p {
+  margin: 8px 0 0;
+  max-width: 70ch;
+  color: var(--text-secondary);
+  user-select: text;
+}
+.line.flat {
+  border-top: 0;
+  padding: 2px 0;
+  min-height: 0;
+}
+.tform.flat {
+  margin: 0;
+}
+.tform .fixed {
+  align-self: center;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tbl tr.cur td {
+  background: var(--surface-2);
+}
+.tbl .acts-cell {
+  white-space: nowrap;
+}
+.tbl .acts-cell .link {
+  margin-left: 10px;
+}
+.tbl td .acts.flat {
+  white-space: normal;
+}
+.badge.bad {
+  background: var(--bg-danger);
+  color: var(--text-danger);
+}
+.kv.ctx .pair {
+  display: contents;
+}
+.kv.ctx .pair > span:first-child {
+  color: var(--text-secondary);
+}
+.foot-note {
+  margin-top: 12px;
+}
+.weeks {
+  display: grid;
+  grid-template-columns: max-content minmax(60px, 1fr) max-content max-content;
+  gap: 6px 10px;
+  align-items: center;
+  margin-top: 8px;
+}
+.weeks .wk {
+  display: contents;
+}
+.weeks .v {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.wkbar {
+  width: 100%;
+  height: 10px;
+  display: block;
+}
+.wkbar .track {
+  fill: var(--surface-3);
+}
+.wkbar .fill {
+  fill: var(--fill-accent);
+}
+.heat {
+  display: grid;
+  grid-template-columns: 26px repeat(24, minmax(0, 1fr));
+  gap: 2px;
+  margin-top: 8px;
+  max-width: 620px;
+}
+.heat .hrow {
+  display: contents;
+}
+.heat .hh,
+.heat .hd {
+  font-size: 10px;
+  color: var(--text-muted);
+  line-height: 14px;
+}
+.heat .hh {
+  text-align: left;
+}
+.hc {
+  display: block;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--fill-accent);
+}
+.hc.nd {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.hc.h0 {
+  background: var(--surface-3);
+}
+.hc.h1 {
+  opacity: 0.25;
+}
+.hc.h2 {
+  opacity: 0.5;
+}
+.hc.h3 {
+  opacity: 0.75;
+}
+.heat .hc:hover {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 0;
+}
+.heatkey {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+}
+.heatkey .hc {
+  width: 14px;
+  flex: none;
+}
+.heatkey .hc:not(:first-child) {
+  margin-left: 8px;
+}
+.heatkey .hc.h1 + .hc,
+.heatkey .hc.h2 + .hc,
+.heatkey .hc.h3 + .hc {
+  margin-left: 0;
+}
+.devacts.nowrap {
+  flex: none;
+  white-space: nowrap;
+}

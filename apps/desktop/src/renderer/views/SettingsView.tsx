@@ -7,6 +7,7 @@ const SWITCHES: { key: keyof NotifySettings; label: string; hint?: string }[] = 
   { key: 'teamOnline', label: 'Teammitglied kommt online oder geht offline' },
   { key: 'upkeep', label: 'Upkeep unter 24 Stunden' },
   { key: 'timer', label: 'Timer abgelaufen' },
+  { key: 'tracker', label: 'Getrackter Spieler kommt online oder geht offline', hint: 'nur mit Battlemetrics-Token' },
   { key: 'speech', label: 'Sprachausgabe bei Alarm und abgelaufenem Timer', hint: 'z. B. „Raid-Alarm Hauptbase“' },
   { key: 'silent', label: 'Benachrichtigungen ohne Ton' },
 ];
@@ -109,6 +110,127 @@ function Notifications(props: { fake: boolean }) {
               </button>
             </div>
           ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Battlemetrics-Token (RCP-0041): die Oberfläche erfährt nur, ob einer hinterlegt ist */
+function Battlemetrics() {
+  const [has, setHas] = useState<boolean>();
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [note, setNote] = useState<Notice>();
+  const load = () =>
+    window.rc.tracker().then(
+      (t) => setHas(t.token),
+      () => undefined,
+    );
+  useEffect(() => {
+    void load();
+  }, []);
+  const fail = (e: unknown) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
+  const save = () => {
+    setNote(undefined);
+    setBusy(true);
+    window.rc
+      .setBmToken(token)
+      .then((r) => {
+        setNote({ ok: r.ok, text: r.text ?? 'Token hinterlegt.' });
+        // das Feld leeren: der Token steht danach nur noch in der Datenbank
+        if (r.ok) setToken('');
+      }, fail)
+      .finally(() => {
+        setBusy(false);
+        void load();
+      });
+  };
+  const remove = () => {
+    setConfirm(false);
+    window.rc
+      .removeBmToken()
+      .then((r) => setNote({ ok: r.ok, text: r.text ?? 'Token entfernt.' }), fail)
+      .finally(() => void load());
+  };
+  return (
+    <div className="panel" data-testid="battlemetrics">
+      <h2>Battlemetrics</h2>
+      <div className="k">
+        Freiwillig. Mit einem eigenen Token zeigt „Spieler &amp; Tracker“ die Online-Liste des aktiven Servers und
+        getrackte Spieler. Die App fragt dann einmal in der Minute die offizielle API ab, sonst nie.
+      </div>
+      {has === undefined ? (
+        <div className="skelcol top-gap" data-testid="skeleton">
+          <Skel w="lg" />
+          <Skel w="md" />
+        </div>
+      ) : (
+        <>
+          <div className="kv wide top-gap">
+            <span>Token</span>
+            <span className={has ? 'ok' : undefined} data-testid="bm-token-state">
+              {has ? 'hinterlegt' : 'nicht hinterlegt'}
+            </span>
+          </div>
+          <form
+            className="tform"
+            onSubmit={(e) => {
+              e.preventDefault();
+              save();
+            }}
+          >
+            <input
+              className="input"
+              type="password"
+              value={token}
+              maxLength={4000}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={has ? 'Neuen Token eintragen, um den alten zu ersetzen' : 'Battlemetrics-Token'}
+              aria-label="Battlemetrics-Token"
+              data-testid="bm-token"
+              onChange={(e) => setToken(e.target.value)}
+            />
+            <button type="submit" className="btn sm pri" disabled={busy || !token.trim()} data-testid="bm-token-save">
+              {busy ? 'Prüfe …' : has ? 'Ersetzen' : 'Prüfen und speichern'}
+            </button>
+          </form>
+          <div className="acts">
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="bm-token-page"
+              onClick={() => void window.rc.openBmTokens().catch(() => undefined)}
+            >
+              Token-Seite bei Battlemetrics öffnen
+            </button>
+            {has && confirm ? (
+              <>
+                <button type="button" className="btn sm danger" data-testid="bm-token-remove-confirm" onClick={remove}>
+                  Wirklich entfernen
+                </button>
+                <button type="button" className="btn sm" onClick={() => setConfirm(false)}>
+                  Abbrechen
+                </button>
+              </>
+            ) : has ? (
+              <button type="button" className="btn sm" data-testid="bm-token-remove" onClick={() => setConfirm(true)}>
+                Token entfernen
+              </button>
+            ) : null}
+          </div>
+          {note ? (
+            <div className={`m ${note.ok ? 'ok' : 'warn'}`} role="status" data-testid="bm-token-note">
+              {note.text}
+            </div>
+          ) : null}
+          <div className="m">
+            Der Token liegt nur in der Datenbank im Datenordner, nie im Log, und wird hier nicht wieder angezeigt. Beim
+            Speichern prüft ihn eine Anfrage an Battlemetrics. Entfernen schaltet das Modul ab; getrackte Spieler und
+            ihr Verlauf bleiben, bis du sie in „Spieler &amp; Tracker“ entfernst.
+          </div>
         </>
       )}
     </div>
@@ -340,6 +462,7 @@ export function SettingsView(props: {
           )}
         </div>
         <Notifications fake={info?.fake ?? false} />
+        <Battlemetrics />
         <RustClient />
         <div className="panel" data-testid="about">
           <h2>Über</h2>

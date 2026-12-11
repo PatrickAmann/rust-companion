@@ -12,6 +12,7 @@ const FILTERS: { id: EventKind | 'all'; label: string }[] = [
   { id: 'device', label: 'Geräte' },
   { id: 'connection', label: 'Verbindung' },
   { id: 'timer', label: 'Timer' },
+  { id: 'tracker', label: 'Tracker' },
 ];
 const WIPE_STAMP = new Intl.DateTimeFormat('de-DE', {
   weekday: 'short',
@@ -139,6 +140,16 @@ function TimelineItem(props: { event: EventEntry; now: number }) {
               ? ` (${alarm.teamOnline?.length ?? 0} von ${alarm.teamTotal})`
               : ''}
           </span>
+          {alarm.enemies.map((line) => {
+            // Zeilen des Battlemetrics-Moduls: „Getrackte Gegner online: …“, „Zuletzt eingeloggt: …“
+            const cut = line.indexOf(': ');
+            return (
+              <span className="pair" key={line} data-testid="timeline-enemies">
+                <span>{cut > 0 ? line.slice(0, cut) : 'Battlemetrics'}</span>
+                <span className="sel">{cut > 0 ? line.slice(cut + 2) : line}</span>
+              </span>
+            );
+          })}
           {alarm.message ? (
             <>
               <span>Meldung</span>

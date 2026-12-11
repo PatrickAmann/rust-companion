@@ -1,0 +1,851 @@
+// Ansicht „Spieler & Tracker“ (RCP-0041): Online-Liste und getrackte Spieler in Gruppen aus dem Battlemetrics-Modul,
+// dazu der Verlauf je Spieler aus den eigenen Beobachtungen der App.
+import {
+  IconArrowsExchange,
+  IconCalendarTime,
+  IconChartBar,
+  IconExternalLink,
+  IconLink,
+  IconRadar,
+  IconServer2,
+  IconTrash,
+  IconUserPlus,
+  IconUsersGroup,
+} from '@tabler/icons-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import type {
+  ActionResult,
+  BmSearchResult,
+  TrackerGroup,
+  TrackerHistory,
+  TrackerMember,
+  TrackerState,
+} from '../../shared/api.js';
+import { useNow, when } from '../alarms.js';
+import { duration, Notice, SkelLines, STAMP } from '../ui.js';
+
+const POLL_MS = 10_000;
+const ONLINE_SHOWN = 100;
+const GROUP_MAX = 32;
+const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+/** Ab so viel beobachteter Zeit zeigt ein Feld des Rasters einen Anteil */
+const CELL_MIN_MS = 10 * 60_000;
+
+/** Letzter Stand des Hauptprozesses: bei `rc:changed` und alle 10 s (löst keine Anfrage an Battlemetrics aus) */
+function useTracker(): { data: TrackerState | undefined; reload: () => void } {
+  const [data, setData] = useState<TrackerState>();
+  const load = useCallback(() => {
+    window.rc.tracker().then(setData, () => undefined);
+  }, []);
+  useEffect(() => {
+    load();
+    const off = window.rc.onChanged(load);
+    const timer = setInterval(load, POLL_MS);
+    return () => {
+      off();
+      clearInterval(timer);
+    };
+  }, [load]);
+  return { data, reload: load };
+}
+
+/** Spielzeit in Stunden und Minuten (ohne Tage, damit Wochen vergleichbar bleiben) */
+function hours(ms: number): string {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  const h = Math.floor(minutes / 60);
+  return h > 0 ? (minutes % 60 ? `${h} h ${minutes % 60} min` : `${h} h`) : `${minutes} min`;
+}
+
+type Run = (action: Promise<ActionResult>, onOk?: () => void) => void;
+
+function age(at: number, now: number): string {
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  return s < 90 ? `vor ${s} s` : `vor ${duration(now - at)}`;
+}
+
+function GroupInput(props: {
+  value: string;
+  groups: TrackerGroup[];
+  onChange: (v: string) => void;
+  testid: string;
+  listId: string;
+}) {
+  return (
+    <>
+      <input
+        className="input"
+        value={props.value}
+        maxLength={GROUP_MAX}
+        placeholder="Gruppe, z. B. Nachbarn Ost"
+        aria-label="Gruppe"
+        list={props.listId}
+        data-testid={props.testid}
+        onChange={(e) => props.onChange(e.target.value)}
+      />
+      <datalist id={props.listId}>
+        {props.groups.map((g) => (
+          <option key={g.key} value={g.name} />
+        ))}
+      </datalist>
+    </>
+  );
+}
+
+/** Zuordnung des aktiven Servers zu einem Battlemetrics-Server: Suche nach Namen oder ID/Adresse */
+function Mapping(props: { state: TrackerState; run: Run }) {
+  const { state, run } = props;
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(state.server ?? '');
+  const [found, setFound] = useState<BmSearchResult>();
+  const [busy, setBusy] = useState(false);
+  const open = editing || !state.mapping;
+  const direct = /^\s*(\d+|https?:\/\/\S+)\s*$/.test(text);
+  const assign = (ref: string) =>
+    run(window.rc.assignBmServer(ref), () => {
+      setEditing(false);
+      setFound(undefined);
+    });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (direct) return assign(text.trim());
+    setBusy(true);
+    window.rc
+      .searchBmServers(text)
+      .then(setFound, (err: unknown) => setFound({ ok: false, text: err instanceof Error ? err.message : String(err) }))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="panel" data-testid="tracker-mapping">
+      <h2>
+        <IconLink size={16} stroke={1.75} aria-hidden="true" />
+        Battlemetrics-Server
+      </h2>
+      {state.mapping ? (
+        <div className="line flat">
+          <div className="grow sel" data-testid="tracker-mapped">
+            {state.mapping.name} <span className="m">ID {state.mapping.bmId}</span>
+          </div>
+          {!editing ? (
+            <button type="button" className="link" data-testid="mapping-edit" onClick={() => setEditing(true)}>
+              Ändern
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <div className="k">
+          Diesem Server ist noch kein Battlemetrics-Server zugeordnet. Bei genau gleichem Namen ordnet die App ihn
+          selbst zu; sonst suche ihn hier oder trage seine ID ein.
+        </div>
+      )}
+      {open ? (
+        <>
+          <form className="tform" onSubmit={submit}>
+            <input
+              className="input"
+              value={text}
+              maxLength={200}
+              spellCheck={false}
+              placeholder="Servername, BM-Server-ID oder Adresse …/servers/rust/<ID>"
+              aria-label="Servername, ID oder Adresse"
+              data-testid="mapping-input"
+              onChange={(e) => setText(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="btn sm pri"
+              disabled={busy || text.trim().length < (direct ? 1 : 3)}
+              data-testid="mapping-submit"
+            >
+              {direct ? 'Zuordnen' : 'Suchen'}
+            </button>
+            {state.mapping ? (
+              <button type="button" className="btn sm" onClick={() => setEditing(false)}>
+                Abbrechen
+              </button>
+            ) : null}
+          </form>
+          {found && !found.ok ? (
+            <div className="m warn" role="status" data-testid="mapping-note">
+              {found.text}
+            </div>
+          ) : null}
+          {found?.ok && found.servers.length === 0 ? (
+            <div className="m" role="status" data-testid="mapping-note">
+              Kein Server mit diesem Namen gefunden.
+            </div>
+          ) : null}
+          {found?.ok
+            ? found.servers.map((s) => (
+                <div className="line" key={s.id} data-testid="mapping-hit">
+                  <div className="grow">
+                    <div className="sel">{s.name}</div>
+                    <div className="m">
+                      ID {s.id} · {s.players} von {s.maxPlayers} online
+                    </div>
+                  </div>
+                  <button type="button" className="btn sm" onClick={() => assign(s.id)}>
+                    Zuordnen
+                  </button>
+                </div>
+              ))
+            : null}
+          <div className="m">
+            Die Adresse wird nur gelesen (die ID darin), nie aufgerufen. Jede Suche ist eine Anfrage an die API.
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function level(online: number, observed: number): string {
+  if (observed < CELL_MIN_MS) return 'nd';
+  const share = online / observed;
+  return share <= 0 ? 'h0' : share < 0.25 ? 'h1' : share < 0.5 ? 'h2' : share < 0.75 ? 'h3' : 'h4';
+}
+
+const weekLabel = (start: string) => `ab ${start.slice(8, 10)}.${start.slice(5, 7)}.`;
+
+/** Verlauf eines Spielers: Spielzeit je Woche und Raster Wochentag × Uhrzeit */
+function History(props: { playerId: string; stamp: number | null; now: number; onClose: () => void }) {
+  const { playerId, stamp, now } = props;
+  const [data, setData] = useState<TrackerHistory | null>();
+  useEffect(() => {
+    let live = true;
+    window.rc.trackerHistory(playerId).then(
+      (h) => live && setData(h),
+      () => live && setData(null),
+    );
+    return () => {
+      live = false;
+    };
+    // `stamp`: jeder neue Abruf schreibt den Verlauf fort
+  }, [playerId, stamp]);
+  const max = Math.max(1, ...(data?.weeks.map((w) => w.onlineMs) ?? []));
+  return (
+    <div className="panel" data-testid="tracker-history">
+      <h2 className="withbtn">
+        <span>
+          <IconCalendarTime size={16} stroke={1.75} aria-hidden="true" />
+          Verlauf{data ? `: ${data.name}` : ''}
+        </span>
+        <button type="button" className="link" onClick={props.onClose}>
+          Schließen
+        </button>
+      </h2>
+      {data === undefined ? (
+        <SkelLines rows={3} />
+      ) : data === null ? (
+        <div className="k">Für diesen Spieler gibt es keinen Verlauf.</div>
+      ) : data.since === null ? (
+        <div className="k" data-testid="history-empty">
+          Noch nichts beobachtet. Der Verlauf beginnt mit dem nächsten Abruf und wächst nur, solange die App läuft.
+        </div>
+      ) : (
+        <>
+          <div className="k" data-testid="history-coverage">
+            Beobachtet seit {when(data.since, now)}: {hours(data.observedMs)}, davon {hours(data.onlineMs)} online. Die
+            App sieht nur, was während ihrer Laufzeit geschieht; Zeiten ohne Beobachtung fehlen.
+          </div>
+          <h2 className="sub2">Spielzeit je Woche</h2>
+          <div className="weeks" data-testid="history-weeks">
+            {data.weeks.map((w) => (
+              <div className="wk" key={w.start} data-testid="history-week">
+                <span className="m">{weekLabel(w.start)}</span>
+                <svg className="wkbar" role="img" aria-label={`${hours(w.onlineMs)} online`}>
+                  <title>
+                    Woche {weekLabel(w.start)}: {hours(w.onlineMs)} online, {hours(w.observedMs)} beobachtet
+                  </title>
+                  <rect className="track" width="100%" height="100%" rx="3" />
+                  {w.onlineMs > 0 ? (
+                    <rect className="fill" width={`${Math.max(1, (w.onlineMs / max) * 100)}%`} height="100%" rx="3" />
+                  ) : null}
+                </svg>
+                <span className="v">{w.observedMs > 0 ? hours(w.onlineMs) : '—'}</span>
+                <span className="m">{w.observedMs > 0 ? `beobachtet ${hours(w.observedMs)}` : 'nicht beobachtet'}</span>
+              </div>
+            ))}
+          </div>
+          <h2 className="sub2">
+            Wann online? <span className="m">Wochentag × Uhrzeit, Ortszeit, letzte {data.weeks.length} Wochen</span>
+          </h2>
+          <div
+            className="heat"
+            role="table"
+            aria-label="Online-Anteil je Wochentag und Stunde"
+            data-testid="history-heat"
+          >
+            <span />
+            {Array.from({ length: 24 }, (_, h) => (
+              <span className="hh" key={h} aria-hidden="true">
+                {h % 3 === 0 ? h : ''}
+              </span>
+            ))}
+            {WEEKDAYS.map((day, d) => (
+              <div className="hrow" role="row" key={day}>
+                <span className="hd" role="rowheader">
+                  {day}
+                </span>
+                {Array.from({ length: 24 }, (_, h) => {
+                  const on = data.online[d]?.[h] ?? 0;
+                  const seen = data.observed[d]?.[h] ?? 0;
+                  const cls = level(on, seen);
+                  const label =
+                    cls === 'nd'
+                      ? `${day} ${h} Uhr: nicht beobachtet`
+                      : `${day} ${h} Uhr: ${duration(on)} online von ${duration(seen)} beobachtet (${Math.round((on / seen) * 100)} %)`;
+                  return <span className={`hc ${cls}`} role="cell" key={h} title={label} aria-label={label} />;
+                })}
+              </div>
+            ))}
+          </div>
+          <div className="heatkey m" aria-hidden="true">
+            <span className="hc nd" /> nicht beobachtet
+            <span className="hc h0" /> nie online
+            <span className="hc h1" />
+            <span className="hc h2" />
+            <span className="hc h3" />
+            <span className="hc h4" /> fast immer online
+          </div>
+          <div className="m">
+            Anteil der beobachteten Zeit, in der der Spieler online war. Aufbewahrt werden {data.keepDays} Tage.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function MemberRow(props: {
+  m: TrackerMember;
+  group: TrackerGroup;
+  groups: TrackerGroup[];
+  now: number;
+  selected: boolean;
+  onSelect: () => void;
+  run: Run;
+}) {
+  const { m, group, now, run } = props;
+  const [mode, setMode] = useState<'move' | 'remove'>();
+  const [target, setTarget] = useState('');
+  // online mit bekanntem Beginn: der Login laut Battlemetrics; sonst der Beginn der letzten beobachteten Sitzung
+  const login = m.online && m.known && m.since !== null ? m.since : m.lastLogin;
+  return (
+    <>
+      <tr data-testid="tracked" data-player={m.id} className={props.selected ? 'cur' : undefined}>
+        <td className="sel">{m.name}</td>
+        <td className={m.online ? 'ok' : 'k'} data-testid="tracked-status">
+          {m.online ? 'online' : m.lastSeen !== null ? `offline · seit ${when(m.lastSeen, now)}` : 'offline'}
+        </td>
+        <td>{m.online && m.since !== null ? `${m.known ? '' : 'mind. '}${duration(now - m.since)}` : '—'}</td>
+        <td>{login !== null ? when(login, now) : '—'}</td>
+        <td>{m.weekMs > 0 ? hours(m.weekMs) : '—'}</td>
+        <td className="n acts-cell">
+          <button
+            type="button"
+            className="link"
+            data-testid="tracked-history"
+            title="Verlauf"
+            aria-label={`Verlauf von ${m.name}`}
+            onClick={props.onSelect}
+          >
+            <IconChartBar size={16} stroke={1.75} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="link"
+            data-testid="tracked-move"
+            title="In eine andere Gruppe verschieben"
+            aria-label={`${m.name} verschieben`}
+            onClick={() => setMode('move')}
+          >
+            <IconArrowsExchange size={16} stroke={1.75} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="link"
+            data-testid="tracked-remove"
+            title="Aus der Gruppe entfernen"
+            aria-label={`${m.name} entfernen`}
+            onClick={() => setMode('remove')}
+          >
+            <IconTrash size={16} stroke={1.75} aria-hidden="true" />
+          </button>
+        </td>
+      </tr>
+      {mode ? (
+        <tr>
+          <td colSpan={6}>
+            {mode === 'move' ? (
+              <form
+                className="tform flat"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  run(window.rc.moveTrackedPlayer(m.id, group.key, target), () => setMode(undefined));
+                }}
+              >
+                <GroupInput
+                  value={target}
+                  groups={props.groups}
+                  onChange={setTarget}
+                  testid="move-group"
+                  listId={`mv-${group.key}-${m.id}`}
+                />
+                <button type="submit" className="btn sm pri" disabled={!target.trim()} data-testid="move-confirm">
+                  Verschieben
+                </button>
+                <button type="button" className="btn sm" onClick={() => setMode(undefined)}>
+                  Abbrechen
+                </button>
+              </form>
+            ) : (
+              <div className="acts flat">
+                <span className="k">
+                  {m.name} aus „{group.name}“ entfernen? Steht der Spieler in keiner Gruppe mehr, wird sein Verlauf
+                  gelöscht.
+                </span>
+                <button
+                  type="button"
+                  className="btn sm danger"
+                  data-testid="remove-confirm"
+                  onClick={() => run(window.rc.untrackPlayer(m.id, group.key), () => setMode(undefined))}
+                >
+                  Wirklich entfernen
+                </button>
+                <button type="button" className="btn sm" onClick={() => setMode(undefined)}>
+                  Abbrechen
+                </button>
+              </div>
+            )}
+          </td>
+        </tr>
+      ) : null}
+    </>
+  );
+}
+
+function Group(props: {
+  group: TrackerGroup;
+  groups: TrackerGroup[];
+  now: number;
+  selected: string | undefined;
+  onSelect: (id: string) => void;
+  run: Run;
+}) {
+  const { group, run } = props;
+  const [mode, setMode] = useState<'rename' | 'remove'>();
+  const [name, setName] = useState(group.name);
+  const online = group.members.filter((m) => m.online).length;
+  return (
+    <div className="panel" data-testid="tracker-group" data-group={group.key}>
+      <h2 className="withbtn">
+        <span>
+          <IconRadar size={16} stroke={1.75} aria-hidden="true" />
+          Gruppe „{group.name}“{' '}
+          <span className={`badge${online > 0 ? ' bad' : ''}`} data-testid="group-online">
+            {online} von {group.members.length} online
+          </span>
+        </span>
+        <span className="devacts nowrap">
+          <button
+            type="button"
+            className="link"
+            data-testid="group-rename"
+            onClick={() => {
+              setName(group.name);
+              setMode('rename');
+            }}
+          >
+            Umbenennen
+          </button>
+          <button type="button" className="link" data-testid="group-remove" onClick={() => setMode('remove')}>
+            Entfernen
+          </button>
+        </span>
+      </h2>
+      {mode === 'rename' ? (
+        <form
+          className="tform"
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(window.rc.renameTrackerGroup(group.key, name), () => setMode(undefined));
+          }}
+        >
+          <input
+            className="input"
+            value={name}
+            maxLength={GROUP_MAX}
+            aria-label="Name der Gruppe"
+            data-testid="group-name"
+            onChange={(e) => setName(e.target.value)}
+          />
+          <button type="submit" className="btn sm pri" disabled={!name.trim()} data-testid="group-rename-save">
+            Speichern
+          </button>
+          <button type="button" className="btn sm" onClick={() => setMode(undefined)}>
+            Abbrechen
+          </button>
+        </form>
+      ) : mode === 'remove' ? (
+        <div className="acts flat">
+          <span className="k">
+            Gruppe „{group.name}“ mit {group.members.length} Spielern entfernen? Der Verlauf von Spielern, die in keiner
+            anderen Gruppe stehen, wird gelöscht.
+          </span>
+          <button
+            type="button"
+            className="btn sm danger"
+            data-testid="group-remove-confirm"
+            onClick={() => run(window.rc.removeTrackerGroup(group.key), () => setMode(undefined))}
+          >
+            Wirklich entfernen
+          </button>
+          <button type="button" className="btn sm" onClick={() => setMode(undefined)}>
+            Abbrechen
+          </button>
+        </div>
+      ) : null}
+      <div className="tblwrap">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Status</th>
+              <th>Sitzung</th>
+              <th>Letzter Login</th>
+              <th>Diese Woche</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {group.members.map((m) => (
+              <MemberRow
+                key={m.id}
+                m={m}
+                group={group}
+                groups={props.groups}
+                now={props.now}
+                selected={props.selected === m.id}
+                onSelect={() => props.onSelect(m.id)}
+                run={run}
+              />
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/** „Spieler tracken“: Formular für ID oder Adresse, oder für einen Spieler aus der Online-Liste */
+function TrackForm(props: {
+  player?: { id: string; name: string };
+  groups: TrackerGroup[];
+  run: Run;
+  onDone: () => void;
+}) {
+  const [ref, setRef] = useState('');
+  const [group, setGroup] = useState(props.groups[0]?.name ?? '');
+  const target = props.player?.id ?? ref.trim();
+  return (
+    <form
+      className="tform"
+      data-testid="track-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        props.run(window.rc.trackPlayer(target, group), props.onDone);
+      }}
+    >
+      {props.player ? (
+        <span className="k sel fixed">{props.player.name}</span>
+      ) : (
+        <input
+          className="input"
+          value={ref}
+          maxLength={200}
+          spellCheck={false}
+          placeholder="BM-Spieler-ID oder Adresse …/players/<ID>"
+          aria-label="Battlemetrics-Spieler-ID oder Adresse"
+          data-testid="track-ref"
+          onChange={(e) => setRef(e.target.value)}
+        />
+      )}
+      <GroupInput
+        value={group}
+        groups={props.groups}
+        onChange={setGroup}
+        testid="track-group"
+        listId={`tg-${props.player?.id ?? 'ref'}`}
+      />
+      <button type="submit" className="btn sm pri" disabled={!target} data-testid="track-submit">
+        Tracken
+      </button>
+      <button type="button" className="btn sm" onClick={props.onDone}>
+        Abbrechen
+      </button>
+    </form>
+  );
+}
+
+function Online(props: { state: TrackerState; now: number; run: Run }) {
+  const { state, now } = props;
+  const [query, setQuery] = useState('');
+  const [adding, setAdding] = useState<string>();
+  const q = query.trim().toLowerCase();
+  const hits = q ? state.online.filter((p) => p.name.toLowerCase().includes(q)) : state.online;
+  const shown = hits.slice(0, ONLINE_SHOWN);
+  return (
+    <div className="panel" data-testid="tracker-online">
+      <h2>
+        <IconUsersGroup size={16} stroke={1.75} aria-hidden="true" />
+        Online, längste Sitzung zuerst
+      </h2>
+      {state.at === null ? (
+        state.reason === 'noch keine Daten' ? (
+          <SkelLines rows={4} />
+        ) : (
+          <div className="k" data-testid="online-reason">
+            Keine Daten: {state.reason ?? 'noch kein Abruf'}.
+          </div>
+        )
+      ) : (
+        <>
+          <div className={`k${state.stale ? ' warn' : ''}`} data-testid="online-stand">
+            {state.stale ? 'Letzter Stand' : 'Stand'} {age(state.at, now)} · {state.online.length} online
+            {state.reason ? ` · ${state.reason}` : ''}
+          </div>
+          <div className="tform">
+            <input
+              className="input"
+              type="search"
+              value={query}
+              maxLength={64}
+              placeholder="Spieler suchen"
+              aria-label="Spieler suchen"
+              data-testid="online-search"
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <div className="loglist">
+            {shown.map((p) => (
+              <div key={p.id} data-testid="online-player" data-player={p.id}>
+                <div className="line">
+                  <div className="grow sel">
+                    {p.name}{' '}
+                    {p.groups.map((g) => (
+                      <span className="badge bad" key={g}>
+                        {g}
+                      </span>
+                    ))}
+                  </div>
+                  <span className="k">
+                    {p.known ? '' : 'mind. '}
+                    {duration(now - p.since)}
+                  </span>
+                  <button
+                    type="button"
+                    className="link"
+                    data-testid="online-track"
+                    aria-label={`${p.name} tracken`}
+                    onClick={() => setAdding(adding === p.id ? undefined : p.id)}
+                  >
+                    <IconUserPlus size={15} stroke={1.75} aria-hidden="true" />
+                    Tracken
+                  </button>
+                </div>
+                {adding === p.id ? (
+                  <TrackForm player={p} groups={state.groups} run={props.run} onDone={() => setAdding(undefined)} />
+                ) : null}
+              </div>
+            ))}
+            {hits.length === 0 ? (
+              <div className="k">{q ? 'Kein Spieler mit diesem Namen online.' : 'Niemand online.'}</div>
+            ) : null}
+            {hits.length > shown.length ? (
+              <div className="m more">… und {hits.length - shown.length} weitere (Suche eingrenzen)</div>
+            ) : null}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function TrackerView(props: { name: string | undefined; goServers: () => void; goSettings: () => void }) {
+  const { data: state, reload } = useTracker();
+  const now = useNow(15_000);
+  const [notice, setNotice] = useState<Notice>();
+  const [selected, setSelected] = useState<string>();
+  const [adding, setAdding] = useState(false);
+  const run: Run = (action, onOk) => {
+    setNotice(undefined);
+    action
+      .then(
+        (r) => {
+          if (r.ok) onOk?.();
+          setNotice(r.ok ? (r.text ? { ok: true, text: r.text } : undefined) : { ok: false, text: r.text });
+        },
+        (e: unknown) => setNotice({ ok: false, text: e instanceof Error ? e.message : String(e) }),
+      )
+      .finally(reload);
+  };
+  const head = (sub: string) => (
+    <div className="head">
+      <div>
+        <h1>Spieler &amp; Tracker</h1>
+        <div className="sub" data-testid="tracker-sub">
+          {sub}
+        </div>
+      </div>
+      {state?.token && state.relayId !== null ? (
+        <button type="button" className="btn" data-testid="track-open" onClick={() => setAdding(true)}>
+          <IconUserPlus size={16} stroke={1.75} aria-hidden="true" />
+          Spieler tracken
+        </button>
+      ) : null}
+    </div>
+  );
+
+  if (!state) {
+    return (
+      <section data-testid="view-tracker">
+        {head('Battlemetrics-Modul')}
+        <div className="panel">
+          <SkelLines rows={4} />
+        </div>
+      </section>
+    );
+  }
+  if (!state.token) {
+    return (
+      <section data-testid="view-tracker">
+        {head('Battlemetrics-Modul · nicht eingerichtet')}
+        <div className="panel intro" data-testid="tracker-intro">
+          <h2>
+            <IconRadar size={16} stroke={1.75} aria-hidden="true" />
+            Freiwilliges Modul: Battlemetrics
+          </h2>
+          <p>
+            Mit einem eigenen Battlemetrics-Token zeigt die App, wer auf dem aktiven Server online ist und wie lange
+            schon. Spieler lassen sich in Gruppen tracken: Die App meldet, wenn sie kommen oder gehen, und merkt sich
+            aus ihren eigenen Abrufen, wann sie online waren (Spielzeit je Woche, Wochentag × Uhrzeit).
+          </p>
+          <p>
+            Die App fragt dafür einmal in der Minute die offizielle API von Battlemetrics ab, mit deinem Token und nur,
+            solange sie läuft. Sie liest keine Webseiten aus und verbindet diese Daten nicht mit Rust+ (keine
+            Positionen, keine Karte, keine Kameras). Ohne Token fragt sie Battlemetrics nie.
+          </p>
+          <p>
+            Einen Token legst du in deinem Battlemetrics-Konto unter „Developers“ an. Trage ihn danach in den
+            Einstellungen unter „Battlemetrics“ ein. Er bleibt in der Datenbank im Datenordner und lässt sich dort
+            jederzeit entfernen.
+          </p>
+          <div className="acts">
+            <button type="button" className="btn pri" data-testid="tracker-settings" onClick={props.goSettings}>
+              Zu den Einstellungen
+            </button>
+            <button
+              type="button"
+              className="btn"
+              data-testid="tracker-token-page"
+              onClick={() => void window.rc.openBmTokens().catch(() => undefined)}
+            >
+              <IconExternalLink size={15} stroke={1.75} aria-hidden="true" />
+              Token-Seite bei Battlemetrics öffnen
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+  if (state.relayId === null) {
+    return (
+      <section data-testid="view-tracker">
+        {head('Battlemetrics-Modul')}
+        <div className="panel soon">
+          <IconServer2 size={28} stroke={1.5} aria-hidden="true" />
+          <div className="newsrv-title">Kein aktiver Server</div>
+          <div className="k">Kopple einen Server oder wähle einen aus.</div>
+          <button type="button" className="btn" onClick={props.goServers}>
+            Zu den Servern
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  const sub = [
+    'Battlemetrics-Modul (eigener Token, offizielle API)',
+    state.at !== null ? `${state.online.length} online` : null,
+    state.at !== null ? `${state.stale ? 'letzter Stand' : 'Stand'} ${age(state.at, now)}` : null,
+    state.reason,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const stamp = state.at;
+  return (
+    <section data-testid="view-tracker">
+      {head(sub)}
+      <Notice notice={notice} />
+      <div className="cols2">
+        <div className="stack wide">
+          {adding ? (
+            <div className="panel" data-testid="track-panel">
+              <h2>
+                <IconUserPlus size={16} stroke={1.75} aria-hidden="true" />
+                Spieler tracken
+              </h2>
+              <TrackForm groups={state.groups} run={run} onDone={() => setAdding(false)} />
+              <div className="m">
+                Die ID steht in der Adresse des Spielers bei Battlemetrics. Wer gerade online ist, lässt sich rechts mit
+                einem Klick tracken. {state.tracked} von {state.maxTracked} Spielern getrackt.
+              </div>
+            </div>
+          ) : null}
+          {state.groups.length === 0 ? (
+            <div className="panel" data-testid="tracker-empty">
+              <h2>
+                <IconRadar size={16} stroke={1.75} aria-hidden="true" />
+                Tracker
+              </h2>
+              <div className="k">
+                Noch kein Spieler getrackt. Wähle rechts einen Spieler aus der Online-Liste oder trage über „Spieler
+                tracken“ eine Battlemetrics-ID ein. Die Liste gilt für alle Server; Status und Verlauf beziehen sich auf
+                den zugeordneten Battlemetrics-Server.
+              </div>
+            </div>
+          ) : (
+            state.groups.map((g) => (
+              <Group
+                key={g.key}
+                group={g}
+                groups={state.groups}
+                now={now}
+                selected={selected}
+                onSelect={setSelected}
+                run={run}
+              />
+            ))
+          )}
+          {selected ? (
+            <History
+              key={selected}
+              playerId={selected}
+              stamp={stamp}
+              now={now}
+              onClose={() => setSelected(undefined)}
+            />
+          ) : null}
+        </div>
+        <div className="stack wide">
+          <Mapping key={state.relayId} state={state} run={run} />
+          <Online state={state} now={now} run={run} />
+        </div>
+      </div>
+      <div className="m foot-note">
+        Quelle: öffentliche Daten der offiziellen Battlemetrics-API. Stand vom{' '}
+        {state.at !== null ? STAMP.format(state.at) : '—'}. Abruf einmal je Minute, solange die App läuft.
+      </div>
+    </section>
+  );
+}

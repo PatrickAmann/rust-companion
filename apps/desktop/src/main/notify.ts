@@ -40,6 +40,7 @@ export function createNotifications(opts: {
     }
     if (e.kind === 'device') return type === 'upkeep' && s.upkeep;
     if (e.kind === 'timer') return type === 'expired' && s.timer;
+    if (e.kind === 'tracker') return (type === 'login' || type === 'logout') && s.tracker;
     return false;
   }
 

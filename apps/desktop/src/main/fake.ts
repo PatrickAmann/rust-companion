@@ -2,6 +2,7 @@
 // Der Hauptprozess nutzt sie nur ungepackt und nur mit RC_DESKTOP_FAKE=1.
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { BattlemetricsError, type Battlemetrics } from '@rust-companion/core/battlemetrics/ports.js';
 import {
   codeFromInput,
   RustPlusError,
@@ -123,6 +124,8 @@ export interface FakePorts {
   returnUrl: string;
   /** Unechte Quelle des neuesten Release (RCP-0038): kein Netz; meldet `opts.release`, sonst nichts Neueres */
   release: ReleaseSource;
+  /** Unechtes Battlemetrics (RCP-0041): kein Netz; nimmt nur Tokens an, die mit `probe-` beginnen */
+  battlemetrics: (token: string) => Battlemetrics;
   /** Auslöser für Probe-Ereignisse (Rauchtest, Entwicklung) */
   probe: {
     /** Alarm-Push des Probe-Servers; `false`, solange niemand zuhört */
@@ -145,6 +148,10 @@ export interface FakePorts {
     cameras(): FakeCameraState;
     /** Zahl der Abfragen an die unechte Release-Quelle */
     releaseRequests(): number;
+    /** Battlemetrics (RCP-0041): ein Probe-Spieler kommt online bzw. geht offline */
+    bm(): boolean;
+    /** Zahl der Anfragen an das unechte Battlemetrics */
+    bmRequests(): number;
   };
   stop(): void;
 }
@@ -567,8 +574,11 @@ export async function createFakePorts(
   };
 
   let releaseRequests = 0;
+  const bm = createFakeBm(now);
   const probe: FakePorts['probe'] = {
     releaseRequests: () => releaseRequests,
+    bm: () => bm.toggle(),
+    bmRequests: () => bm.requests(),
     alarm() {
       if (!listener) return false;
       listener({
@@ -619,5 +629,116 @@ export async function createFakePorts(
       };
     },
   };
-  return { auth, push, relay, returnUrl: `${base}/return`, release, probe, stop: () => server.close() };
+  return {
+    auth,
+    push,
+    relay,
+    returnUrl: `${base}/return`,
+    release,
+    battlemetrics: bm.api,
+    probe,
+    stop: () => server.close(),
+  };
+}
+
+// --- Unechtes Battlemetrics (RCP-0041) ---
+
+/** Token, den das unechte Battlemetrics annimmt (alles, was mit `probe-` beginnt) */
+export const FAKE_BM_TOKEN = 'probe-bm-token-0123456789';
+/** Der Name weicht vom Probe-Server ab: die Zuordnung geschieht in der Ansicht von Hand (Suche) */
+export const FAKE_BM_SERVERS = [
+  { id: '9000001', name: 'Probe-Server | Solo/Duo | Monthly [EU]', players: 42, maxPlayers: 100 },
+  { id: '9000002', name: 'Probe-Server | Trio | Weekly', players: 17, maxPlayers: 150 },
+];
+/** Probe-Spieler mit Sitzungsdauer in Minuten; ein Name sieht aus wie HTML, einer hat keinen bekannten Beginn */
+export const FAKE_BM_PLAYERS: { id: string; name: string; minutes: number | null }[] = [
+  { id: '900101', name: 'Hannelore', minutes: 542 },
+  { id: '900102', name: '[GER] Kraftwerk', minutes: 461 },
+  { id: '900103', name: 'xX<b>RoofCamper</b>Xx', minutes: 192 },
+  { id: '900105', name: '.psY', minutes: 37 },
+  { id: '900106', name: 'noxx', minutes: 23 },
+  { id: '900107', name: 'Namenlos', minutes: null },
+];
+/** Kommt und geht mit `probe.bm()` */
+export const FAKE_BM_GUEST = { id: '900104', name: 'Bärbel' };
+/** Nur über die ID zu finden, offline */
+export const FAKE_BM_OFFLINE = { id: '900199', name: 'sprinkles' };
+
+export function createFakeBm(now: () => number = Date.now): {
+  api: (token: string) => Battlemetrics;
+  toggle(): boolean;
+  requests(): number;
+} {
+  const t0 = now();
+  let requests = 0;
+  let guestSince: number | null = null;
+  const online = () => [
+    ...FAKE_BM_PLAYERS.map((p) => ({
+      id: p.id,
+      name: p.name,
+      sessionStart: p.minutes === null ? null : t0 - p.minutes * 60_000,
+    })),
+    ...(guestSince === null ? [] : [{ ...FAKE_BM_GUEST, sessionStart: guestSince }]),
+  ];
+  return {
+    api(token) {
+      const check = () => {
+        requests++;
+        if (!token.startsWith('probe-')) {
+          throw new BattlemetricsError('UNAUTHORIZED', 'Battlemetrics lehnt den Token ab (HTTP 401)');
+        }
+      };
+      return {
+        async searchServers(name) {
+          check();
+          return name.toLowerCase().includes('probe') ? FAKE_BM_SERVERS : [];
+        },
+        async server(id) {
+          check();
+          const server = FAKE_BM_SERVERS.find((s) => s.id === id);
+          if (!server) throw new BattlemetricsError('NOT_FOUND', 'Battlemetrics kennt das nicht (HTTP 404)');
+          return { server, players: server === FAKE_BM_SERVERS[0] ? online() : [] };
+        },
+        async player(id) {
+          check();
+          const here = online().find((p) => p.id === id);
+          if (here) return { id, name: here.name, online: true, lastSeen: null };
+          const known = [FAKE_BM_GUEST, FAKE_BM_OFFLINE].find((p) => p.id === id);
+          if (!known) throw new BattlemetricsError('NOT_FOUND', 'Battlemetrics kennt das nicht (HTTP 404)');
+          return { id, name: known.name, online: false, lastSeen: now() - 3 * HOUR_MS };
+        },
+      };
+    },
+    toggle() {
+      guestSince = guestSince === null ? now() : null;
+      return true;
+    },
+    requests: () => requests,
+  };
+}
+
+/**
+ * Gestellte Beobachtung der letzten 40 Tage bis gestern (Ortszeit), damit Wochenwerte und Raster etwas zeigen:
+ * werktags abends beobachtet, am Wochenende ab mittags; online meist abends, an jedem dritten Tag gar nicht.
+ */
+export function fakeObserved(now: number): { online: boolean; start: number; end: number }[] {
+  const out: { online: boolean; start: number; end: number }[] = [];
+  for (let i = 40; i >= 1; i--) {
+    const day = new Date(now);
+    day.setDate(day.getDate() - i);
+    const at = (h: number, m = 0) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m).getTime();
+    const weekend = day.getDay() === 0 || day.getDay() === 6;
+    const from = at(weekend ? 12 : 17);
+    const to = at(23, 40);
+    if (i % 3 === 0) {
+      out.push({ online: false, start: from, end: to });
+      continue;
+    }
+    const login = at(weekend ? 14 + (i % 2) : 19, (i * 7) % 50);
+    const logout = at(weekend ? 23 : 21 + (i % 2), (i * 11) % 40);
+    out.push({ online: false, start: from, end: login });
+    out.push({ online: true, start: login, end: logout });
+    out.push({ online: false, start: logout, end: to });
+  }
+  return out;
 }

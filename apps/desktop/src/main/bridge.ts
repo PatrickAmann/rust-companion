@@ -4,6 +4,7 @@ import { CAMERA_NAME_MAX, isCameraId, type DesktopCameras } from './cameras.js';
 import type { DesktopMap } from './map.js';
 import type { Minimap } from './minimap.js';
 import type { DesktopStats } from './stats.js';
+import type { DesktopTracker } from './tracker.js';
 import type { UpdateCheck } from './update.js';
 import {
   CHANNELS,
@@ -58,6 +59,10 @@ export interface BridgeDeps {
   update: Pick<UpdateCheck, 'state' | 'setEnabled' | 'dismiss'>;
   /** Öffnet die Release-Seite der gemeldeten Version; nimmt bewusst keine Adresse entgegen */
   openRelease: () => boolean;
+  /** Spieler und Tracker (RCP-0041); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
+  tracker?: Omit<DesktopTracker, 'tick' | 'feed' | 'stop' | 'alarmLines'>;
+  /** Öffnet die Token-Seite von Battlemetrics; nimmt bewusst keine Adresse entgegen */
+  openBmTokens?: () => boolean;
   /** Kennung des eigenen Fensters, aus dem der Aufruf kommt (`main`, `minimap`); sonst `undefined` */
   viewer: (event: unknown) => string | undefined;
   /** Nur im Probe-Modus vorhanden: Auslöser für den Rauchtest */
@@ -313,6 +318,75 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
     CHANNELS.openRelease,
     guard(() => deps.openRelease()),
   );
+  const tracker = deps.tracker;
+  if (tracker) {
+    /** Battlemetrics-ID (Spieler, Server) als Ziffernfolge */
+    const isBmId = (v: unknown): v is string => typeof v === 'string' && /^\d{1,12}$/.test(v);
+    /** Gruppenschlüssel aus `TrackerState` (Name in Kleinbuchstaben, höchstens 32 Zeichen) */
+    const isGroupKey = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 64;
+    /** Freitext aus einem Formular (ID oder Adresse, Gruppenname, Suchtext); der Kern der App prüft genauer */
+    const isText = (v: unknown): v is string => typeof v === 'string' && v.length <= NAME_INPUT_MAX;
+    ipc.handle(
+      CHANNELS.tracker,
+      guard(() => tracker.state()),
+    );
+    ipc.handle(
+      CHANNELS.trackerHistory,
+      guard((playerId) => (isBmId(playerId) ? tracker.history(playerId) : null)),
+    );
+    // der Token ist ein Geheimnis: er geht nur hinein, keine Antwort enthält ihn
+    ipc.handle(
+      CHANNELS.setBmToken,
+      guard((token) => (typeof token === 'string' && token.length <= 4100 ? tracker.setToken(token) : BAD_INPUT)),
+    );
+    ipc.handle(
+      CHANNELS.removeBmToken,
+      guard(() => tracker.removeToken()),
+    );
+    // ohne Argumente: was die Oberfläche mitschickt, wird nicht gelesen
+    ipc.handle(
+      CHANNELS.openBmTokens,
+      guard(() => deps.openBmTokens?.() ?? false),
+    );
+    ipc.handle(
+      CHANNELS.searchBmServers,
+      guard((query) => (isText(query) ? tracker.search(query) : BAD_INPUT)),
+    );
+    ipc.handle(
+      CHANNELS.assignBmServer,
+      guard((ref) => (isText(ref) ? tracker.assign(ref) : BAD_INPUT)),
+    );
+    ipc.handle(
+      CHANNELS.trackPlayer,
+      guard((ref, group) => (isText(ref) && isText(group) ? tracker.track(ref, group) : BAD_INPUT)),
+    );
+    ipc.handle(
+      CHANNELS.untrackPlayer,
+      guard((playerId, groupKey) =>
+        isBmId(playerId) && (groupKey === null || isGroupKey(groupKey))
+          ? tracker.untrack(playerId, groupKey)
+          : BAD_INPUT,
+      ),
+    );
+    ipc.handle(
+      CHANNELS.removeTrackerGroup,
+      guard((groupKey) => (isGroupKey(groupKey) ? tracker.removeGroup(groupKey) : BAD_INPUT)),
+    );
+    ipc.handle(
+      CHANNELS.renameTrackerGroup,
+      guard((groupKey, name) =>
+        isGroupKey(groupKey) && isText(name) ? tracker.renameGroup(groupKey, name) : BAD_INPUT,
+      ),
+    );
+    ipc.handle(
+      CHANNELS.moveTrackedPlayer,
+      guard((playerId, groupKey, toGroup) =>
+        isBmId(playerId) && isGroupKey(groupKey) && isText(toGroup)
+          ? tracker.move(playerId, groupKey, toGroup)
+          : BAD_INPUT,
+      ),
+    );
+  }
   const probe = deps.probe;
   if (probe) {
     ipc.handle(
