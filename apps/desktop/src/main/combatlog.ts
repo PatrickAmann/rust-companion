@@ -127,7 +127,8 @@ function byPosition(cols: CombatColumns, line: string): string[] | undefined {
     // vor jeder Spalte steht ein Leerzeichen (oder die Zeile ist schon zu Ende)
     if (i > 0 && from <= line.length && line.charCodeAt(from - 1) !== 32) return undefined;
     const field = line.slice(from, cols.starts[i + 1] ?? line.length).trim();
-    if (/\s/.test(field)) return undefined;
+    // nur `info` darf Leerzeichen tragen (am echten Log gesehen: `you died first ()`, `you died first (killed)`)
+    if (cols.names[i] !== 'info' && /\s/.test(field)) return undefined;
     out.push(field);
   }
   return out;
@@ -147,6 +148,13 @@ const TOKEN = /^[A-Za-z0-9_.\-/]+$/;
 function token(raw: string | undefined, allowEmpty = false): string | undefined {
   if (raw === undefined || raw === '') return allowEmpty ? '' : undefined;
   return raw.length <= TOKEN_MAX && TOKEN.test(raw) ? raw : undefined;
+}
+
+const INFO = /^[A-Za-z0-9_.\-/ ()]*$/;
+/** Spalte `info`: meist ein Wort (`killed`), am echten Log auch mehrere mit Klammern; sonst `undefined` */
+function infoText(raw: string): string | undefined {
+  const text = raw.replace(/\s+/g, ' ').trim();
+  return text.length <= TOKEN_MAX && INFO.test(text) ? text : undefined;
 }
 
 function number(raw: string | undefined, unit: string): number | undefined {
@@ -177,7 +185,7 @@ export function parseCombatRow(cols: CombatColumns, raw: string): CombatRow | un
     const oldHp = number(get('old_hp'), '');
     const newHp = number(get('new_hp'), '');
     const ammo = token(get('ammo') ?? '', true);
-    const info = token(get('info') ?? '', true);
+    const info = infoText(get('info') ?? '');
     if (
       ago === undefined ||
       attacker === undefined ||

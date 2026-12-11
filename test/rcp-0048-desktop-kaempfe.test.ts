@@ -215,6 +215,38 @@ describe('RCP-0048 Zeilen des Logs', () => {
     ]);
   });
 
+  it('[Echtes Log 2026-12-11] `info` mit mehreren Wörtern und Klammern; andere Angreifer als Spieler', () => {
+    // Form wie im echten Log gesehen (Werte nachgestellt): Schüsse nach dem eigenen Tod, Selbstschussanlage, Tier
+    const cols = parseCombatHeader(
+      'time   attacker             target weapon       ammo area    distance old_hp new_hp info                    hits integrity travel mismatch desync ',
+    )!;
+    expect(
+      parseCombatRow(
+        cols,
+        '46.13s you                  N/A    N/A          N/A  generic 0.0m     358.0  0.0    you died first ()       0    0.00      0.00s  0.00m    0      \r',
+      ),
+    ).toMatchObject({ ago: 46.13, attacker: 'you', target: 'N/A', info: 'you died first ()' });
+    expect(
+      parseCombatRow(
+        cols,
+        '46.13s you                  N/A    N/A          N/A  generic 0.1m     150.0  0.0    you died first (killed) 0    0.00      0.00s  0.00m    0      ',
+      ),
+    ).toMatchObject({ info: 'you died first (killed)', newHp: 0 });
+    expect(
+      parseCombatRow(
+        cols,
+        '51.02s guntrap.deployed     you    N/A          N/A  generic 2.1m     40.0   12.5                           0    0.00      0.00s  0.00m    0      ',
+      ),
+    ).toMatchObject({ attacker: 'guntrap.deployed', target: 'you', info: '' });
+    // Leerzeichen in einer anderen Spalte als `info` bleiben unlesbar
+    expect(
+      parseCombatRow(
+        cols,
+        '51.02s gun trap             you    N/A          N/A  generic 2.1m     40.0   12.5                           0    0.00      0.00s  0.00m    0      ',
+      ),
+    ).toBeUndefined();
+  });
+
   it('[AK Kampf-Log] andere Spaltenbreiten je Aufruf: es gelten die Stellen der eigenen Kopfzeile', () => {
     for (const extra of [0, 3, 9]) {
       const text = combatlog(
