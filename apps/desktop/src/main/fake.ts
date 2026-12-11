@@ -862,3 +862,65 @@ export function fakeObserved(now: number): { online: boolean; start: number; end
   }
   return out;
 }
+
+/** Probe-Gegner der Ansicht „Kämpfe“ (RCP-0048): erfundener Name mit Klammern und erfundene SteamID */
+export const FAKE_FIGHT_ENEMY = { name: 'Probe Gegner (Eins)', steamId: '76561190000000042', key: '4242' };
+
+/**
+ * Zeilen für ein Probe-Log des Rust-Clients (RCP-0048), im Format des echten: Start mit Verbindung, eine
+ * Todesmeldung, ein Kampf-Log mit dem Tod, einem Kill an einem Unbekannten und einem Treffer auf ein Bauteil.
+ * Die Probe schreibt sie in eine eigene Datei im Datenordner, nie in einen Ordner des Spiels.
+ */
+export function createFakeRustLog(): { lines(kind: 'start' | 'death' | 'log', now: number): string } {
+  const stamp = (at: number) => `${new Date(at).toISOString()}|0x1a2b|`;
+  let diedAt: number | undefined;
+  return {
+    lines(kind, now) {
+      if (kind === 'start') {
+        return `${stamp(now - 60_000)}Probe-Client gestartet\n${stamp(now - 50_000)}Connecting: 192.0.2.10:28015\n`;
+      }
+      if (kind === 'death') {
+        diedAt = now - 20_000;
+        return `${stamp(diedAt)}You died: killed by ${FAKE_FIGHT_ENEMY.name} (${FAKE_FIGHT_ENEMY.steamId})\n`;
+      }
+      // Sekunden zwischen dem Tod und diesem Aufruf
+      const d = (now - (diedAt ?? now - 20_000)) / 1000;
+      const enemy = `player_${FAKE_FIGHT_ENEMY.key}`;
+      const tail = ['0', '1.00', '0.10s', '0.00m', '91'];
+      const rows = [
+        ['time', 'attacker', 'target', 'weapon', 'ammo', 'area', 'distance', 'old_hp', 'new_hp', 'info'],
+        [d + 101, 'you', 'player_777', 'sks.entity', 'riflebullet', 'stomach', '82.4m', '100.0', '60.0', ''],
+        [d + 99, 'you', 'roof.triangle', 'sks.entity', 'riflebullet', 'generic', '80.0m', '1000.0', '1000.0', ''],
+        [d + 95, 'you', 'player_777', 'sks.entity', 'riflebullet', 'head', '82.0m', '60.0', '0.0', 'killed'],
+        [d + 12.5, 'you', enemy, 'mp5.entity', 'pistolbullet', 'arm', '47.1m', '100.0', '88.8', ''],
+        [d + 11.9, enemy, 'you', 'm16a2.entity', 'riflebullet', 'head', '49.2m', '99.1', '72.2', ''],
+        [d + 11, 'you', enemy, 'mp5.entity', 'pistolbullet', 'head', '47.0m', '88.8', '60.2', ''],
+        [
+          d + 10.2,
+          'you',
+          'N/A',
+          'mp5.entity',
+          'pistolbullet',
+          'generic',
+          '52.1m',
+          '0.0',
+          '0.0',
+          'projectile_los_detailed',
+        ],
+        [d + 3, enemy, 'you', 'm16a2.entity', 'riflebullet', 'arm', '48.8m', '72.2', '40.0', ''],
+        [d + 0.2, enemy, 'you', 'm16a2.entity', 'riflebullet', 'head', '48.5m', '40.0', '0.0', 'killed'],
+      ].map(
+        (r, i) =>
+          [
+            typeof r[0] === 'number' ? `${r[0].toFixed(2)}s` : r[0],
+            ...r.slice(1),
+            ...(i === 0 ? ['hits', 'integrity', 'travel', 'mismatch', 'desync'] : tail),
+          ] as string[],
+      );
+      // Spaltenbreite wie im Spiel: längster Eintrag plus ein Leerzeichen
+      const widths = rows[0]!.map((_, c) => Math.max(...rows.map((r) => r[c]!.length)) + 1);
+      const text = rows.map((r) => r.map((v, c) => v.padEnd(widths[c]!)).join('')).join('\n');
+      return `${stamp(now)}${text}\nUnityEngine.DebugLogHandler:Internal_Log(LogType, LogOption, String, Object)\n\n`;
+    },
+  };
+}

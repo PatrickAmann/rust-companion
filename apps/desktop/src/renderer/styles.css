@@ -2461,3 +2461,171 @@ nav button .navdot {
   padding-top: 0;
   font-size: 11px;
 }
+
+/* Kämpfe (RCP-0048), nach Mockup 06 */
+.tiles.five {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.statnote code,
+.fightsview code {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-neutral);
+  color: var(--text-primary);
+}
+.fgrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.fight {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.ttl + .fight {
+  border-top: 0;
+}
+.fight .ft {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+.fhead {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  border-radius: 4px;
+  line-height: 1.7;
+}
+.fhead:not(:disabled) {
+  cursor: pointer;
+}
+.fhead:not(:disabled):hover .who {
+  color: var(--text-accent);
+}
+.fhead:focus-visible {
+  outline: 2px solid var(--fill-accent);
+  outline-offset: 2px;
+}
+.fhead .who {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.fhead .who.anon {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.fbars,
+.fzones {
+  display: grid;
+  align-items: center;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.fbars {
+  grid-template-columns: 62px minmax(0, 1fr) 40px 56px minmax(0, 1fr) 40px;
+  gap: 2px 8px;
+  margin-top: 4px;
+}
+.fzones {
+  grid-template-columns: 86px minmax(0, 1fr) 44px;
+  gap: 4px 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.fbars .n,
+.fzones .n {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.fbar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-neutral);
+  overflow: hidden;
+}
+.fbar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--fill-accent);
+}
+.fbar.in i {
+  background: var(--fill-danger);
+}
+.fact {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.fopen {
+  grid-column: 2 / -1;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+.fhits {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.fhits td {
+  padding: 2px 8px 2px 0;
+  white-space: nowrap;
+}
+.fhits .r {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.fhits + .m {
+  margin-top: 6px;
+}
+.dng {
+  color: var(--text-danger);
+}
+.ftbl td .m {
+  margin-top: 1px;
+}
+.fight + .m.more {
+  border-top: 1px solid var(--border);
+  padding: 8px 0 0;
+}
+.sw.sub {
+  padding-left: 18px;
+}
+.sw.sub.dim {
+  opacity: 0.55;
+}
+@media (max-width: 1100px) {
+  .tiles.five {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .fgrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* Namen von Spielern können lang sein: die erste Spalte bricht um, die Zahlen bleiben stehen */
+.ftbl td:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.fgrid > *,
+.fgrid .stack > * {
+  min-width: 0;
+}

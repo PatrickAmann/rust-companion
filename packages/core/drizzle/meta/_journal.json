@@ -85,6 +85,13 @@
       "when": 1796958182211,
       "tag": "0011_supreme_dracula",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796996212007,
+      "tag": "0012_milky_gauntlet",
+      "breakpoints": true
     }
   ]
 }

@@ -35,9 +35,14 @@ export interface ServerSummary {
   lastPlayed?: number;
 }
 
-/** Aktiven Server automatisch erkennen (RCP-0037) */
+/** Dateien des Rust-Clients lesen: Server erkennen (RCP-0037) und Kämpfe auswerten (RCP-0048) */
 export interface AutoServerState {
+  /** Hauptschalter „Log des Rust-Clients lesen“; aus: kein Dateizugriff */
   enabled: boolean;
+  /** „Aktiven Server automatisch erkennen“ (wirkt nur mit `enabled`) */
+  detect: boolean;
+  /** „Kämpfe auswerten“ (wirkt nur mit `enabled`) */
+  fights: boolean;
   /** Von Hand eingetragener Ordner des Rust-Clients; leer: die App sucht selbst */
   rustDir: string;
   /** Ordner, den die App gerade beobachtet; `null`: keiner gefunden oder ausgeschaltet */
@@ -47,6 +52,153 @@ export interface AutoServerState {
 }
 
 export type AutoServerResult = { ok: true; state: AutoServerState } | { ok: false; text: string };
+
+/**
+ * Ergebnis von „Ordner wählen …“ (RCP-0048): übernommen (mit Hinweis, wenn die App den Rust-Ordner unter oder über
+ * dem gewählten gefunden hat), abgebrochen (`cancelled`, nichts geändert) oder abgelehnt.
+ */
+export type RustDirPickResult =
+  { ok: true; state: AutoServerState; text: string } | { ok: false; text: string; cancelled?: boolean };
+
+/** Zeitraum der Ansicht „Kämpfe“ (RCP-0048): seit dem Wipe, seit Mitternacht, seit dem Start des Rust-Clients */
+export type FightsPeriod = 'wipe' | 'today' | 'session';
+export const FIGHTS_PERIODS: readonly FightsPeriod[] = ['wipe', 'today', 'session'];
+
+/** Trefferzonen, wie die Ansicht sie zusammenfasst */
+export type FightZoneId = 'head' | 'chest' | 'arm' | 'stomach' | 'leg' | 'other';
+
+/** Ein Treffer aus dem Kampf-Log; Waffe, Munition, Zone und `info` sind die technischen Bezeichnungen des Spiels */
+export interface FightHit {
+  /** ms seit Epoche */
+  at: number;
+  /** `true`: mein Treffer, `false`: Treffer auf mich */
+  out: boolean;
+  weapon: string;
+  ammo: string;
+  area: string;
+  /** Meter */
+  distance: number | null;
+  oldHp: number;
+  newHp: number;
+  /** `killed`, `wounded` oder leer */
+  info: string;
+}
+
+/** Ein Kampf: Treffer zwischen mir und demselben Gegner, höchstens 30 s auseinander; oder ein Tod ohne Kampf-Log */
+export interface FightSummary {
+  id: string;
+  /** ms seit Epoche */
+  start: number;
+  durationMs: number;
+  /** Name des Gegners oder „Unbekannt #n“; leer bei einem Tod ohne Spieler */
+  opponent: string;
+  /** Verweis in die Gegnerliste; `null` bei einem Tod ohne Spieler */
+  opponentKey: string | null;
+  /** Woher der Name stammt: Todesmeldung dieses Kampfes, eines anderen Todes, oder kein Name */
+  named: 'death' | 'earlier' | null;
+  /** Getötete Gegner in diesem Kampf (in aller Regel 0 oder 1) */
+  kills: number;
+  death: boolean;
+  /** Text der Todesmeldung, wenn sie keinen Spieler nennt */
+  cause: string | null;
+  /** Es gibt Treffer aus einem Kampf-Log (sonst nur die Todesmeldung) */
+  hasHits: boolean;
+  dealt: number;
+  taken: number;
+  hitsOut: number;
+  hitsIn: number;
+  /** Prägende Waffe: beim Tod die des Gegners, sonst die eigene mit dem meisten Schaden */
+  weapon: string | null;
+  /** Distanz des entscheidenden Treffers, sonst die mittlere (Meter) */
+  distance: number | null;
+  maxDistance: number | null;
+  /** Zone des tödlichen Treffers */
+  area: string | null;
+  /** Eigene Schüsse, die laut Log an Deckung endeten */
+  cover: number;
+  woundedOut: number;
+  woundedIn: number;
+  /** Der Gegner lässt sich an „Spieler & Tracker“ übergeben (Name bekannt, Battlemetrics-Modul eingerichtet) */
+  canTrack: boolean;
+  /** Ort des Todes aus der Session-Statistik (Spielkoordinaten); `null`: unbekannt */
+  place: { x: number; y: number } | null;
+}
+
+export interface FightOpponent {
+  key: string;
+  /** Name oder „Unbekannt #n“ */
+  name: string;
+  anon: boolean;
+  /** So oft habe ich ihn getötet / hat er mich getötet */
+  kills: number;
+  deaths: number;
+  dealt: number;
+  taken: number;
+  /** Seine Waffen (technische Bezeichnungen), häufigste zuerst, höchstens drei */
+  weapons: string[];
+  /** Letzte Begegnung, ms seit Epoche */
+  lastAt: number;
+  canTrack: boolean;
+}
+
+export interface FightWeapon {
+  weapon: string;
+  hits: number;
+  damage: number;
+  headHits: number;
+  avgDistance: number | null;
+}
+
+export interface FightsState {
+  server: string | null;
+  relayId: string | null;
+  /**
+   * Quelle: `off` Auswertung aus, `no-folder` Rust-Ordner nicht gefunden, `no-log` keine `output_log.txt`,
+   * `reading` die App liest das Log mit
+   */
+  source: 'off' | 'no-folder' | 'no-log' | 'reading';
+  /** Zeitstempel des letzten gelesenen Kampf-Logs seit dem Start der App; `null`: noch keines */
+  lastLogAt: number | null;
+  period: FightsPeriod;
+  /** Beginn des Zeitraums; `null`: unbekannt (Wipe-Zeit oder Start des Clients nicht bekannt) */
+  from: number | null;
+  totals: {
+    kills: number;
+    killsNamed: number;
+    deaths: number;
+    deathsNamed: number;
+    dealt: number;
+    taken: number;
+    hitsOut: number;
+    hitsIn: number;
+    headOut: number;
+    woundedOut: number;
+    woundedIn: number;
+  };
+  /** Neueste zuerst, höchstens `limit` */
+  fights: FightSummary[];
+  fightCount: number;
+  /** Nach letzter Begegnung */
+  opponents: FightOpponent[];
+  /** Eigene Waffen nach Schaden */
+  weapons: FightWeapon[];
+  /** Treffer je Zone: meine (`out`) und auf mich (`in`) */
+  zones: { zone: FightZoneId; out: number; in: number }[];
+  /** Gespeicherte Treffer und Tode über alle Server (für „Kampf-Daten löschen“) */
+  stored: { hits: number; deaths: number };
+}
+
+export interface FightHits {
+  /** In zeitlicher Folge, höchstens 60 */
+  hits: FightHit[];
+  total: number;
+  /** Zeitpunkt des letzten Treffers des Kampfes (Bezug für „−32 s“) */
+  end: number;
+  opponent: string;
+}
+
+/** Eingabe für „Spieler hinzufügen“ im Tracker: die SteamID aus der Todesmeldung, nur auf Klick des Nutzers */
+export type FightTrackResult = { ok: true; input: string } | { ok: false; text: string };
 
 /** Hinweis auf eine neue Version (RCP-0038) */
 export interface UpdateState {
@@ -171,7 +323,25 @@ export interface DesktopApi {
   /** Automatische Erkennung des aktiven Servers: Einstellung und Stand */
   autoServer(): Promise<AutoServerState>;
   /** Schaltet die Erkennung bzw. trägt den Rust-Ordner ein (leer: selbst suchen); der Ordner wird geprüft */
-  setAutoServer(patch: { enabled?: boolean; rustDir?: string }): Promise<AutoServerResult>;
+  setAutoServer(patch: {
+    enabled?: boolean;
+    detect?: boolean;
+    fights?: boolean;
+    rustDir?: string;
+  }): Promise<AutoServerResult>;
+  /** Ansicht „Kämpfe“ (RCP-0048): Auswertung für den aktiven Server, ohne Dateizugriff */
+  fights(query?: { period?: FightsPeriod; limit?: number }): Promise<FightsState>;
+  /** Treffer eines Kampfes aus dem letzten Stand von `fights` */
+  fightHits(id: string, period: FightsPeriod): Promise<FightHits | null>;
+  /** „Tracken“ an einem Gegner: liefert die Eingabe für „Spieler hinzufügen“; trackt nichts */
+  fightTrack(opponentKey: string): Promise<FightTrackResult>;
+  /** „Kampf-Daten löschen“: alle gespeicherten Treffer und Tode, für alle Server */
+  clearFights(): Promise<ActionResult>;
+  /**
+   * Öffnet die Ordnerauswahl des Systems für den Rust-Ordner; den Pfad liefert der Dialog im Hauptprozess, die
+   * Oberfläche löst nur aus. Geprüft wie das Textfeld.
+   */
+  pickRustDir(): Promise<RustDirPickResult>;
   /** Hinweis auf eine neue Version */
   update(): Promise<UpdateState>;
   setUpdateCheck(enabled: boolean): Promise<UpdateState>;
@@ -296,6 +466,11 @@ export const CHANNELS = {
   cameraInput: 'rc:camera-input',
   autoServer: 'rc:auto-server',
   setAutoServer: 'rc:auto-server-set',
+  pickRustDir: 'rc:auto-server-pick',
+  fights: 'rc:fights',
+  fightHits: 'rc:fight-hits',
+  fightTrack: 'rc:fight-track',
+  clearFights: 'rc:fights-clear',
   update: 'rc:update',
   setUpdateCheck: 'rc:update-set',
   dismissUpdate: 'rc:update-dismiss',

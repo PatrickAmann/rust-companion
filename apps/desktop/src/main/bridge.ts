@@ -1,6 +1,7 @@
 import type { ActivityApi } from './activity.js';
 import type { AutomationApi } from './automation.js';
 import type { AutoServer } from './autoserver.js';
+import type { DesktopFights } from './fights.js';
 import type { DesktopBases } from './bases.js';
 import { CAMERA_NAME_MAX, isCameraId, type DesktopCameras } from './cameras.js';
 import type { DesktopMap } from './map.js';
@@ -60,13 +61,15 @@ export interface BridgeDeps {
     DesktopCameras,
     'read' | 'add' | 'rename' | 'remove' | 'move' | 'thumb' | 'open' | 'close' | 'frame' | 'input'
   >;
-  autoServer: Pick<AutoServer, 'state' | 'set'>;
+  autoServer: Pick<AutoServer, 'state' | 'set'> & Partial<Pick<AutoServer, 'choose'>>;
+  /** Ansicht „Kämpfe“ (RCP-0048); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
+  fights?: Pick<DesktopFights, 'read' | 'hits' | 'trackInput' | 'clear'>;
   update: Pick<UpdateCheck, 'state' | 'setEnabled' | 'dismiss'>;
   automation: AutomationApi;
   /** Öffnet die Release-Seite der gemeldeten Version; nimmt bewusst keine Adresse entgegen */
   openRelease: () => boolean;
   /** Spieler und Tracker (RCP-0041); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
-  tracker?: Omit<DesktopTracker, 'tick' | 'feed' | 'stop' | 'alarmLines' | 'add' | 'pick'> &
+  tracker?: Omit<DesktopTracker, 'tick' | 'feed' | 'stop' | 'alarmLines' | 'add' | 'pick' | 'hasToken'> &
     // RCP-0046; ohne Angabe (ältere Tests) gibt es die beiden Kanäle nicht
     Partial<Pick<DesktopTracker, 'add' | 'pick'>>;
   /** Öffnet die Token-Seite von Battlemetrics; nimmt bewusst keine Adresse entgegen */
@@ -315,6 +318,39 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
     CHANNELS.setAutoServer,
     guard((patch) => deps.autoServer.set(patch)),
   );
+  // „Ordner wählen …“ (RCP-0048): ohne Argumente, den Pfad liefert der Dialog im Hauptprozess; nur das Hauptfenster
+  // (ältere Tests bauen die Brücke ohne das Modul)
+  const choose = (deps.autoServer as BridgeDeps['autoServer'] | undefined)?.choose;
+  if (choose) {
+    ipc.handle(CHANNELS.pickRustDir, (event: unknown) => {
+      if (!deps.trusted(event)) throw new Error('Aufruf nicht erlaubt');
+      if (deps.viewer(event) !== 'main') return { ok: false as const, text: 'Nur im Hauptfenster.' };
+      return choose();
+    });
+  }
+  // Kämpfe (RCP-0048): der Stand trägt Namen, aber keine SteamID. Die SteamID eines Gegners geht nur über
+  // `fightTrack` hinaus (Klick auf „Tracken“), und nur an das Hauptfenster. Inhalt und Zugehörigkeit prüft `fights.ts`.
+  const fights = deps.fights;
+  if (fights) {
+    ipc.handle(
+      CHANNELS.fights,
+      guard((query) => fights.read(query)),
+    );
+    ipc.handle(
+      CHANNELS.fightHits,
+      guard((id, period) => fights.hits(id, period)),
+    );
+    ipc.handle(CHANNELS.fightTrack, (event: unknown, key: unknown) => {
+      if (!deps.trusted(event)) throw new Error('Aufruf nicht erlaubt');
+      if (deps.viewer(event) !== 'main') return { ok: false as const, text: 'Nur im Hauptfenster.' };
+      return fights.trackInput(key);
+    });
+    ipc.handle(CHANNELS.clearFights, (event: unknown) => {
+      if (!deps.trusted(event)) throw new Error('Aufruf nicht erlaubt');
+      if (deps.viewer(event) !== 'main') return { ok: false as const, text: 'Nur im Hauptfenster.' };
+      return fights.clear();
+    });
+  }
   ipc.handle(
     CHANNELS.update,
     guard(() => deps.update.state()),

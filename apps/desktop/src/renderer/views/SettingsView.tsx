@@ -406,13 +406,29 @@ const AUTO_STATUS: Record<AutoServerState['status'], string> = {
     'Die Serverliste des Rust-Clients (menu_data.json) wurde nicht gefunden; ohne sie ist keine Zuordnung möglich.',
 };
 
-/** Aktiven Server automatisch erkennen (RCP-0037) */
-function RustClient() {
+/**
+ * Dateien des Rust-Clients lesen (RCP-0037, RCP-0048): ein Hauptschalter, darunter die beiden Zwecke. `focus` > 0:
+ * Sprung aus der Ansicht „Kämpfe“.
+ */
+function RustClient(props: { focus: number }) {
   const [auto, setAuto] = useState<AutoServerState>();
   const [dir, setDir] = useState('');
   const [note, setNote] = useState<Notice>();
+  const [picking, setPicking] = useState(false);
+  /** Gespeicherte Kampf-Daten; `undefined`: noch nicht geladen */
+  const [stored, setStored] = useState<{ hits: number; deaths: number }>();
+  const [confirm, setConfirm] = useState(false);
+  const [cleared, setCleared] = useState<Notice>();
+  const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const load = () => window.rc.autoServer().then(setAuto, () => undefined);
+    const load = () =>
+      Promise.all([
+        window.rc.autoServer().then(setAuto, () => undefined),
+        window.rc.fights({ limit: 1 }).then(
+          (f) => setStored(f.stored),
+          () => undefined,
+        ),
+      ]);
     window.rc.autoServer().then(
       (a) => {
         setAuto(a);
@@ -420,11 +436,15 @@ function RustClient() {
       },
       () => undefined,
     );
+    void load();
     // der Stand (Ordner gefunden, Log vorhanden) ändert sich im Hintergrund
     return onChangedReload(load);
   }, []);
+  useEffect(() => {
+    if (props.focus > 0) panel.current?.scrollIntoView({ block: 'start' });
+  }, [props.focus]);
   const fail = (e: unknown) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
-  const apply = (patch: { enabled?: boolean; rustDir?: string }, done?: string) => {
+  const apply = (patch: { enabled?: boolean; detect?: boolean; fights?: boolean; rustDir?: string }, done?: string) => {
     setNote(undefined);
     window.rc.setAutoServer(patch).then((r) => {
       if (!r.ok) return setNote({ ok: false, text: r.text });
@@ -433,8 +453,33 @@ function RustClient() {
       if (done) setNote({ ok: true, text: done });
     }, fail);
   };
+  const pick = () => {
+    setNote(undefined);
+    setPicking(true);
+    window.rc
+      .pickRustDir()
+      .then((r) => {
+        if (r.ok) {
+          setAuto(r.state);
+          setDir(r.state.rustDir);
+          setNote({ ok: true, text: r.text });
+        } else if (!r.cancelled) setNote({ ok: false, text: r.text });
+      }, fail)
+      .finally(() => setPicking(false));
+  };
+  const clear = () => {
+    setConfirm(false);
+    window.rc.clearFights().then(
+      (r) => {
+        setCleared({ ok: r.ok, text: r.text ?? 'Kampf-Daten gelöscht.' });
+        if (r.ok) setStored({ hits: 0, deaths: 0 });
+      },
+      (e: unknown) => setCleared({ ok: false, text: e instanceof Error ? e.message : String(e) }),
+    );
+  };
+  const has = !!stored && stored.hits + stored.deaths > 0;
   return (
-    <div className="panel" data-testid="rustclient">
+    <div className={`panel${props.focus > 0 ? ' focused' : ''}`} data-testid="rustclient" ref={panel}>
       <h2>Rust-Client auf diesem PC</h2>
       {!auto ? (
         <div className="skelcol" data-testid="skeleton">
@@ -446,15 +491,56 @@ function RustClient() {
           <div className="swlist">
             <Switch
               name="autoServer"
-              label="Aktiven Server automatisch erkennen"
-              hint="Die App liest dazu, und nur dazu, zwei Dateien des Rust-Clients: output_log.txt im Rust-Ordner (auf welchen Server das Spiel gerade verbindet) und menu_data.json (Namen deiner gespeicherten Server). Sie liest nur, speichert davon nichts und sendet nichts."
+              label="Log des Rust-Clients lesen"
+              hint="Hauptschalter. Aus: Die App fasst keine Datei des Spiels an. An: Die App folgt output_log.txt im Rust-Ordner, nur für die Zwecke darunter. Sie liest nur, gibt nichts ins Spiel ein und sendet nichts davon weiter."
               on={auto.enabled}
               onChange={(on) => apply({ enabled: on })}
             />
+            <div className={`sw sub${auto.enabled ? '' : ' dim'}`}>
+              <div>
+                Aktiven Server automatisch erkennen
+                <div className="m">
+                  Liest aus dem Log, auf welchen Server das Spiel gerade verbindet, und dazu menu_data.json (Namen
+                  deiner gespeicherten Server). Davon speichert die App nichts.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                className={`toggle${auto.detect ? ' on' : ''}`}
+                aria-checked={auto.detect}
+                aria-label="Aktiven Server automatisch erkennen"
+                data-testid="setting-autoDetect"
+                onClick={() => apply({ detect: !auto.detect })}
+              />
+            </div>
+            <div className={`sw sub${auto.enabled ? '' : ' dim'}`}>
+              <div>
+                Kämpfe auswerten
+                <div className="m">
+                  Liest aus dem Log deine Tode (mit Name und SteamID des Spielers, der dich getötet hat) und, wenn du im
+                  Spiel combatlog eingibst, Treffer und Schaden. Das speichert die App in ihrer Datenbank auf diesem PC,
+                  für die Ansicht „Kämpfe“; nichts davon verlässt den PC.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                className={`toggle${auto.fights ? ' on' : ''}`}
+                aria-checked={auto.fights}
+                aria-label="Kämpfe auswerten"
+                data-testid="setting-fights"
+                onClick={() => apply({ fights: !auto.fights })}
+              />
+            </div>
           </div>
-          {auto.enabled ? (
+          {auto.status !== 'off' ? (
             <div className={`m ${auto.status === 'ok' ? 'ok' : 'warn'}`} role="status" data-testid="auto-status">
               {AUTO_STATUS[auto.status]}
+            </div>
+          ) : auto.enabled ? (
+            <div className="m warn" role="status" data-testid="auto-status">
+              Beide Zwecke sind aus: Die App liest das Log nicht.
             </div>
           ) : null}
           <form
@@ -478,6 +564,9 @@ function RustClient() {
             <button type="submit" className="btn sm" disabled={dir === auto.rustDir} data-testid="rust-dir-save">
               Übernehmen
             </button>
+            <button type="button" className="btn sm" disabled={picking} data-testid="rust-dir-pick" onClick={pick}>
+              Ordner wählen …
+            </button>
           </form>
           <div className="m">
             Nur nötig, wenn die App den Ordner nicht findet, z. B. …\steamapps\common\Rust. Leer lassen: suchen.
@@ -487,6 +576,43 @@ function RustClient() {
               {note.text}
             </div>
           ) : null}
+          <div className="kv wide top-gap">
+            <span>Kampf-Daten</span>
+            <span data-testid="fights-stored">
+              {!stored
+                ? '…'
+                : has
+                  ? `${stored.deaths} Tode und ${stored.hits} Treffer gespeichert (höchstens 90 Tage)`
+                  : 'keine gespeichert'}
+            </span>
+          </div>
+          {has ? (
+            <div className="acts">
+              {confirm ? (
+                <>
+                  <button type="button" className="btn danger" data-testid="fights-clear-confirm" onClick={clear}>
+                    Wirklich löschen
+                  </button>
+                  <button type="button" className="btn" onClick={() => setConfirm(false)}>
+                    Abbrechen
+                  </button>
+                </>
+              ) : (
+                <button type="button" className="btn" data-testid="fights-clear" onClick={() => setConfirm(true)}>
+                  Kampf-Daten löschen
+                </button>
+              )}
+            </div>
+          ) : null}
+          {cleared ? (
+            <div className={`m ${cleared.ok ? 'ok' : 'warn'}`} role="status" data-testid="fights-clear-note">
+              {cleared.text}
+            </div>
+          ) : null}
+          <div className="m">
+            Ausschalten beendet das Lesen; schon gespeicherte Kampf-Daten bleiben, bis du sie hier löschst. Löschen
+            betrifft alle Server.
+          </div>
         </>
       )}
     </div>
@@ -545,6 +671,8 @@ export function SettingsView(props: {
   actions: Actions;
   /** Zählt Sprünge aus dem Tracker zum Abschnitt „Steam“; 0 oder ohne Angabe: kein Sprung */
   steamFocus?: number;
+  /** Zählt Sprünge aus „Kämpfe“ zum Abschnitt „Rust-Client auf diesem PC“ (RCP-0048) */
+  clientFocus?: number;
 }) {
   const { state, info, notice, actions } = props;
   const account = state?.account;
@@ -630,7 +758,7 @@ export function SettingsView(props: {
         <Notifications fake={info?.fake ?? false} />
         <Battlemetrics />
         <Steam focus={props.steamFocus ?? 0} />
-        <RustClient />
+        <RustClient focus={props.clientFocus ?? 0} />
         <div className="panel" data-testid="about">
           <h2>Über</h2>
           <div className="kv wide">

@@ -98,6 +98,10 @@ describe('RCP-0037 Logzeilen', () => {
   it('[AK Parser] `Connecting: <ip>:<port>` ergibt die Adresse', async () => {
     expect(parseConnecting('Connecting: 192.0.2.10:28015')).toEqual(A);
     expect(parseConnecting('Connecting: 192.0.2.10:28015\r')).toEqual(A);
+    // Form des echten Logs (geprüft 2026-12-11): Zeitstempel davor, Art der Verbindung in Klammern dahinter
+    expect(parseConnecting('2026-12-11T13:58:12.931Z|0x6d4c|Connecting: 192.0.2.10:28015 (Raknet)')).toEqual(A);
+    expect(parseConnecting('Connecting: 192.0.2.10:28015 (Raknet)\r')).toEqual(A);
+    expect(parseConnecting('Connecting: 192.0.2.10:28015 (Raknet) und mehr')).toBeUndefined();
     expect(parseConnecting('  Connecting: 192.0.2.010:1 ')).toEqual({ ip: '192.0.2.10', port: 1 });
   });
 
@@ -458,7 +462,7 @@ describe('RCP-0037 Log schonend lesen', () => {
     expect(fs.reads()).toEqual([`read ${FILE} 0+41`, `read ${FILE} 0+6`]);
 
     fs.calls.length = 0;
-    expect(await tail.poll()).toEqual({ first: false, mtimeMs: T0, connects: [] });
+    expect(await tail.poll()).toMatchObject({ first: false, mtimeMs: T0, connects: [] });
     // unverändert: ein `stat`, kein Lesen
     expect(fs.calls).toEqual([`stat ${FILE}`]);
 
@@ -629,7 +633,14 @@ describe('RCP-0037 Erkennung', () => {
 
   it('[AK aus] Standard aus: kein einziger Dateizugriff, kein Wechsel, kein „zuletzt gespielt“', async () => {
     const s = setup({ enabled: false, log: 'Connecting: 192.0.2.20:28015\n' });
-    expect(s.auto.state()).toEqual({ enabled: false, rustDir: '', found: null, status: 'off' });
+    expect(s.auto.state()).toEqual({
+      enabled: false,
+      detect: true,
+      fights: false,
+      rustDir: '',
+      found: null,
+      status: 'off',
+    });
     for (let i = 0; i < 5; i++) await s.auto.tick();
     expect(s.auto.lastPlayed().size).toBe(0);
     s.auto.state();
@@ -641,7 +652,14 @@ describe('RCP-0037 Erkennung', () => {
   it('[AK Wechsel] eine neue `Connecting:`-Zeile macht den zugeordneten Server aktiv und meldet ihn', async () => {
     const s = setup({ log: 'Start\n' });
     await s.auto.tick();
-    expect(s.auto.state()).toEqual({ enabled: true, rustDir: '', found: DIR, status: 'ok' });
+    expect(s.auto.state()).toEqual({
+      enabled: true,
+      detect: true,
+      fights: false,
+      rustDir: '',
+      found: DIR,
+      status: 'ok',
+    });
     expect(s.active()).toBe('r-1');
     s.fs.append(LOG, 'Connecting: 192.0.2.20:28015\n', T0 + 10_000);
     await s.auto.tick();
@@ -785,11 +803,13 @@ describe('RCP-0037 Erkennung', () => {
     const s = setup({ enabled: false, log: 'Connecting: 192.0.2.20:28015\n' });
     expect(await s.auto.set({ enabled: true })).toEqual({
       ok: true,
-      state: { enabled: true, rustDir: '', found: DIR, status: 'ok' },
+      state: { enabled: true, detect: true, fights: false, rustDir: '', found: DIR, status: 'ok' },
     });
     expect(s.active()).toBe('r-2');
     expect(s.store.read('desktopAutoServer', null)).toEqual({
       enabled: true,
+      detect: true,
+      fights: false,
       rustDir: '',
       // nur eine gekürzte Kennung der zuletzt bewerteten Zeile, keine Adresse
       seen: expect.stringMatching(/^[0-9a-f]{16}$/),
@@ -1114,7 +1134,8 @@ describe('RCP-0037 Nacharbeit: nur Laufwerkspfade (Fund 1)', () => {
         env({ 'ProgramFiles(x86)': '\\\\fremder-host\\prog', ProgramFiles: '//fremder-host/p' }),
       ),
     ).toBeUndefined();
-    expect(fs.calls).toEqual([]);
+    // seit RCP-0048 sieht die Suche nach, welche Laufwerke es gibt (je ein `stat` auf `C:\\` bis `Z:\\`); sonst nichts
+    expect(fs.calls.filter((c) => !/^stat [C-Z]:\\$/.test(c))).toEqual([]);
     expect(menuDataFile(env({}, '\\\\fremder-host\\profile\\probe'))).toBeUndefined();
     expect(menuDataFile(env({ RC_DESKTOP_RUST_MENU: '\\\\fremder-host\\x\\menu_data.json' }))).toBeUndefined();
     // ein Netzwerkpfad, der an der Prüfung vorbei in den Einstellungen steht
@@ -1132,7 +1153,7 @@ describe('RCP-0037 Nacharbeit: nur Laufwerkspfade (Fund 1)', () => {
     });
     await auto.tick();
     expect(auto.state().status).toBe('no-folder');
-    expect(fs.calls).toEqual([]);
+    expect(fs.calls.filter((c) => !/^stat [C-Z]:\\$/.test(c))).toEqual([]);
   });
 });
 
@@ -1352,7 +1373,7 @@ describe('RCP-0037 im Kern der App', () => {
     const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
     registerBridge({ handle: (c, l) => void handlers.set(c, l) }, { autoServer: auto, trusted: () => true } as never);
     const set = (patch: unknown) => handlers.get(CHANNELS.setAutoServer)!({}, patch);
-    const off = { enabled: false, rustDir: '', found: null, status: 'off' };
+    const off = { enabled: false, detect: true, fights: false, rustDir: '', found: null, status: 'off' };
     for (const bad of [
       null,
       undefined,
@@ -1378,7 +1399,7 @@ describe('RCP-0037 im Kern der App', () => {
     const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
     const seen: unknown[] = [];
     let trusted = true;
-    const state = { enabled: false, rustDir: '', found: null, status: 'off' as const };
+    const state = { enabled: false, detect: true, fights: false, rustDir: '', found: null, status: 'off' as const };
     registerBridge({ handle: (c, l) => void handlers.set(c, l) }, {
       autoServer: { state: () => state, set: (patch: unknown) => (seen.push(patch), { ok: true, state }) },
       trusted: () => trusted,

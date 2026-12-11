@@ -10,6 +10,7 @@ import {
   IconRadar,
   IconServer2,
   IconSettings,
+  IconSwords,
   type Icon,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
@@ -19,6 +20,7 @@ import { DATE, type Actions, type Notice } from './ui.js';
 import { AlarmsView } from './views/AlarmsView.js';
 import { BasesView } from './views/BasesView.js';
 import { DevicesView } from './views/DevicesView.js';
+import { FightsView } from './views/FightsView.js';
 import { MapView } from './views/MapView.js';
 import { MinimapView } from './views/MinimapView.js';
 import { OverviewView } from './views/OverviewView.js';
@@ -32,7 +34,17 @@ import { onChangedReload } from './changed.js';
 const POLL_MS = 3_000;
 
 type ViewId =
-  'servers' | 'overview' | 'map' | 'minimap' | 'devices' | 'alarms' | 'stats' | 'tracker' | 'bases' | 'settings';
+  | 'servers'
+  | 'overview'
+  | 'map'
+  | 'minimap'
+  | 'devices'
+  | 'alarms'
+  | 'stats'
+  | 'fights'
+  | 'tracker'
+  | 'bases'
+  | 'settings';
 
 interface NavItem {
   id: ViewId;
@@ -48,6 +60,7 @@ const ACTIVE_NAV: NavItem[] = [
   { id: 'devices', label: 'Geräte & Kameras', icon: IconPlugConnected },
   { id: 'alarms', label: 'Alarme & Timer', icon: IconAlarm },
   { id: 'stats', label: 'Session-Statistik', icon: IconChartBar },
+  { id: 'fights', label: 'Kämpfe', icon: IconSwords },
   { id: 'tracker', label: 'Spieler & Tracker', icon: IconRadar },
   { id: 'bases', label: 'Basen', icon: IconBuildingCastle },
 ];
@@ -98,6 +111,10 @@ export function App() {
   const [mapFocus, setMapFocus] = useState<{ x: number; y: number }>();
   /** Zählt Sprünge aus dem Tracker zum Abschnitt „Steam“ der Einstellungen (RCP-0047); 0: kein Sprung */
   const [steamFocus, setSteamFocus] = useState(0);
+  /** Zählt Sprünge aus „Kämpfe“ zum Abschnitt „Rust-Client auf diesem PC“ der Einstellungen (RCP-0048) */
+  const [clientFocus, setClientFocus] = useState(0);
+  /** Eingabe, mit der „Spieler hinzufügen“ im Tracker öffnet (Sprung von „Tracken“ an einem Gegner, RCP-0048) */
+  const [trackerInput, setTrackerInput] = useState<{ text: string; n: number }>();
   const loadUpdate = useCallback(() => window.rc.update().then(setUpdate, () => undefined), []);
   const reloadUpdate = useCallback(() => void loadUpdate(), [loadUpdate]);
   useEffect(() => {
@@ -194,6 +211,8 @@ export function App() {
     setNotice(undefined);
     setMapFocus(undefined);
     setSteamFocus(0);
+    setClientFocus(0);
+    setTrackerInput(undefined);
     setView(id);
   };
 
@@ -288,9 +307,28 @@ export function App() {
               goServers={() => select('servers')}
               goMap={() => select('map')}
             />
+          ) : view === 'fights' ? (
+            <FightsView
+              key={shown?.id ?? 0}
+              name={shown?.name}
+              goServers={() => select('servers')}
+              goSettings={() => {
+                select('settings');
+                setClientFocus((n) => n + 1);
+              }}
+              goMap={(at) => {
+                select('map');
+                setMapFocus(at);
+              }}
+              goTracker={(text) => {
+                select('tracker');
+                setTrackerInput((cur) => ({ text, n: (cur?.n ?? 0) + 1 }));
+              }}
+            />
           ) : view === 'tracker' ? (
             <TrackerView
               key={shown?.id ?? 0}
+              prefill={trackerInput}
               name={shown?.name}
               goServers={() => select('servers')}
               goSettings={() => select('settings')}
@@ -318,6 +356,7 @@ export function App() {
               notice={notice}
               actions={actions}
               steamFocus={steamFocus}
+              clientFocus={clientFocus}
             />
           ) : (
             <Placeholder title={current.label} />

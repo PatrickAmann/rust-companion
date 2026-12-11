@@ -156,6 +156,8 @@ export interface TrackerEvent {
 
 export interface DesktopTracker {
   state(): TrackerState;
+  /** Ist ein Token hinterlegt (das Modul eingerichtet)? Ohne Anfrage und ohne den Stand zu bauen */
+  hasToken(): boolean;
   /** Verlauf eines getrackten Spielers auf dem zugeordneten Battlemetrics-Server */
   history(playerId: string): TrackerHistory | null;
   /** Prüft den Token mit einer Anfrage und hinterlegt ihn; der Token steht nie in der Antwort */
@@ -702,6 +704,7 @@ export function createTracker(opts: {
   prune();
 
   return {
+    hasToken: () => module !== undefined,
     state() {
       const server = active();
       const mapping = server && mappingOf(server.relayId);

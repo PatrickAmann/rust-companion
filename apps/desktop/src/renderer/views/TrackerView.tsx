@@ -616,9 +616,11 @@ function AddPlayer(props: {
   run: Run;
   notify: (n: Notice | undefined) => void;
   goSteamKey: () => void;
+  /** Vorgabe für die Eingabezeile (Sprung aus „Kämpfe“); gesucht wird erst auf Knopfdruck */
+  prefill?: string;
 }) {
   const { state, now } = props;
-  const [text, setText] = useState('');
+  const [text, setText] = useState(props.prefill ?? '');
   const [group, setGroup] = useState(state.groups[0]?.name ?? '');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
@@ -833,6 +835,8 @@ export function TrackerView(props: {
   goSettings: () => void;
   /** Sprung zum Abschnitt „Steam“ der Einstellungen (RCP-0047) */
   goSteamKey: () => void;
+  /** Eingabe für „Spieler hinzufügen“ aus der Ansicht „Kämpfe“ (RCP-0048); `n` zählt die Sprünge */
+  prefill?: { text: string; n: number };
 }) {
   const { data: state, reload } = useTracker();
   const now = useNow(15_000);
@@ -945,12 +949,13 @@ export function TrackerView(props: {
       <div className="cols2">
         <div className="stack wide">
           <AddPlayer
-            key={state.relayId}
+            key={`${state.relayId}|${props.prefill?.n ?? 0}`}
             state={state}
             now={now}
             run={run}
             notify={setNotice}
             goSteamKey={props.goSteamKey}
+            prefill={props.prefill?.text}
           />
           {state.groups.length === 0 ? (
             <div className="panel" data-testid="tracker-empty">

@@ -18,6 +18,7 @@ import type { AccountSummary, AppState, DeviceResult, DevicesState, LinkResult, 
 import { createActivity, type Activity, type ActivityApi } from './activity.js';
 import { createAutomation, type Automation, type AutomationApi } from './automation.js';
 import { createAutoServer, type AutoServer } from './autoserver.js';
+import { createFights, type DesktopFights } from './fights.js';
 import { createBases, type ClipboardPort, type DesktopBases } from './bases.js';
 import { createCameras, type CameraRecord, type DesktopCameras, type ThumbCache } from './cameras.js';
 import { createDeviceOwners } from './deviceowners.js';
@@ -75,6 +76,8 @@ export interface DesktopCore {
   cameras: DesktopCameras;
   /** Aktiven Server automatisch erkennen (siehe `autoserver.ts`); `tick()` ruft der Hauptprozess alle 10 s */
   autoServer: AutoServer;
+  /** Ansicht „Kämpfe“ aus dem Log des Rust-Clients (siehe `fights.ts`); bekommt seine Zeilen vom Leser der Erkennung */
+  fights: DesktopFights;
   /** Hinweis auf eine neue Version (siehe `update.ts`) */
   update: UpdateCheck;
   /** Spieler und Tracker über Battlemetrics (siehe `tracker.ts`); `tick()` läuft über `watch()` */
@@ -120,7 +123,12 @@ export function createDesktopCore(opts: {
   /** Aufzeichnung echter Kamera-Broadcasts (nur Entwicklung) */
   cameraRecord?: (entry: CameraRecord) => void;
   /** Dateien des Rust-Clients (nur lesen) samt Umgebung; ohne Angabe gibt es keine automatische Erkennung */
-  client?: { files: ClientFiles; env: ClientEnv };
+  client?: {
+    files: ClientFiles;
+    env: ClientEnv;
+    /** Ordnerauswahl des Systems (RCP-0048); `undefined`: abgebrochen. Ohne Angabe gibt es den Knopf nicht */
+    pickFolder?: (start: string | undefined) => Promise<string | undefined>;
+  };
   /** Version der App und Quelle des neuesten Release; ohne Quelle fragt die App nie */
   updates?: { version: string; source: ReleaseSource | undefined };
   /** Zugang zur Battlemetrics-API mit dem Token des Nutzers; ohne Angabe gibt es das Modul nicht (kein Netz in Tests) */
@@ -376,7 +384,20 @@ export function createDesktopCore(opts: {
     return !!name;
   }
 
-  const autoServer = createAutoServer({
+  // Kämpfe (RCP-0048): ohne Zugang zu Benachrichtigungen und Protokoll; die Zeilen kommen vom Leser der Erkennung
+  const fights: DesktopFights = createFights({
+    db,
+    store: createStore(db),
+    now,
+    log,
+    active: () => servers.active(),
+    wipeAt: (relayId) => wipeOf(relayId)?.wipeAt,
+    self: () => account()?.steamId,
+    source: () => autoServer.state(),
+    trackable: () => tracker.hasToken(),
+    onChange,
+  });
+  const autoServer: AutoServer = createAutoServer({
     store: createStore(db),
     // ohne Zugang zu den Dateien des Clients findet die Erkennung nichts
     files: opts.client?.files ?? { stat: async () => undefined, read: async () => undefined },
@@ -386,6 +407,8 @@ export function createDesktopCore(opts: {
     activate: (relayId) => !stopped && activate((s) => s.relayId === relayId, ' (automatisch erkannt)'),
     onDetected: (relayId) => activity.serverDetected(relayId),
     onChange,
+    fights: { feed: (read, relayOf) => !stopped && fights.feed(read, relayOf) },
+    pickFolder: opts.client?.pickFolder,
     log,
   });
   const update = createUpdateCheck({
@@ -641,6 +664,7 @@ export function createDesktopCore(opts: {
     removeDevice: (relayId, entityId) => devices.remove(relayId, entityId),
     useServer: (id) => activate((s) => s.id === id, ''),
     autoServer,
+    fights,
     update,
     automation: automation.api,
     activity: activity.api,
@@ -671,6 +695,7 @@ export function createDesktopCore(opts: {
       // Battlemetrics: `tick()` fragt höchstens alle 60 s und nur mit Token und aktivem Server
       guard('Battlemetrics', () => void tracker.tick().catch(failed('Battlemetrics')));
       guard('Regeln', () => automation.tick());
+      guard('Kämpfe', () => fights.tick());
       guard('Beobachten', () => {
         // nur bei bestätigter Verbindung: steht bloß der WebSocket zum Relay, fragt die App nichts
         if (!servers.active() || !link.connected()) return;

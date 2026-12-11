@@ -1,5 +1,5 @@
 // Hauptprozess der Desktop-App: Datenordner, Datenbank des Kerns, Hauptfenster und Minimap, Brücke zur Oberfläche.
-import { mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import {
@@ -27,7 +27,7 @@ import { registerBridge } from './bridge.js';
 import { createCameraRecorder } from './camera-record.js';
 import { fileThumbCache } from './cameras.js';
 import { createDesktopCore, type DesktopCore } from './core.js';
-import { createFakePorts, fakeObserved } from './fake.js';
+import { createFakePorts, createFakeRustLog, fakeObserved } from './fake.js';
 import { memoryHotkeys, type HotkeyPort } from './hotkeys.js';
 import { captureLogin } from './login.js';
 import { fileMapCache } from './map.js';
@@ -432,6 +432,36 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
         write: (text) => clipboard.writeText(text),
         clear: () => clipboard.clear(),
       };
+  // Probe-Modus (RCP-0048): ein eigener „Rust-Ordner“ im Datenordner, den erst `probe('fight', 'init')` anlegt. Die
+  // App schreibt nie in einen Ordner des Spiels; ist `RC_DESKTOP_RUST_DIR` von außen gesetzt, schreibt die Probe nichts.
+  const probeRust =
+    fake && !process.env.RC_DESKTOP_RUST_DIR?.trim() ? path.join(path.dirname(paths.db), 'probe-rust') : undefined;
+  const probeLog = createFakeRustLog();
+  const probeFight = (kind: unknown): boolean => {
+    if (!probeRust) return false;
+    const file = path.join(probeRust, 'output_log.txt');
+    if (kind === 'init') {
+      mkdirSync(probeRust, { recursive: true });
+      writeFileSync(file, probeLog.lines('start', Date.now()));
+      return true;
+    }
+    if (kind !== 'death' && kind !== 'log') return false;
+    appendFileSync(file, probeLog.lines(kind, Date.now()));
+    return true;
+  };
+  // Ordnerauswahl des Systems für den Rust-Ordner (RCP-0048). Im Probe-Modus nie ein echter Dialog: die Probe gibt
+  // vor, was „gewählt“ wird (`probe('pickFolder', <ordner>)`, ohne Angabe: abgebrochen).
+  let probePick: string | undefined;
+  const pickFolder = async (start: string | undefined): Promise<string | undefined> => {
+    if (fake) return probePick;
+    if (!mainWindow || mainWindow.isDestroyed()) return undefined;
+    const r = await dialog.showOpenDialog(mainWindow, {
+      title: 'Ordner des Rust-Clients wählen',
+      properties: ['openDirectory'],
+      ...(start ? { defaultPath: start } : {}),
+    });
+    return r.canceled ? undefined : r.filePaths[0];
+  };
   const desktop = createDesktopCore({
     db,
     hotkeys,
@@ -449,7 +479,15 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
       if (fake) spoken.push(text);
       mainWindow?.webContents.send(CHANNELS.speak, text);
     },
-    client: { files: nodeClientFiles(), env: { platform: process.platform, env: process.env, home: homedir() } },
+    client: {
+      files: nodeClientFiles(),
+      env: {
+        platform: process.platform,
+        env: probeRust ? { ...process.env, RC_DESKTOP_RUST_DIR: probeRust } : process.env,
+        home: homedir(),
+      },
+      pickFolder,
+    },
     updates: {
       version: app.getVersion(),
       source: 'release' in ports ? ports.release : realUpdateCheck ? githubReleases(app.getVersion()) : undefined,
@@ -501,6 +539,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
     stats: desktop.stats,
     cameras: desktop.cameras,
     autoServer: desktop.autoServer,
+    fights: desktop.fights,
     update: desktop.update,
     automation: desktop.automation,
     openRelease: () => {
@@ -552,6 +591,13 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
               return typeof arg === 'number' && desktop.startTimer('Probe-Timer', Math.max(100, arg)).ok;
             }
             if (name === 'click') return void openAlarms();
+            // Kämpfe (RCP-0048): Probe-Log anlegen (`init`), Todesmeldung (`death`) oder Kampf-Log (`log`) anhängen
+            if (name === 'fight') return probeFight(arg);
+            // Ordnerauswahl (RCP-0048): was der nächste „Dialog“ liefert; ohne Text: abgebrochen
+            if (name === 'pickFolder') {
+              probePick = typeof arg === 'string' && arg.length <= 400 ? arg : undefined;
+              return true;
+            }
             // Battlemetrics: ein Probe-Spieler kommt oder geht, danach sofort ein Abruf
             if (name === 'bm') return ports.probe.bm() && desktop.tracker.tick(true).then(() => true);
             if (name === 'bmHistory') {

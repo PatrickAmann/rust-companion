@@ -65,7 +65,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     const dataDir = tmp();
     const { cdp } = await launch(dataDir);
     expect(await cdp.eval('document.title')).toBe('rust-companion');
-    expect(await cdp.eval('document.querySelectorAll("nav button").length')).toBe(10);
+    expect(await cdp.eval('document.querySelectorAll("nav button").length')).toBe(11);
     expect(await cdp.eval('document.querySelector("nav button.on").dataset.view')).toBe('servers');
     expect(await cdp.eval('document.querySelectorAll("[data-testid=server]").length')).toBe(0);
     expect(await cdp.eval('document.querySelector("[data-testid=pair-hint]").innerText')).toContain(
@@ -86,13 +86,15 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|closeCamera|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|clearFights|closeCamera|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|fightHits|fightTrack|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
     // RCP-0037: die Erkennung ist aus, bis der Nutzer sie einschaltet
     expect(await cdp.eval('window.rc.autoServer()')).toEqual({
       enabled: false,
+      detect: true,
+      fights: false,
       rustDir: '',
       found: null,
       status: 'off',
@@ -873,6 +875,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     );
     expect(await cdp.eval('window.rc.autoServer()')).toEqual({
       enabled: true,
+      detect: true,
+      fights: false,
       rustDir: rust,
       found: rust,
       status: 'ok',
@@ -934,6 +938,154 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       ),
     ).toBe(1);
   }, 90_000);
+
+  // RCP-0048: Kämpfe aus einem Probe-Log, das die App im Probe-Modus in ihren eigenen Datenordner schreibt
+  // (erfundene Namen und SteamIDs); die Ordnerauswahl liefert im Probe-Modus, was die Probe vorgibt (kein Systemdialog)
+  it.skipIf(!!packagedApp)(
+    '[RCP-0048] Kämpfe: einschalten, Ordner wählen, Probe-Tod mit Namen, Kampf-Log mit Balken, aufklappen, „Tracken“ springt zum Tracker, löschen',
+    async () => {
+      const dataDir = tmp();
+      const { cdp } = await paired(dataDir);
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const nav = (view: string) => click(`nav button[data-view=${view}]`);
+      const rust = path.join(dataDir, 'probe-rust');
+      const enemy = 'Probe Gegner (Eins)';
+      const steamId = '76561190000000042';
+      expect(await cdp.eval('window.rc.setBmToken("probe-bm-token-0123456789").then((r) => r.ok)')).toBe(true);
+
+      // aus: die Ansicht sagt es und führt zur Einstellung
+      await nav('fights');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=fights-source]")?.dataset.source === "off"',
+        'Quelle aus',
+      );
+      expect(await text('[data-testid=fights-source]')).toContain('Auswertung ist aus');
+      expect(await text('[data-testid=fights-note]')).toContain('bind f6 combatlog');
+      expect(await text('[data-testid=fights-empty]')).toContain('Die Auswertung ist aus');
+      await shots(cdp, 'kaempfe-aus');
+      expect(await cdp.eval('window.rc.probe("fight", "init")')).toBe(true);
+      await click('[data-testid=fights-enable]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=rustclient].focused")', 'Abschnitt Rust-Client');
+      const panel = await text('[data-testid=rustclient]');
+      for (const part of [
+        'Log des Rust-Clients lesen',
+        'Aktiven Server automatisch erkennen',
+        'Kämpfe auswerten',
+        'SteamID',
+      ]) {
+        expect(panel).toContain(part);
+      }
+      expect(await text('[data-testid=fights-stored]')).toBe('keine gespeichert');
+
+      // „Ordner wählen …“: abgebrochen, falscher Ordner, richtiger Ordner (die Probe gibt vor, was der Dialog liefert)
+      await click('[data-testid=rust-dir-pick]');
+      await new Promise((r) => setTimeout(r, 300));
+      expect(await count('[data-testid=rust-dir-note]')).toBe(0);
+      await cdp.eval(`window.rc.probe("pickFolder", ${JSON.stringify(dataDir)})`);
+      await click('[data-testid=rust-dir-pick]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=rust-dir-note].warn")', 'falscher Ordner abgelehnt');
+      expect(await text('[data-testid=rust-dir-note]')).toContain('Bitte den Ordner „Rust“ wählen');
+      await cdp.eval(`window.rc.probe("pickFolder", ${JSON.stringify(rust)})`);
+      await click('[data-testid=rust-dir-pick]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=rust-dir-note].ok")', 'Ordner übernommen');
+      expect(await cdp.eval('document.querySelector("[data-testid=rust-dir]").value')).toBe(rust);
+      // noch aus: der Dialog allein liest nichts mit
+      expect(await cdp.eval('window.rc.autoServer().then((a) => [a.enabled, a.status, a.rustDir])')).toEqual([
+        false,
+        'off',
+        rust,
+      ]);
+
+      // Hauptschalter an, Erkennung aus, Kämpfe an
+      await click('[data-testid=setting-autoServer]');
+      await cdp.waitFor('window.rc.autoServer().then((a) => a.enabled)', 'Hauptschalter an');
+      await click('[data-testid=setting-autoDetect]');
+      await cdp.waitFor('window.rc.autoServer().then((a) => !a.detect)', 'Erkennung aus');
+      await click('[data-testid=setting-fights]');
+      await cdp.waitFor('window.rc.autoServer().then((a) => a.fights && a.status === "ok")', 'Kämpfe an');
+      expect(await text('[data-testid=auto-status]')).toContain('beobachtet');
+      await cdp.eval('document.querySelector("[data-testid=rustclient]").scrollIntoView()');
+      await shots(cdp, 'einstellungen-kaempfe-an');
+
+      // leer und ruhig, mit Zustand der Quelle
+      await nav('fights');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=fights-source]")?.dataset.source === "reading"',
+        'liest mit',
+      );
+      expect(await text('[data-testid=fights-source]')).toContain('liest das Rust-Log mit');
+      expect(await text('[data-testid=fights-empty]')).toContain('Noch keine Kämpfe');
+      await shots(cdp, 'kaempfe-leer');
+
+      // ein Tod erscheint von selbst, mit Namen, ohne Balken
+      expect(await cdp.eval('window.rc.probe("fight", "death")')).toBe(true);
+      await cdp.waitFor('document.querySelectorAll("[data-testid=fight]").length === 1', 'Probe-Tod', 20_000);
+      expect(await text('[data-testid=fight-who]')).toBe(`gegen ${enemy}`);
+      expect(await count('[data-testid=fight-bars]')).toBe(0);
+      expect(await text('[data-testid=fights-tile-deaths]')).toContain('1');
+      await shots(cdp, 'kaempfe-tod');
+
+      // das Kampf-Log dazu: derselbe Kampf bekommt Balken, dazu ein Kill an einem Unbekannten
+      expect(await cdp.eval('window.rc.probe("fight", "log")')).toBe(true);
+      await cdp.waitFor('document.querySelectorAll("[data-testid=fight]").length === 2', 'Kampf-Log', 20_000);
+      expect(
+        await cdp.eval('[...document.querySelectorAll("[data-testid=fight-who]")].map((e) => e.innerText)'),
+      ).toEqual([`gegen ${enemy}`, 'gegen Unbekannt #1']);
+      expect(await count('[data-testid=fight-bars]')).toBe(2);
+      expect(await count('[data-testid=fight-opponent]')).toBe(2);
+      expect(await text('[data-testid=fight-weapons]')).toContain('MP5');
+      expect(await text('[data-testid=fight-weapons]')).toContain('SKS');
+      expect(await text('[data-testid=fight-zones]')).toContain('Kopf');
+      expect((await text('[data-testid=fights-tile-kills]')).split('\n')[1]).toBe('1');
+      expect(await text('[data-testid=fights-source]')).toContain('letzter Kampf-Log');
+      await shots(cdp, 'kaempfe-daten');
+
+      // aufklappen bis zum Treffer
+      await click('[data-testid=fight-toggle]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=fight-hit]").length === 5', 'Treffer des Kampfes');
+      const hits = await text('[data-testid=fight-hits]');
+      expect(hits).toContain(`${enemy} → du`);
+      expect(hits).toContain('M16 · Gewehrkugel');
+      expect(hits).toContain('„durch Deckung“ 1');
+      await shots(cdp, 'kaempfe-aufgeklappt');
+
+      // der Stand an die Oberfläche nennt den Namen, aber keine SteamID
+      const state = await cdp.eval<string>('window.rc.fights().then((s) => JSON.stringify(s))');
+      expect(state).toContain(enemy);
+      expect(state).not.toContain(steamId);
+
+      // „Tracken“: springt zum Tracker mit vorausgefüllter Zeile; getrackt wird nichts von selbst
+      await click('[data-testid=fight-track]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-tracker] [data-testid=add-input]")', 'Tracker');
+      expect(await cdp.eval('document.querySelector("[data-testid=add-input]").value')).toBe(steamId);
+      expect(await cdp.eval('window.rc.tracker().then((t) => t.tracked)')).toBe(0);
+      await shots(cdp, 'kaempfe-tracken');
+
+      // nichts aus dem Log des Clients im Log der App
+      const appLog = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      for (const secret of [enemy, 'Probe Gegner', steamId, '192.0.2', 'player_4242', 'You died']) {
+        expect(appLog, secret).not.toContain(secret);
+      }
+
+      // „Kampf-Daten löschen“ mit Bestätigung
+      await nav('settings');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=fights-stored]")?.innerText.includes("1 Tode")',
+        'gespeichert',
+      );
+      await click('[data-testid=fights-clear]');
+      await click('[data-testid=fights-clear-confirm]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=fights-stored]")?.innerText === "keine gespeichert"',
+        'gelöscht',
+      );
+      await nav('fights');
+      await cdp.waitFor('!!document.querySelector("[data-testid=fights-empty]")', 'wieder leer');
+    },
+    120_000,
+  );
 
   // RCP-0038: Hinweis auf eine neue Version, gegen die unechte Quelle des Probe-Modus (kein Netz)
   it.skipIf(!!packagedApp)(

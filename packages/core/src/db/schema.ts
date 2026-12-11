@@ -309,3 +309,67 @@ export const baseCodes = sqliteTable(
   },
   (t) => [index('base_codes_base_idx').on(t.baseId)],
 );
+
+/**
+ * Kämpfe aus dem Log des Rust-Clients (RCP-0048, Desktop-App; der Bot nutzt sie nicht): je Zeile des Kampf-Logs
+ * zwischen dem Nutzer und einem anderen Spieler ein Treffer. Der Gegner ist nur eine Kennung des Spiels
+ * (`player_<Zahl>`), gültig innerhalb einer Verbindung des Clients (`epoch` = deren Beginn, ms seit Epoche).
+ */
+export const fightHits = sqliteTable(
+  'fight_hits',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    relayId: text('relay_id').notNull(),
+    /** ms seit Epoche (Zeitstempel der Kopfzeile minus „Sekunden her“) */
+    at: integer('at').notNull(),
+    epoch: integer('epoch').notNull(),
+    /** Kennung des Gegners ohne `player_`; leer bei einem Schuss „durch Deckung“ ohne Ziel */
+    opponent: text('opponent').notNull(),
+    /** `true`: der Nutzer hat getroffen, `false`: er wurde getroffen */
+    out: integer('out', { mode: 'boolean' }).notNull(),
+    weapon: text('weapon').notNull(),
+    ammo: text('ammo').notNull(),
+    area: text('area').notNull(),
+    /** Meter; `null`, wenn nicht lesbar */
+    distance: real('distance'),
+    oldHp: real('old_hp').notNull(),
+    newHp: real('new_hp').notNull(),
+    info: text('info').notNull(),
+  },
+  (t) => [index('fight_hits_at_idx').on(t.at), index('fight_hits_relay_idx').on(t.relayId, t.at)],
+);
+
+/**
+ * Eigene Tode aus der Todesmeldung des Client-Logs (RCP-0048). `name` und `steam_id` nennen den Spieler, der den
+ * Nutzer getötet hat: Angaben über Dritte, nur hier, nie im Log der App. `opponent` ist dessen Kennung, sobald ein
+ * Kampf-Log sie eindeutig zuordnet.
+ */
+export const fightDeaths = sqliteTable(
+  'fight_deaths',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    relayId: text('relay_id').notNull(),
+    /** ms seit Epoche (Zeitstempel der Zeile) */
+    at: integer('at').notNull(),
+    epoch: integer('epoch').notNull(),
+    /** `null`: kein Spieler erkannt (dann steht der Text der Meldung in `cause`) */
+    name: text('name'),
+    steamId: text('steam_id'),
+    cause: text('cause'),
+    opponent: text('opponent'),
+  },
+  (t) => [unique('fight_deaths_at').on(t.at), index('fight_deaths_relay_idx').on(t.relayId, t.at)],
+);
+
+/** Laufende Nummer je Gegner-Kennung („Unbekannt #n“), je Server fortlaufend (RCP-0048) */
+export const fightOpponents = sqliteTable(
+  'fight_opponents',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    relayId: text('relay_id').notNull(),
+    epoch: integer('epoch').notNull(),
+    opponent: text('opponent').notNull(),
+    nr: integer('nr').notNull(),
+  },
+  (t) => [unique('fight_opponents_key').on(t.relayId, t.epoch, t.opponent)],
+);

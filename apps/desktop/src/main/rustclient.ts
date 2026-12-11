@@ -1,9 +1,21 @@
 // Lokale Dateien des Rust-Clients (RCP-0037): nur lesen. Zerlegt `output_log.txt`, `libraryfolders.vdf` und
-// `menu_data.json` und findet den Rust-Ordner. Aus diesen Dateien geht nichts ins Log und nichts in die Datenbank.
+// `menu_data.json` und findet den Rust-Ordner. Aus diesen Dateien geht nichts ins Log der App; in die Datenbank nur,
+// was die Ansicht „Kämpfe“ (RCP-0048) bei eingeschalteter Auswertung aus Todesmeldung und Kampf-Log übernimmt.
 import { createHash } from 'node:crypto';
 import { open, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { printable } from '@rust-companion/core/rustplus/ports.js';
+import {
+  looksLikeCombatHeader,
+  looksLikeCombatRow,
+  parseCombatHeader,
+  parseCombatRow,
+  parseDeath,
+  splitStamp,
+  type CombatColumns,
+  type CombatRow,
+  type DeathLine,
+} from './combatlog.js';
 
 /**
  * Dateizugriff hinter einem Port: nur Größe/Änderungszeit und Lesen eines Bereichs, kein Schreiben. Asynchron, damit
@@ -85,10 +97,14 @@ function address(ip: string, port: string | number): Address | undefined {
 
 /**
  * Adresse aus einer Zeile `Connecting: <ip>:<port>` des Client-Logs, sonst `undefined`.
- * Nur IPv4 und nur, wenn die Zeile genau so aussieht; alles andere im Log bleibt ungelesen.
+ * Nur IPv4 und nur, wenn die Zeile genau so aussieht; alles andere im Log bleibt ungelesen. Seit RCP-0048 darf
+ * davor das Präfix `<ISO-Zeit>Z|0x<thread>|` stehen, das neuere Clients jeder Zeile voranstellen.
  */
 export function parseConnecting(line: string): Address | undefined {
-  const m = /^\s*Connecting: (\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})\s*$/.exec(line);
+  const body = splitStamp(line)?.text ?? line;
+  if (!body.includes('Connecting: ')) return undefined;
+  // Am echten Log (2026-12-11) folgt die Art der Verbindung in Klammern: `Connecting: <ip>:<port> (Raknet)`
+  const m = /^\s*Connecting: (\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})(?: \([A-Z][A-Za-z0-9]{1,23}\))?\s*$/.exec(body);
   return m ? address(m[1]!, m[2]!) : undefined;
 }
 
@@ -251,10 +267,18 @@ export async function checkRustDir(
   return { ok: true, dir: clean };
 }
 
+/** Laufwerke, auf denen die App Steam an den üblichen Stellen sucht */
+const DRIVES = 'CDEFGHIJKLMNOPQRSTUVWXYZ';
+/** Übliche Orte von Steam und seinen Bibliotheken auf einem Laufwerk (ohne Registry) */
+const STEAM_PLACES = ['Steam', 'SteamLibrary', 'Program Files (x86)\\Steam', 'Program Files\\Steam'];
+
 /**
  * Sucht den Ordner des Rust-Clients: `RC_DESKTOP_RUST_DIR` (Tests), sonst unter Windows über Steams
- * `libraryfolders.vdf` (`<Steam>\\steamapps\\`), jede Bibliothek nach `steamapps\\common\\Rust`. Unter anderen Systemen
- * gibt es keine Suche. Pfade, die nicht auf einem Laufwerk liegen (UNC), werden nie angefasst.
+ * `libraryfolders.vdf` (`<Steam>\\steamapps\\`), jede Bibliothek nach `steamapps\\common\\Rust`. Steam selbst sucht die
+ * App erst unter `%ProgramFiles(x86)%` und `%ProgramFiles%`, dann (RCP-0048) an wenigen festen Stellen je
+ * vorhandenem Laufwerk C bis Z (`<Laufwerk>:\\Steam`, `\\SteamLibrary`, `\\Program Files (x86)\\Steam`,
+ * `\\Program Files\\Steam`): je Stelle ein `stat`, kein Durchsuchen von Ordnern, keine Registry. Unter anderen
+ * Systemen gibt es keine Suche. Pfade, die nicht auf einem Laufwerk liegen (UNC), werden nie angefasst.
  */
 export async function findRustDir(files: ClientFiles, e: ClientEnv): Promise<string | undefined> {
   const forced = e.env.RC_DESKTOP_RUST_DIR?.trim();
@@ -264,20 +288,47 @@ export async function findRustDir(files: ClientFiles, e: ClientEnv): Promise<str
   if (e.platform !== 'win32') return undefined;
   const p = path.win32;
   const local = (v: string | undefined): v is string => !!v && isLocalPath(v, 'win32');
-  const roots = [e.env['ProgramFiles(x86)'], e.env.ProgramFiles].filter(local).map((v) => p.join(v, 'Steam'));
-  const libraries: string[] = [];
-  for (const steam of roots) {
+  const tried = new Set<string>();
+  /** Sieht in einer Steam-Installation oder Bibliothek nach: sie selbst und was ihre `libraryfolders.vdf` nennt */
+  const look = async (steam: string): Promise<string | undefined> => {
+    const libraries: string[] = [];
     const vdf = p.join(steam, 'steamapps', 'libraryfolders.vdf');
     const size = (await files.stat(vdf))?.size;
-    if (size === undefined) continue;
-    libraries.push(steam);
-    if (size > VDF_MAX_BYTES) continue;
-    const text = (await files.read(vdf, 0, size))?.toString('utf8');
-    if (text) libraries.push(...parseLibraryFolders(text).filter(local));
+    if (size !== undefined) {
+      libraries.push(steam);
+      if (size <= VDF_MAX_BYTES) {
+        const text = (await files.read(vdf, 0, size))?.toString('utf8');
+        if (text) libraries.push(...parseLibraryFolders(text).filter(local));
+      }
+    } else if ((await files.stat(p.join(steam, 'steamapps')))?.dir) libraries.push(steam);
+    for (const lib of libraries) {
+      const dir = p.join(lib, 'steamapps', 'common', 'Rust');
+      const key = dir.toLowerCase();
+      if (tried.has(key)) continue;
+      tried.add(key);
+      if (await isRustDir(files, dir, e.platform)) return dir;
+    }
+    return undefined;
+  };
+  const roots = [e.env['ProgramFiles(x86)'], e.env.ProgramFiles].filter(local).map((v) => p.join(v, 'Steam'));
+  const seen = new Set<string>();
+  for (const steam of roots) {
+    seen.add(steam.toLowerCase());
+    const dir = await look(steam);
+    if (dir) return dir;
   }
-  for (const lib of libraries) {
-    const dir = p.join(lib, 'steamapps', 'common', 'Rust');
-    if (await isRustDir(files, dir, e.platform)) return dir;
+  // Steam liegt oft auf einem anderen Laufwerk (z. B. `D:\\Steam`): nur vorhandene Laufwerke, je vier feste Stellen
+  for (const letter of DRIVES) {
+    const drive = `${letter}:\\`;
+    if (!(await files.stat(drive))?.dir) continue;
+    for (const place of STEAM_PLACES) {
+      const steam = p.join(drive, place);
+      if (seen.has(steam.toLowerCase())) continue;
+      seen.add(steam.toLowerCase());
+      if (!(await files.stat(steam))?.dir) continue;
+      const dir = await look(steam);
+      if (dir) return dir;
+    }
   }
   return undefined;
 }
@@ -295,8 +346,21 @@ const BLOCK = 64 * 1024;
 export const TAIL_MAX_BYTES = 4 * 1024 * 1024;
 const LINE_MAX = 4096;
 const PROBE = 64;
+/** So viele Bytes vom Anfang der Datei genügen für den Zeitstempel ihrer ersten Zeile */
+const STARTED_PROBE = 96;
 /** So viele Bytes vor einer Zeile gehen in ihre Kennung ein */
 const CONTEXT = 256;
+
+/** Was der Leser für die Ansicht „Kämpfe“ aus dem Log hebt (RCP-0048), in der Reihenfolge der Datei */
+export type LogEntry =
+  /** Der Client verbindet auf einen Server; `at` fehlt bei Zeilen ohne Zeitstempel */
+  | { kind: 'connect'; at: number | undefined; address: Address }
+  /** Todesmeldung `You died: …` */
+  | { kind: 'death'; at: number; death: DeathLine }
+  /** Datenzeilen eines Kampf-Logs; `at` ist der Zeitstempel seiner Kopfzeile */
+  | { kind: 'hits'; at: number; rows: CombatRow[] }
+  /** Eine Kopf- oder Datenzeile des Kampf-Logs, die die App nicht lesen konnte (ohne Inhalt) */
+  | { kind: 'unknown' };
 
 export interface LogRead {
   /** Der erste vollständige Durchgang für diese Datei (ein gescheiterter erster Durchgang zählt nicht) */
@@ -309,6 +373,15 @@ export interface LogRead {
    * Zeile derselben Datei ergibt immer dieselbe Kennung, auch nach einem Neustart; die Kennung verrät nichts vom Inhalt.
    */
   id?: string;
+  /** Der Client hat die Datei seit dem letzten Durchgang neu angelegt (Neustart des Spiels) */
+  recreated: boolean;
+  /**
+   * Nur mit `entries` in den Optionen des Lesers und nur, solange diese `true` liefert: Todesmeldungen, Kampf-Logs
+   * und Verbindungen aus den neu gelesenen Zeilen.
+   */
+  entries?: LogEntry[];
+  /** Wie `entries`: Zeitstempel der ersten Zeile der Datei (Start des Clients), wenn sie einen trägt */
+  startedAt?: number;
 }
 
 export interface LogTail {
@@ -318,6 +391,9 @@ export interface LogTail {
    */
   poll(): Promise<LogRead | undefined>;
 }
+
+/** Höchstens so viele Datenzeilen nimmt die App je Kopfzeile eines Kampf-Logs (das Spiel zeigt 30) */
+export const COMBAT_ROWS_MAX = 64;
 
 interface TailState {
   started: boolean;
@@ -330,6 +406,10 @@ interface TailState {
   carry: Buffer;
   /** Der Rest einer überlangen Zeile wird verworfen */
   skipping: boolean;
+  /** Offenes Kampf-Log: die nächsten Zeilen ohne Zeitstempel sind seine Datenzeilen (nie verändert, nur ersetzt) */
+  table?: { at: number; cols: CombatColumns; rows: number };
+  /** Zeitstempel der ersten Zeile der Datei; `null`: nachgesehen, keiner da */
+  startedAt?: number | null;
 }
 
 const EMPTY = Buffer.alloc(0);
@@ -343,15 +423,56 @@ const freshTail = (): TailState => ({
   skipping: false,
 });
 
+interface Found {
+  connects: { address: Address; at: number }[];
+  /** `undefined`: die Auswertung der Kämpfe ist aus, dann hebt der Leser nichts weiter aus den Zeilen */
+  entries: LogEntry[] | undefined;
+  /** Eintrag, an den weitere Datenzeilen des offenen Kampf-Logs gehen */
+  open?: Extract<LogEntry, { kind: 'hits' }>;
+}
+
 /**
  * Folgt `output_log.txt`: prüft Größe und Änderungszeit, liest nur neue Bytes in Blöcken und erkennt, wenn der
  * Client die Datei neu angelegt hat (kleiner geworden oder die zuletzt gelesenen Bytes stehen nicht mehr da).
+ * Der eine Leser bedient beide Abnehmer (RCP-0048): die Server-Erkennung (`connects`) und, nur solange
+ * `opts.entries()` `true` liefert, die Ansicht „Kämpfe“ (`entries`). Die Datei wird nie doppelt gelesen.
  */
-export function createLogTail(files: ClientFiles, file: string): LogTail {
+export function createLogTail(files: ClientFiles, file: string, opts: { entries?: () => boolean } = {}): LogTail {
   let st = freshTail();
 
+  /** Todesmeldung, Kopf- und Datenzeilen des Kampf-Logs aus einer Zeile (nur bei eingeschalteter Auswertung) */
+  function scan(line: string, out: Found): void {
+    const entries = out.entries;
+    if (!entries) return;
+    const text = line.endsWith('\r') ? line.slice(0, -1) : line;
+    const stamped = splitStamp(text);
+    if (!stamped) {
+      // Folgezeile: Datenzeile des offenen Kampf-Logs, sonst ist es zu Ende
+      const table = st.table;
+      if (!table) return;
+      if (table.rows >= COMBAT_ROWS_MAX || !looksLikeCombatRow(text)) return void (st.table = undefined);
+      st.table = { ...table, rows: table.rows + 1 };
+      const row = parseCombatRow(table.cols, text);
+      if (!row) return void entries.push({ kind: 'unknown' });
+      if (!out.open || out.open.at !== table.at) {
+        out.open = { kind: 'hits', at: table.at, rows: [] };
+        entries.push(out.open);
+      }
+      out.open.rows.push(row);
+      return;
+    }
+    st.table = undefined;
+    out.open = undefined;
+    const death = parseDeath(stamped.text);
+    if (death) return void entries.push({ kind: 'death', at: stamped.at, death });
+    if (!looksLikeCombatHeader(stamped.text)) return;
+    const cols = parseCombatHeader(stamped.text);
+    if (cols) st.table = { at: stamped.at, cols, rows: 0 };
+    else entries.push({ kind: 'unknown' });
+  }
+
   /** Zerlegt `chunk` (beginnt in der Datei bei `at`) in Zeilen; Treffer mit der Lage des Zeilenanfangs */
-  function lines(chunk: Buffer, at: number, out: { address: Address; at: number }[]): void {
+  function lines(chunk: Buffer, at: number, out: Found): void {
     const data = st.carry.length ? Buffer.concat([st.carry, chunk]) : chunk;
     const start = at - st.carry.length;
     let pos = 0;
@@ -359,8 +480,19 @@ export function createLogTail(files: ClientFiles, file: string): LogTail {
       const nl = data.indexOf(0x0a, pos);
       if (nl < 0) break;
       if (!st.skipping && nl - pos <= LINE_MAX) {
-        const found = parseConnecting(data.subarray(pos, nl).toString('utf8'));
-        if (found) out.push({ address: found, at: start + pos });
+        const line = data.subarray(pos, nl).toString('utf8');
+        const found = parseConnecting(line);
+        if (found) out.connects.push({ address: found, at: start + pos });
+        if (out.entries && found) {
+          // eine Verbindung trennt die Verbindungen des Clients (auch ohne Zeitstempel, älteres Format)
+          st.table = undefined;
+          out.open = undefined;
+          out.entries.push({ kind: 'connect', at: splitStamp(line)?.at, address: found });
+        } else if (out.entries) scan(line, out);
+      } else if (out.entries) {
+        // eine überlange Zeile beendet ein offenes Kampf-Log
+        st.table = undefined;
+        out.open = undefined;
       }
       st.skipping = false;
       pos = nl + 1;
@@ -380,7 +512,9 @@ export function createLogTail(files: ClientFiles, file: string): LogTail {
         return undefined;
       }
       const first = !st.started;
-      if (!first && s.size === st.size && s.mtimeMs === st.mtimeMs) return { first, mtimeMs: s.mtimeMs, connects: [] };
+      if (!first && s.size === st.size && s.mtimeMs === st.mtimeMs) {
+        return { first, mtimeMs: s.mtimeMs, connects: [], recreated: false };
+      }
       // scheitert etwas, gilt wieder dieser Stand: nichts halb Gelesenes, kein verlorener Treffer
       const before = { ...st };
       const fail = () => {
@@ -399,7 +533,14 @@ export function createLogTail(files: ClientFiles, file: string): LogTail {
         st.offset = s.size - TAIL_MAX_BYTES;
         st.skipping = true;
       }
-      const found: { address: Address; at: number }[] = [];
+      const collect = opts.entries?.() === true;
+      if (collect && st.startedAt === undefined) {
+        // Start des Clients: Zeitstempel der ersten Zeile der Datei (ein kleiner Lesezugriff je Datei)
+        const head = await files.read(file, 0, Math.min(STARTED_PROBE, s.size));
+        if (!head) return fail();
+        st.startedAt = splitStamp(head.toString('utf8'))?.at ?? null;
+      }
+      const found: Found = { connects: [], entries: collect ? [] : undefined };
       const end = Math.min(s.size, st.offset + TAIL_MAX_BYTES);
       while (st.offset < end) {
         const chunk = await files.read(file, st.offset, Math.min(BLOCK, end - st.offset));
@@ -410,7 +551,7 @@ export function createLogTail(files: ClientFiles, file: string): LogTail {
         st.probe = Buffer.from(Buffer.concat([st.probe, chunk]).subarray(-PROBE));
       }
       let id: string | undefined;
-      const last = found.at(-1);
+      const last = found.connects.at(-1);
       if (last) {
         const from = Math.max(0, last.at - CONTEXT);
         const context = await files.read(file, from, last.at - from);
@@ -425,7 +566,14 @@ export function createLogTail(files: ClientFiles, file: string): LogTail {
       // nur wenn alles gelesen ist, gilt der Stand als gesehen; sonst liest der nächste Takt weiter
       st.size = st.offset >= s.size ? s.size : -1;
       st.mtimeMs = s.mtimeMs;
-      return { first, mtimeMs: s.mtimeMs, connects: found.map((f) => f.address), id };
+      return {
+        first,
+        mtimeMs: s.mtimeMs,
+        connects: found.connects.map((f) => f.address),
+        id,
+        recreated,
+        ...(collect ? { entries: found.entries, startedAt: st.startedAt ?? undefined } : {}),
+      };
     },
   };
 }
