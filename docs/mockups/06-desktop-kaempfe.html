@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup 06 – Desktop-App, Ansicht „Kämpfe“</title>
+<style>
+:root{color-scheme:light dark;--s1:#fff;--s2:#f6f7f9;--s3:#eef0f3;--bd:#d9dce1;--tx:#1c1f24;--t2:#5b6270;--t3:#8a909c;--acc:#3451b2;--bacc:#e3e9fb;--ok:#1d7a3e;--bok:#e2f4e8;--warn:#9a5b00;--bwarn:#fdf0d9;--dng:#b42318;--bdng:#fde7e4;--fill:#3d5fd6;--fdng:#d9453a;--rust:#c4562a}
+@media (prefers-color-scheme:dark){:root{--s1:#1b1e23;--s2:#16181c;--s3:#23262c;--bd:#2e323a;--tx:#eceef1;--t2:#a3a9b5;--t3:#6f7581;--acc:#9db2ff;--bacc:#262f55;--ok:#6fd08c;--bok:#17301f;--warn:#f0b860;--bwarn:#382b12;--dng:#ff8a80;--bdng:#3a1c19;--fill:#6c86ef;--fdng:#e5645a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--s2);color:var(--tx);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.win{display:grid;grid-template-columns:200px 1fr;min-height:100vh}
+nav{background:var(--s1);border-right:1px solid var(--bd);padding:14px 8px}
+nav .logo{display:flex;gap:8px;align-items:center;font-weight:700;padding:0 8px 14px}
+nav .dot{background:var(--rust);color:#fff;border-radius:5px;width:20px;height:20px;display:grid;place-items:center;font-size:12px}
+nav .grp{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--t3);padding:12px 10px 4px}
+nav a{display:block;padding:8px 10px;border-radius:7px;color:var(--t2);text-decoration:none}
+nav a.on{background:var(--bacc);color:var(--acc);font-weight:600}
+nav a .new{font-size:10px;background:var(--bok);color:var(--ok);border-radius:8px;padding:1px 6px;margin-left:6px}
+main{padding:22px 24px 40px;max-width:1240px}
+h1{font-size:20px;margin:0}
+.sub{color:var(--t2);font-size:13px;margin-top:2px}
+.ok{color:var(--ok)} .warn{color:var(--warn)} .dng{color:var(--dng)} .m{color:var(--t3);font-size:12px}
+.head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:14px}
+.seg{display:flex;gap:6px}
+.seg span{border:1px solid var(--bd);border-radius:14px;padding:3px 11px;font-size:13px;color:var(--t2);background:var(--s1)}
+.seg span.on{background:var(--bacc);color:var(--acc);border-color:transparent;font-weight:600}
+.note{display:flex;gap:10px;align-items:flex-start;background:var(--s1);border:1px solid var(--bd);border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:13px;color:var(--t2)}
+.note b{color:var(--tx)} code{background:var(--s3);border-radius:4px;padding:1px 5px;font-size:12px}
+.strip{display:grid;grid-template-columns:repeat(5,1fr);background:var(--s1);border:1px solid var(--bd);border-radius:12px;margin-bottom:14px}
+.strip>div{padding:12px 18px;border-left:1px solid var(--bd)} .strip>div:first-child{border-left:0}
+.strip .l{font-size:12px;color:var(--t2)} .strip .v{font-size:21px;font-weight:700} .strip .s{font-size:12px;color:var(--t3)}
+.grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:14px;align-items:start}
+.panel{background:var(--s1);border:1px solid var(--bd);border-radius:12px;padding:14px 18px}
+.ttl{display:flex;justify-content:space-between;align-items:baseline;font-size:12px;letter-spacing:.06em;text-transform:uppercase;font-weight:700;color:var(--t2);margin-bottom:8px}
+.ttl span{font-weight:400;text-transform:none;letter-spacing:0;color:var(--t3)}
+.fight{border-top:1px solid var(--bd);padding:10px 0;display:grid;grid-template-columns:54px 1fr auto;gap:12px;align-items:center}
+.fight .t{color:var(--t3);font-size:12px}
+.badge{display:inline-block;border-radius:9px;padding:1px 8px;font-size:12px;font-weight:600}
+.b-kill{background:var(--bok);color:var(--ok)} .b-death{background:var(--bdng);color:var(--dng)} .b-open{background:var(--s3);color:var(--t2)} .b-known{background:var(--bacc);color:var(--acc)}
+.who{font-weight:600} .who .anon{font-weight:400;color:var(--t2)}
+.bars{display:grid;grid-template-columns:70px 1fr 44px;gap:6px;align-items:center;font-size:12px;color:var(--t2);margin-top:5px}
+.bar{height:7px;border-radius:4px;background:var(--s3);overflow:hidden} .bar i{display:block;height:100%;background:var(--fill)} .bar.in i{background:var(--fdng)}
+.open{grid-column:1/-1;background:var(--s2);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;margin-top:2px}
+.hits{width:100%;border-collapse:collapse;font-size:12px}
+.hits td{padding:3px 6px;border-top:1px solid var(--bd)} .hits tr:first-child td{border-top:0}
+.hits .r{text-align:right;font-variant-numeric:tabular-nums}
+table.t{width:100%;border-collapse:collapse;font-size:13px}
+table.t th{font-weight:500;color:var(--t2);text-align:left;padding:5px 6px;font-size:12px} table.t td{padding:7px 6px;border-top:1px solid var(--bd)}
+table.t .r{text-align:right;font-variant-numeric:tabular-nums}
+.btn{border:1px solid var(--bd);background:var(--s1);color:var(--tx);border-radius:7px;padding:3px 9px;font-size:12px}
+.zones{display:grid;grid-template-columns:70px 1fr 38px;gap:5px 8px;align-items:center;font-size:12px;color:var(--t2)}
+.stack{display:grid;gap:14px}
+.legend{margin-top:26px;border-top:1px solid var(--bd);padding-top:14px;color:var(--t2);font-size:13px;max-width:900px}
+.legend h2{font-size:14px;color:var(--tx);margin:14px 0 4px} .legend li{margin:3px 0}
+@media (max-width:980px){.grid{grid-template-columns:1fr}.strip{grid-template-columns:1fr 1fr}.win{grid-template-columns:1fr}nav{display:none}}
+</style>
+</head>
+<body>
+<div class="win">
+<nav>
+  <div class="logo"><span class="dot">R</span>rust-companion</div>
+  <a>Server</a>
+  <div class="grp">Aktiver Server</div>
+  <a>Übersicht</a><a>Karte</a><a>Minimap</a><a>Geräte &amp; Kameras</a><a>Alarme &amp; Timer</a><a>Session-Statistik</a>
+  <a class="on">Kämpfe<span class="new">neu</span></a>
+  <a>Spieler &amp; Tracker</a><a>Basen</a>
+</nav>
+<main>
+  <div class="head">
+    <div>
+      <h1>Kämpfe</h1>
+      <div class="sub">Probe-Server | Solo/Duo | Monthly · <span class="ok">● liest das Rust-Log mit</span> · letzter Kampf-Log vor 3 min</div>
+    </div>
+    <div class="seg"><span class="on">Dieser Wipe</span><span>Heute</span><span>Diese Sitzung</span></div>
+  </div>
+
+  <div class="note">
+    <div>
+      <b>Tode erkennt die App von selbst</b>, mit Name des Gegners. <b>Treffer, Schaden und eigene Kills</b> stehen nur im Log, wenn du im Spiel <code>combatlog</code> in die Konsole (F1) tippst. Tipp: einmalig <code>bind f6 combatlog</code> eingeben, dann genügt nach einem Kampf ein Tastendruck. Das Spiel zeigt je Aufruf die letzten 30 Einträge, frühestens rund 15 s nach dem Treffer.
+    </div>
+  </div>
+
+  <div class="strip">
+    <div><div class="l">Kills</div><div class="v">7</div><div class="s">5 mit Namen zugeordnet</div></div>
+    <div><div class="l">Tode</div><div class="v">3</div><div class="s">alle mit Gegner</div></div>
+    <div><div class="l">K/D</div><div class="v">2,3</div><div class="s">nur erfasste Kämpfe</div></div>
+    <div><div class="l">Schaden</div><div class="v">1.840</div><div class="s">kassiert 1.210</div></div>
+    <div><div class="l">Kopftreffer</div><div class="v">24 %</div><div class="s">31 von 129 Treffern</div></div>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <div class="ttl">Letzte Kämpfe <span>12 erfasst · neueste zuerst</span></div>
+
+      <div class="fight">
+        <div class="t">13:58<br>41 s</div>
+        <div>
+          <span class="badge b-death">Tod</span> <span class="who">gegen Buelo</span> <span class="m">· M4 Shotgun · 6 m · Kopf</span>
+          <div class="bars"><span>ausgeteilt</span><div class="bar"><i style="width:22%"></i></div><span>38</span><span>kassiert</span><div class="bar in"><i style="width:100%"></i></div><span>172</span></div>
+        </div>
+        <div><span class="btn">Tracken</span></div>
+      </div>
+
+      <div class="fight">
+        <div class="t">13:49<br>32 s</div>
+        <div>
+          <span class="badge b-kill">Kill</span> <span class="who">gegen Buelo</span> <span class="badge b-known">Name aus früherem Tod</span> <span class="m">· MP5 · 47 m</span>
+          <div class="bars"><span>ausgeteilt</span><div class="bar"><i style="width:78%"></i></div><span>187</span><span>kassiert</span><div class="bar in"><i style="width:55%"></i></div><span>113</span></div>
+        </div>
+        <div><span class="btn">Auf der Karte</span></div>
+        <div class="open">
+          <table class="hits">
+            <tr><td class="m">−32 s</td><td>Buelo → du</td><td>M16 · Gewehrkugel</td><td>Kopf</td><td class="r">49 m</td><td class="r dng">99 → 72</td></tr>
+            <tr><td class="m">−31 s</td><td>Buelo → du</td><td>M16 · Gewehrkugel</td><td>Arm</td><td class="r">49 m</td><td class="r dng">72 → 60</td></tr>
+            <tr><td class="m">−30 s</td><td>du → Buelo</td><td>MP5 · Pistolenkugel</td><td>Arm</td><td class="r">49 m</td><td class="r ok">95 → 84</td></tr>
+            <tr><td class="m">−3 s</td><td>du → Buelo</td><td>MP5 · Pistolenkugel</td><td>Kopf</td><td class="r">47 m</td><td class="r ok">61 → 35</td></tr>
+            <tr><td class="m">0 s</td><td>du → Buelo</td><td>MP5 · Pistolenkugel</td><td>Arm</td><td class="r">47 m</td><td class="r ok">13 → 0 · Kill</td></tr>
+          </table>
+          <div class="m" style="margin-top:6px">9 von 14 Treffern gezeigt · deine Treffer: Kopf 2, Arm 4, Hand 1, Bein 2 · „durch Deckung“ 1</div>
+        </div>
+      </div>
+
+      <div class="fight">
+        <div class="t">13:44<br>4 s</div>
+        <div>
+          <span class="badge b-death">Tod</span> <span class="who">gegen Dresh Fumbledore</span> <span class="m">· Presslufthammer · 1 m · Bauch</span>
+          <div class="bars"><span>ausgeteilt</span><div class="bar"><i style="width:0%"></i></div><span>0</span><span>kassiert</span><div class="bar in"><i style="width:39%"></i></div><span>67</span></div>
+        </div>
+        <div><span class="btn">Tracken</span></div>
+      </div>
+
+      <div class="fight">
+        <div class="t">13:21<br>18 s</div>
+        <div>
+          <span class="badge b-kill">Kill</span> <span class="who"><span class="anon">gegen Unbekannt #4</span></span> <span class="m">· SKS · 82 m · Kopf</span>
+          <div class="bars"><span>ausgeteilt</span><div class="bar"><i style="width:60%"></i></div><span>144</span><span>kassiert</span><div class="bar in"><i style="width:10%"></i></div><span>17</span></div>
+        </div>
+        <div></div>
+      </div>
+
+      <div class="fight">
+        <div class="t">12:58<br>9 s</div>
+        <div>
+          <span class="badge b-open">überlebt</span> <span class="who"><span class="anon">gegen Unbekannt #2</span></span> <span class="m">· Thompson · 32 m</span>
+          <div class="bars"><span>ausgeteilt</span><div class="bar"><i style="width:0%"></i></div><span>0</span><span>kassiert</span><div class="bar in"><i style="width:7%"></i></div><span>12</span></div>
+        </div>
+        <div></div>
+      </div>
+      <div class="m" style="border-top:1px solid var(--bd);padding-top:8px">Mehr laden · Ein Tod ohne Kampf-Log erscheint als Zeile ohne Balken.</div>
+    </div>
+
+    <div class="stack">
+      <div class="panel">
+        <div class="ttl">Gegner <span>5 · nach letzter Begegnung</span></div>
+        <table class="t">
+          <tr><th>Spieler</th><th class="r">Kills</th><th class="r">Tode</th><th class="r">Schaden</th><th></th></tr>
+          <tr><td><b>Buelo</b><div class="m">zuletzt 13:58 · M4 Shotgun, M16</div></td><td class="r ok">2</td><td class="r dng">2</td><td class="r">412 / 398</td><td class="r"><span class="btn">Tracken</span></td></tr>
+          <tr><td><b>Dresh Fumbledore</b><div class="m">zuletzt 13:44 · Presslufthammer</div></td><td class="r">0</td><td class="r dng">1</td><td class="r">0 / 67</td><td class="r"><span class="btn">Tracken</span></td></tr>
+          <tr><td>Unbekannt #4<div class="m">zuletzt 13:21 · kein Name im Log</div></td><td class="r ok">1</td><td class="r">0</td><td class="r">144 / 17</td><td></td></tr>
+          <tr><td>Unbekannt #2<div class="m">zuletzt 12:58 · Thompson</div></td><td class="r">0</td><td class="r">0</td><td class="r">0 / 12</td><td></td></tr>
+        </table>
+        <div class="m" style="margin-top:8px">Einen Namen kennt die App nur von Spielern, die dich getötet haben. Deren Treffer davor und danach ordnet sie ihnen zu, solange das Spiel ihnen dieselbe Kennung gibt.</div>
+      </div>
+
+      <div class="panel">
+        <div class="ttl">Deine Waffen <span>nach Schaden</span></div>
+        <table class="t">
+          <tr><th>Waffe</th><th class="r">Treffer</th><th class="r">Schaden</th><th class="r">Kopf</th><th class="r">Ø Distanz</th></tr>
+          <tr><td>MP5</td><td class="r">83</td><td class="r">1.020</td><td class="r">22 %</td><td class="r">41 m</td></tr>
+          <tr><td>SKS</td><td class="r">36</td><td class="r">690</td><td class="r">31 %</td><td class="r">78 m</td></tr>
+          <tr><td>M4 Shotgun</td><td class="r">10</td><td class="r">130</td><td class="r">10 %</td><td class="r">7 m</td></tr>
+        </table>
+      </div>
+
+      <div class="panel">
+        <div class="ttl">Wo du triffst und getroffen wirst</div>
+        <div class="zones">
+          <span>Kopf</span><div class="bar"><i style="width:24%"></i></div><span>24 %</span>
+          <span></span><div class="bar in"><i style="width:27%"></i></div><span>27 %</span>
+          <span>Arm / Hand</span><div class="bar"><i style="width:46%"></i></div><span>46 %</span>
+          <span></span><div class="bar in"><i style="width:48%"></i></div><span>48 %</span>
+          <span>Bauch</span><div class="bar"><i style="width:17%"></i></div><span>17 %</span>
+          <span></span><div class="bar in"><i style="width:15%"></i></div><span>15 %</span>
+          <span>Bein</span><div class="bar"><i style="width:13%"></i></div><span>13 %</span>
+          <span></span><div class="bar in"><i style="width:10%"></i></div><span>10 %</span>
+        </div>
+        <div class="m" style="margin-top:8px">Blau: deine Treffer · Rot: Treffer auf dich · Fehlschüsse stehen nicht im Log, eine Trefferquote gibt es deshalb nicht.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="legend">
+    <h2>Zu diesem Mockup</h2>
+    <ul>
+      <li>Alle Namen und Zahlen sind erfunden. Aufbau und Spalten folgen dem echten Kampf-Log (geprüft am 2026-12-11).</li>
+      <li>Quelle ist allein die Datei <code>output_log.txt</code> des Rust-Clients, nur lesend, wie bei „Server erkennen“ (RCP-0037). Keine Eingabe ins Spiel: den Befehl <code>combatlog</code> tippst oder bindest du selbst.</li>
+      <li>„Tracken“ übergibt die SteamID aus der Todesmeldung an „Spieler &amp; Tracker“. Ob das gewünscht ist, ist eine offene Entscheidung.</li>
+    </ul>
+  </div>
+</main>
+</div>
+</body>
+</html>
