@@ -2573,6 +2573,29 @@ nav button .navdot {
   font-variant-numeric: tabular-nums;
   line-height: 1.35;
 }
+/* Kopf und Knöpfe teilen sich die erste Zeile; Hinweis und Balken laufen darunter über die ganze Breite, damit die
+   Balken in jeder Zeile gleich breit sind (die Knopfspalte ist je Zeile verschieden breit) */
+.fight .fmain {
+  display: contents;
+}
+.fight .ft,
+.fight .fhead,
+.fight .fact {
+  grid-row: 1;
+}
+.fight .ft {
+  grid-column: 1;
+}
+.fight .fhead {
+  grid-column: 2;
+}
+.fight .fact {
+  grid-column: 3;
+}
+.fight .fnote,
+.fight .fbars {
+  grid-column: 2 / -1;
+}
 .fhead {
   display: block;
   width: 100%;
