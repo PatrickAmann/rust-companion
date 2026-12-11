@@ -171,8 +171,13 @@ export function parseWhen(raw: unknown, now: number): number | undefined {
 }
 
 /** Wert eines Felds ohne Rücksicht auf Groß- und Kleinschreibung des Schlüssels */
+/** Wert zum ersten der Namen, den es gibt (Vorrang in der Reihenfolge der Namen, Schreibweise egal) */
 function field(o: Record<string, unknown>, ...names: string[]): unknown {
-  for (const [k, v] of Object.entries(o)) if (names.includes(k.toLowerCase())) return v;
+  const entries = Object.entries(o);
+  for (const name of names) {
+    const hit = entries.find(([k]) => k.toLowerCase() === name);
+    if (hit) return hit[1];
+  }
   return undefined;
 }
 
@@ -196,7 +201,7 @@ export function parseMenuData(text: string, now: number): MenuData {
     if (typeof name !== 'string') continue;
     const clean = printable(name, 100);
     if (!clean) continue;
-    const ip = field(o, 'ip', 'address');
+    const ip = field(o, 'address', 'ip');
     // der echte Client schreibt `ConnectionPort`
     const port = field(o, 'connectionport', 'port');
     const addr =

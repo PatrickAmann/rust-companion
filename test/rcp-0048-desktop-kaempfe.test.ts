@@ -1660,11 +1660,16 @@ describe('RCP-0048 Nacharbeit nach Review', () => {
         .all()
         .map((d) => [d.name, d.relayId]),
     ).toEqual([['Gekoppelt', 'r-1']]);
+    // alte verworfene Zeilen meldet die Ansicht nicht
+    expect(s.fights.read().droppedAt).toBeNull();
     // auch die jüngste Verbindung auf einen fremden Server: nichts
-    await s.append(connect(s.time.t - 5000, '192.0.2.77') + death(s.time.t - 1000, 'Wieder fremd'));
+    const droppedAt = s.time.t - 1000;
+    await s.append(connect(s.time.t - 5000, '192.0.2.77') + death(droppedAt, 'Wieder fremd'));
     s.time.t += PENDING_MS + 1000;
     await s.auto.tick();
     expect(s.db.select().from(fightDeaths).all()).toHaveLength(1);
+    // [Review RCP-0050] das Verwerfen ist sichtbar: die Ansicht bekommt den Zeitpunkt
+    expect(s.fights.read()).toMatchObject({ droppedAt, lastLogAt: null });
   });
 
   it('[Fund 3] Serverliste noch nicht da: zurückhalten und zuordnen, sobald sie gelesen ist; bleibt sie aus, verwerfen', async () => {

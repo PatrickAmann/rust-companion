@@ -108,13 +108,15 @@ export const ENV_SOURCES: Record<string, { label: string; category: FightEnvCate
 const ENV_PATTERNS: [RegExp, string, FightEnvCategory][] = [
   [/autoturret/, 'Geschützturm', 'trap'],
   [/guntrap/, 'Selbstschussanlage', 'trap'],
-  [/sam_?site/, 'SAM-Stellung', 'trap'],
+  [/sam_?(?:site|static)/, 'SAM-Stellung', 'trap'],
   [/sentry/, 'Geschütz (Monument)', 'trap'],
   [/bradley/, 'Bradley', 'npc'],
   [/patrol_?heli/, 'Patrouillenhubschrauber', 'npc'],
   [/ch47/, 'Chinook', 'npc'],
   [/scientist/, 'Wissenschaftler', 'npc'],
   [/dweller/, 'Tunnelbewohner', 'npc'],
+  [/bandit_?guard/, 'Wache (Bandit Camp)', 'npc'],
+  [/scarecrow|murderer|zombie/, 'NPC', 'npc'],
   [/(?:^|[._-])npc|npc(?:$|[._-])/, 'NPC', 'npc'],
 ];
 
@@ -149,8 +151,9 @@ export function envSource(token: string): FightSource | undefined {
   const known = ENV_SOURCES[token];
   if (known) return { id: token, ...known };
   // Feuer nennt oft seinen Verursacher im Namen (`fireball_small_shotgun`): nie eine Quelle
-  if (token.includes('fire')) return undefined;
-  for (const [re, label, category] of ENV_PATTERNS) if (re.test(token)) return { id: token, label, category };
+  const lower = token.toLowerCase();
+  if (lower.includes('fire')) return undefined;
+  for (const [re, label, category] of ENV_PATTERNS) if (re.test(lower)) return { id: token, label, category };
   return undefined;
 }
 

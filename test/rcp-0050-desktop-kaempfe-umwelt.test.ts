@@ -225,7 +225,10 @@ describe('RCP-0050 Umweltquellen', () => {
     expect(envSource('patrolhelicopter')).toMatchObject({ label: 'Patrouillenhubschrauber', category: 'npc' });
     expect(envSource('ch47scientists.entity')).toMatchObject({ label: 'Chinook', category: 'npc' });
     expect(envSource('npc_tunneldweller')).toMatchObject({ label: 'Tunnelbewohner', category: 'npc' });
-    expect(envSource('npc_bandit_guard')).toMatchObject({ label: 'NPC', category: 'npc' });
+    expect(envSource('npc_tunnel_x')).toMatchObject({ label: 'NPC', category: 'npc' });
+    expect(envSource('bandit_guard')).toMatchObject({ category: 'npc' });
+    expect(envSource('sam_static')).toMatchObject({ label: 'SAM-Stellung', category: 'trap' });
+    expect(envSource('PatrolHelicopter')).toMatchObject({ category: 'npc' });
     // kein Gegner: Spieler, Bauteile, Tiere, Feuer (auch mit Verursacher im Namen), alles Unbekannte
     for (const t of [
       '',

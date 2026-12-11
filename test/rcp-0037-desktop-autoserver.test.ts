@@ -207,6 +207,13 @@ describe('RCP-0037 menu_data.json', () => {
     });
   });
 
+  it('[Review] beide Feldnamen im selben Eintrag: ConnectionPort und Address gehen vor, egal in welcher Reihenfolge', async () => {
+    const text = JSON.stringify({
+      SavedServers: [{ Name: 'X', Port: 28016, ConnectionPort: 28015, Address: '192.0.2.10', IP: '192.0.2.99' }],
+    });
+    expect(parseMenuData(text, T0).saved).toEqual([{ name: 'X', address: A, lastConnected: undefined }]);
+  });
+
   it('[AK Parser] Zeitpunkt als Sekunden, Millisekunden, .NET-Ticks oder Datumstext; Unglaubwürdiges entfällt', async () => {
     const at = Date.UTC(2026, 11, 9, 20, 0, 0);
     expect(parseWhen(at / 1000, T0)).toBe(at);

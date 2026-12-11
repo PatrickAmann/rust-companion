@@ -763,6 +763,15 @@ export function FightsView(props: {
                 ? ` · letzter Kampf-Log ${ago(data.lastLogAt, now)}`
                 : ' · noch kein Kampf-Log seit dem Start der App'
               : ''}
+            {data?.source === 'reading' && data.droppedAt && data.droppedAt > (data.lastLogAt ?? 0) ? (
+              <>
+                {' · '}
+                <span className="warn" data-testid="fights-dropped">
+                  ● Kampf-Log {ago(data.droppedAt, now)} nicht gezählt: die Verbindung des Spiels gehört zu keinem
+                  gekoppelten Server
+                </span>
+              </>
+            ) : null}
           </div>
         </div>
         <div className="fswitch">

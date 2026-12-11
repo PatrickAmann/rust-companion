@@ -112,3 +112,10 @@ Median auf dem Entwicklungsrechner (Node 25, während andere Tests liefen; `RC_T
 - `timeOfDay` bei Nacht: nur am Probe-Relay gesehen.
 - Kamera-Protokoll Version 2 nur für Premium: Angabe der Quelle, nicht selbst geprüft.
 - Wie schnell ein echter Server die Broadcasts schickt (und damit, wie stark Spieler in Bewegung ausfransen).
+
+## Nachtrag 2026-12-12: Nacharbeit nach Review
+
+- Die gemerkte Darstellung meldet der Hauptprozess sofort (`onChange` in `setView`): eine gleich danach geöffnete Live-Ansicht startete sonst mit dem veralteten Wert und überschrieb die Wahl.
+- `findPlayers` fasst Flecken nur noch bei ähnlicher Entfernung zusammen (Mediane höchstens 12 Stufen oder 20 % auseinander): zwei Spieler hintereinander bekommen je eine Marke.
+- Das Bild wird ohne zusätzliche Kopie auf die Zeichenfläche gelegt; die Legende zeigt den Himmel in der Farbe der Tageszeit des Bildes.
+- Offen: Bei mehr als 64 Flecken (stark verrauschtes Bild) kürzt `findPlayers` vor dem Zusammenfassen; die Zeichenzeit je Bild (gemessen bis etwa 31 ms bei Rauschen) ist nicht weiter gesenkt.

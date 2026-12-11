@@ -2,7 +2,7 @@
 // liest selbst keine Datei: der eine Leser (`rustclient.ts`, `autoserver.ts`) reicht ihm über `feed`, was er bei
 // eingeschalteter Auswertung aus neuen Zeilen gehoben hat. Gespeichert werden Treffer zwischen dem Nutzer und anderen
 // Spielern und die eigenen Tode; Kämpfe, Gegnerliste und Kennzahlen rechnet `read` daraus. Seit RCP-0050 auch Treffer
-// zwischen dem Nutzer und Fallen, Tieren, NPCs und Feuer (Gegner `e:<Bezeichnung>`), dazu Zuweisungen von Hand
+// zwischen dem Nutzer und Fallen, Geschützen und NPCs (Gegner `e:<Bezeichnung>`), dazu Zuweisungen von Hand
 // (`fight_assignments`) und die Belege Kennung ↔ SteamID, die die Todesmeldungen selbst sind.
 //
 // Namen und SteamIDs aus der Todesmeldung sind Angaben über Dritte: sie stehen nur in der Datenbank. Das Modul loggt
@@ -282,6 +282,8 @@ export function createFights(opts: {
   /** Start des Rust-Clients (Zeitstempel der ersten Zeile des Logs) */
   let session: number | undefined;
   let lastLogAt: number | null = null;
+  /** Jüngstes Kampf-Log oder jüngste Todesmeldung, die keinem Server zuzuordnen war und deshalb verworfen wurde */
+  let droppedAt: number | null = null;
   /** „Format nicht erkannt“ steht höchstens einmal je Lauf im Log */
   let warned = false;
   let failing = false;
@@ -318,6 +320,9 @@ export function createFights(opts: {
       .values({ relayId, epoch: at, opponent, nr: max + 1 })
       .run();
   }
+
+  /** Nur so junge verworfene Zeilen meldet die Ansicht */
+  const DROPPED_FRESH_MS = 15 * 60_000;
 
   type NewHit = Omit<HitRow, 'id'>;
 
@@ -485,6 +490,7 @@ export function createFights(opts: {
     }
     const t = now();
     const logBefore = lastLogAt;
+    const droppedBefore = droppedAt;
     // Adresse der jüngsten Verbindung in diesem Durchgang: nur was auf demselben Server geschah, gehört zum aktiven
     let latest = epoch?.address;
     for (const e of entries) if (e.kind === 'connect') latest = e.address;
@@ -536,8 +542,13 @@ export function createFights(opts: {
       }
       const ep = epochOf(e.at);
       const relayId = relayFor(ep);
+      if (!relayId) {
+        // sichtbar machen statt still verwerfen: die Ansicht sagt, dass dieses Log nicht gezählt wurde
+        // nur Frisches: beim Start liest die App auch alte Zeilen einer früheren Verbindung
+        if (e.at > t - DROPPED_FRESH_MS && e.at < t + 120_000) droppedAt = Math.max(droppedAt ?? 0, e.at);
+        continue;
+      }
       if (e.kind === 'hits') lastLogAt = Math.max(lastLogAt ?? 0, e.at);
-      if (!relayId) continue;
       if (e.kind === 'death') {
         if (!usable(e.at)) continue;
         // die eigene SteamID in der Todesmeldung: kein Gegner, und nichts davon wird gespeichert
@@ -565,7 +576,7 @@ export function createFights(opts: {
       // ohne Inhalt: nur dass es geschah
       log('app', 'Kämpfe: Format des Kampf-Logs nicht erkannt');
     }
-    if (deaths.length === 0 && tables.length === 0) return lastLogAt !== logBefore;
+    if (deaths.length === 0 && tables.length === 0) return lastLogAt !== logBefore || droppedAt !== droppedBefore;
 
     let added = 0;
     // gebündelt: ein Durchgang des Lesers, eine Transaktion
@@ -651,7 +662,7 @@ export function createFights(opts: {
       resolveDeaths(tx, from, to);
     });
     if (added > 0) version++;
-    return added > 0 || lastLogAt !== logBefore;
+    return added > 0 || lastLogAt !== logBefore || droppedAt !== droppedBefore;
   }
 
   /** Beginn des Zeitraums; `null`: unbekannt */
@@ -1559,7 +1570,7 @@ export function createFights(opts: {
           ? Math.max(1, Math.min(FIGHTS_LIMIT_MAX, q.limit))
           : FIGHTS_LIMIT;
       const active = opts.active();
-      const rest = { source: sourceOf(), lastLogAt, stored: counts() };
+      const rest = { source: sourceOf(), lastLogAt, droppedAt, stored: counts() };
       if (!active) {
         return {
           server: null,
@@ -1649,6 +1660,7 @@ export function createFights(opts: {
         version++;
         cache.clear();
         lastLogAt = null;
+        droppedAt = null;
         notify();
         return { ok: true, text: 'Kampf-Daten gelöscht.' };
       } catch (e) {

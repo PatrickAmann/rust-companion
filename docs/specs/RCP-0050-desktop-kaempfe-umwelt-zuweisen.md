@@ -123,3 +123,19 @@ Das ersetzt Abschnitt A, Festlegung 2 und die Punkte zu Tieren, Feuer und „Son
 - Bestand: Treffer von Tieren und Feuer, die vor dieser Änderung gespeichert wurden, bleiben in `fight_hits` liegen, erscheinen aber nicht mehr (beim Lesen übersprungen); „Kampf-Daten löschen“ und die Aufbewahrung räumen sie ab.
 - Unverändert: `You died: killed by entity` bleibt ein Tod unter „Umwelt“ (das Spiel nennt die Quelle nicht; steht ein passender Kampf mit einer Falle oder einem NPC daneben, wird er zugeordnet). Darunter fällt auch ein Tod durch ein Tier, falls das Spiel ihn so meldet (nicht geprüft).
 - Probe-Modus: `probe('fight', 'env')` schreibt Geschützturm, Wissenschaftler (Bradley), einen Wolf (zählt nicht), ein Bauteil und einen unbekannten Spieler.
+
+## Nachtrag 2026-12-12: Nacharbeit nach Review
+
+Behoben:
+
+- **Verworfene Kampf-Logs sind sichtbar.** Lässt sich die Verbindung des Clients keinem gekoppelten Server zuordnen, verwarf die App Kampf-Logs und Todesmeldungen still, und der Kopf der Ansicht zeigte trotzdem „letzter Kampf-Log vor …“. Jetzt zählt `lastLogAt` nur zugeordnete Logs; `FightsState.droppedAt` trägt den Zeitpunkt der jüngsten verworfenen Zeile (nur, wenn sie beim Lesen höchstens 15 min alt war), und die Ansicht sagt „Kampf-Log … nicht gezählt: die Verbindung des Spiels gehört zu keinem gekoppelten Server“.
+- `parseMenuData`: bei mehreren passenden Feldnamen im selben Eintrag gilt der Vorrang der Namen (`ConnectionPort` vor `Port`, `Address` vor `IP`), nicht die Reihenfolge im JSON.
+- Muster der Umweltquellen ohne Rücksicht auf Groß-/Kleinschreibung; zusätzlich `sam_static`, `bandit_guard`, `scarecrow`, `murderer`, `zombie` (weiter nicht am Log belegt).
+
+Offen geblieben (bekannt, nicht behoben):
+
+- **Gemerkte Verbindung ohne Server:** Eine Verbindung, die beim ersten Lesen keinem Server zuzuordnen war, steht mit `relay: null` in `desktopFights.log`. Liegt ihre `Connecting:`-Zeile nach einem Neustart außerhalb des gelesenen Ausschnitts (Log über 4 MiB), bleibt sie bis zur nächsten Verbindung des Clients ohne Server. Seit dieser Nacharbeit sagt die Ansicht das wenigstens.
+- **Zuweisung von Hand gilt sofort im ganzen Wipe** für die Kennung, auch über Verbindungen hinweg (Festlegung 7/8); die Oberfläche nennt die Zahl der betroffenen Kämpfe beim Zuweisen nicht.
+- **Aufheben an einem ausgesetzten Kampf** löscht alle Zuweisungen der Kennung, auch die eines anderen Abschnitts (Festlegung 8).
+- **Verweis auf einen bekannten Gegner** (`fight_assignments.ref_id`) kann die zugehörige Todesmeldung überleben (Aufbewahrung); „Tracken“ an so einer Zeile lehnt dann ab.
+- **Wipe-Zeit** lernt die App nur für den aktiven, verbundenen Server; bis dahin gelten Zuweisungen des alten Wipes weiter.

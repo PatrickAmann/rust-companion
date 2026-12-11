@@ -325,7 +325,7 @@ export const fightHits = sqliteTable(
     epoch: integer('epoch').notNull(),
     /**
      * Kennung des Gegners ohne `player_`; leer bei einem Schuss „durch Deckung“ ohne Ziel; seit RCP-0050 `e:<Bezeichnung
-     * des Spiels>` für Fallen, Tiere, NPCs und Feuer
+     * des Spiels>` für Fallen, Geschütze und NPCs (früher auch Tiere und Feuer; die zählt die App nicht mehr)
      */
     opponent: text('opponent').notNull(),
     /** `true`: der Nutzer hat getroffen, `false`: er wurde getroffen */

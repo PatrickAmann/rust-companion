@@ -65,7 +65,7 @@ export type RustDirPickResult =
 export type FightsPeriod = 'wipe' | 'today' | 'session';
 export const FIGHTS_PERIODS: readonly FightsPeriod[] = ['wipe', 'today', 'session'];
 
-/** Umschalter der Ansicht „Kämpfe“ (RCP-0050): andere Spieler, Fallen/Tiere/NPCs/Feuer, beides */
+/** Umschalter der Ansicht „Kämpfe“ (RCP-0050): andere Spieler, Fallen/Geschütze/NPCs, beides */
 export type FightsScope = 'players' | 'env' | 'all';
 export const FIGHTS_SCOPES: readonly FightsScope[] = ['players', 'env', 'all'];
 
@@ -231,6 +231,11 @@ export interface FightsState {
   source: 'off' | 'no-folder' | 'no-log' | 'no-menu' | 'reading';
   /** Zeitstempel des letzten gelesenen Kampf-Logs seit dem Start der App; `null`: noch keines */
   lastLogAt: number | null;
+  /**
+   * Zeitstempel des letzten Kampf-Logs (oder der letzten Todesmeldung) seit dem Start der App, das die App verworfen
+   * hat, weil die Verbindung des Clients keinem gekoppelten Server zuzuordnen war; `null`: keines
+   */
+  droppedAt: number | null;
   period: FightsPeriod;
   /** Beginn des Zeitraums; `null`: unbekannt (Wipe-Zeit oder Start des Clients nicht bekannt) */
   from: number | null;
