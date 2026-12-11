@@ -103,8 +103,9 @@ function address(ip: string, port: string | number): Address | undefined {
 export function parseConnecting(line: string): Address | undefined {
   const body = splitStamp(line)?.text ?? line;
   if (!body.includes('Connecting: ')) return undefined;
-  // Am echten Log (2026-12-11) folgt die Art der Verbindung in Klammern: `Connecting: <ip>:<port> (Raknet)`
-  const m = /^\s*Connecting: (\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})(?: \([A-Z][A-Za-z0-9]{1,23}\))?\s*$/.exec(body);
+  // Am echten Log (2026-12-11) folgt die Art der Verbindung in Klammern: `Connecting: <ip>:<port> (Raknet)`. Jeder
+  // kurze Zusatz in Klammern am Zeilenende gilt (entscheidend ist die Adresse davor); mehr Text dahinter nicht.
+  const m = /^\s*Connecting: (\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})(?: \([A-Za-z][A-Za-z0-9 _-]{1,23}\))?\s*$/.exec(body);
   return m ? address(m[1]!, m[2]!) : undefined;
 }
 
@@ -267,6 +268,8 @@ export async function checkRustDir(
   return { ok: true, dir: clean };
 }
 
+/** Frist je Dateizugriff der Suche nach dem Rust-Ordner */
+export const SEARCH_STAT_MS = 2_000;
 /** Laufwerke, auf denen die App Steam an den üblichen Stellen sucht */
 const DRIVES = 'CDEFGHIJKLMNOPQRSTUVWXYZ';
 /** Übliche Orte von Steam und seinen Bibliotheken auf einem Laufwerk (ohne Registry) */
@@ -280,7 +283,31 @@ const STEAM_PLACES = ['Steam', 'SteamLibrary', 'Program Files (x86)\\Steam', 'Pr
  * `\\Program Files\\Steam`): je Stelle ein `stat`, kein Durchsuchen von Ordnern, keine Registry. Unter anderen
  * Systemen gibt es keine Suche. Pfade, die nicht auf einem Laufwerk liegen (UNC), werden nie angefasst.
  */
-export async function findRustDir(files: ClientFiles, e: ClientEnv): Promise<string | undefined> {
+export async function findRustDir(
+  input: ClientFiles,
+  e: ClientEnv,
+  statMs = SEARCH_STAT_MS,
+): Promise<string | undefined> {
+  // Ein getrenntes Netzlaufwerk mit Laufwerksbuchstaben kann einen Zugriff lange aufhalten: jeder Zugriff der Suche
+  // hat eine Frist; läuft sie ab, gilt die Stelle als nicht vorhanden (der Zugriff selbst lässt sich nicht abbrechen).
+  const limited = <T>(p: Promise<T | undefined>): Promise<T | undefined> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(undefined), statMs);
+      p.then(
+        (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        () => {
+          clearTimeout(timer);
+          resolve(undefined);
+        },
+      );
+    });
+  const files: ClientFiles = {
+    stat: (file) => limited(input.stat(file)),
+    read: (file, from, length) => limited(input.read(file, from, length)),
+  };
   const forced = e.env.RC_DESKTOP_RUST_DIR?.trim();
   // auch der erzwungene Ordner nur lokal (kein UNC); `isRustDir` prüft das ebenfalls, hier steht es ausdrücklich
   if (forced)
@@ -410,7 +437,20 @@ interface TailState {
   table?: { at: number; cols: CombatColumns; rows: number };
   /** Zeitstempel der ersten Zeile der Datei; `null`: nachgesehen, keiner da */
   startedAt?: number | null;
+  /** Der Leser hat am Anfang der Datei begonnen (nicht mitten in einem sehr langen Log) */
+  fromStart: boolean;
+  /** Jüngster angenommener Zeitstempel einer Zeile */
+  lastStamp?: number;
+  /** Zeilen, deren Zeitstempel vor `lastStamp` zurückspringt: der letzte und wie viele in Folge (nie verändert) */
+  back?: { at: number; n: number };
 }
+
+/** So weit darf der Zeitstempel einer Zeile vor dem der vorigen liegen (Zeilen verschiedener Threads) */
+export const STAMP_BACK_MS = 5_000;
+/** So weit darf er vor der Uhr des PCs liegen */
+export const STAMP_AHEAD_MS = 120_000;
+/** Nach so vielen Zeilen in Folge mit zurückgesprungener, unter sich stimmiger Zeit gilt die neue Zeit (Uhr gestellt) */
+export const STAMP_RESYNC = 3;
 
 const EMPTY = Buffer.alloc(0);
 const freshTail = (): TailState => ({
@@ -421,6 +461,7 @@ const freshTail = (): TailState => ({
   probe: EMPTY,
   carry: EMPTY,
   skipping: false,
+  fromStart: true,
 });
 
 interface Found {
@@ -437,8 +478,34 @@ interface Found {
  * Der eine Leser bedient beide Abnehmer (RCP-0048): die Server-Erkennung (`connects`) und, nur solange
  * `opts.entries()` `true` liefert, die Ansicht „Kämpfe“ (`entries`). Die Datei wird nie doppelt gelesen.
  */
-export function createLogTail(files: ClientFiles, file: string, opts: { entries?: () => boolean } = {}): LogTail {
+export function createLogTail(
+  files: ClientFiles,
+  file: string,
+  opts: { entries?: () => boolean; now?: () => number } = {},
+): LogTail {
   let st = freshTail();
+  const clock = opts.now ?? Date.now;
+
+  /**
+   * Ist der Zeitstempel einer Zeile glaubhaft? Text, den ein Server in die Konsole schreibt, kann Zeilen enthalten,
+   * die wie gestempelte Zeilen des Clients aussehen. Ganz verhindern lässt sich das nicht; angenommen wird aber nur,
+   * was zur Uhr des PCs und zur vorigen Zeile passt: nicht in der Zukunft, nicht mehr als wenige Sekunden zurück.
+   * Springt die Zeit dauerhaft zurück (Uhr gestellt), gilt sie nach drei stimmigen Zeilen in Folge wieder.
+   */
+  function plausible(at: number): boolean {
+    if (at > clock() + STAMP_AHEAD_MS) return false;
+    if (st.lastStamp !== undefined && at < st.lastStamp - STAMP_BACK_MS) {
+      const b = st.back;
+      st.back = b && at >= b.at - STAMP_BACK_MS ? { at: Math.max(at, b.at), n: b.n + 1 } : { at, n: 1 };
+      if (st.back.n < STAMP_RESYNC) return false;
+      st.lastStamp = st.back.at;
+      st.back = undefined;
+      return true;
+    }
+    st.back = undefined;
+    st.lastStamp = Math.max(st.lastStamp ?? at, at);
+    return true;
+  }
 
   /** Todesmeldung, Kopf- und Datenzeilen des Kampf-Logs aus einer Zeile (nur bei eingeschalteter Auswertung) */
   function scan(line: string, out: Found): void {
@@ -463,6 +530,9 @@ export function createLogTail(files: ClientFiles, file: string, opts: { entries?
     }
     st.table = undefined;
     out.open = undefined;
+    if (!plausible(stamped.at)) return;
+    // erste Zeile der Datei ohne Zeitstempel: ersatzweise beginnt die Sitzung mit der ersten gestempelten Zeile
+    if (st.startedAt === null && st.fromStart) st.startedAt = stamped.at;
     const death = parseDeath(stamped.text);
     if (death) return void entries.push({ kind: 'death', at: stamped.at, death });
     if (!looksLikeCombatHeader(stamped.text)) return;
@@ -487,7 +557,9 @@ export function createLogTail(files: ClientFiles, file: string, opts: { entries?
           // eine Verbindung trennt die Verbindungen des Clients (auch ohne Zeitstempel, älteres Format)
           st.table = undefined;
           out.open = undefined;
-          out.entries.push({ kind: 'connect', at: splitStamp(line)?.at, address: found });
+          const at = splitStamp(line)?.at;
+          // mit unglaubhaftem Zeitstempel zählt die Zeile für die Kämpfe nicht (die Erkennung prüft die Adresse selbst)
+          if (at === undefined || plausible(at)) out.entries.push({ kind: 'connect', at, address: found });
         } else if (out.entries) scan(line, out);
       } else if (out.entries) {
         // eine überlange Zeile beendet ein offenes Kampf-Log
@@ -532,13 +604,20 @@ export function createLogTail(files: ClientFiles, file: string, opts: { entries?
         // sehr langes Log: nur das Ende; die angeschnittene erste Zeile zählt nicht
         st.offset = s.size - TAIL_MAX_BYTES;
         st.skipping = true;
+        st.fromStart = false;
       }
       const collect = opts.entries?.() === true;
       if (collect && st.startedAt === undefined) {
         // Start des Clients: Zeitstempel der ersten Zeile der Datei (ein kleiner Lesezugriff je Datei)
         const head = await files.read(file, 0, Math.min(STARTED_PROBE, s.size));
         if (!head) return fail();
-        st.startedAt = splitStamp(head.toString('utf8'))?.at ?? null;
+        const text = head.toString('utf8');
+        const nl = text.indexOf('\n');
+        // erst wenn die erste Zeile vollständig da ist (sonst sieht der nächste Durchgang noch einmal nach)
+        if (nl >= 0 || head.length >= STARTED_PROBE) {
+          const at = splitStamp(nl >= 0 ? text.slice(0, nl) : text)?.at;
+          st.startedAt = at !== undefined && at <= clock() + STAMP_AHEAD_MS ? at : null;
+        }
       }
       const found: Found = { connects: [], entries: collect ? [] : undefined };
       const end = Math.min(s.size, st.offset + TAIL_MAX_BYTES);

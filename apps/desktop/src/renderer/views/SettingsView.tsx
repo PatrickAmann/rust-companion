@@ -741,7 +741,9 @@ export function SettingsView(props: {
               <div className="m" data-testid="unlink-note">
                 Entfernen löscht Token, Zugangsdaten und Türcodes von diesem PC und meldet den Push-Empfang bei
                 Facepunch ab. Server, Geräte, Protokoll, Statistik, Marker, Basen, Kameralisten und der
-                Battlemetrics-Token bleiben auf diesem PC. Auch ein hinterlegter Steam-Schlüssel bleibt.
+                Battlemetrics-Token bleiben auf diesem PC. Auch ein hinterlegter Steam-Schlüssel bleibt, ebenso die
+                Kampf-Daten aus dem Log des Rust-Clients (Tode mit Name und SteamID der Gegner, Treffer); die löschst du
+                unten unter „Rust-Client auf diesem PC“.
               </div>
             </>
           ) : (

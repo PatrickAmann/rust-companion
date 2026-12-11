@@ -21,6 +21,11 @@ export function splitStamp(line: string): { at: number; text: string } | undefin
   if (z < 0 || z > 30 || !line.startsWith('0x', z + 2)) return undefined;
   const bar = line.indexOf('|', z + 4);
   if (bar < 0 || bar - z > 20) return undefined;
+  // der Thread-Teil ist `0x` und 1 bis 16 Hex-Ziffern, nichts sonst
+  for (let i = z + 4; i < bar; i++) {
+    const c = line.charCodeAt(i);
+    if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70))) return undefined;
+  }
   const at = Date.parse(line.slice(0, z + 1));
   if (!Number.isFinite(at)) return undefined;
   return { at, text: line.slice(bar + 1) };
@@ -35,6 +40,10 @@ export interface DeathLine {
 }
 
 const DIED = 'You died: ';
+/** Name eines Spielers, dessen Name im Log leer oder unsichtbar ist */
+export const NO_NAME = 'Unbekannt';
+/** Jede Ziffernfolge, die eine SteamID64 sein kann (auch in längeren Ziffernfolgen) */
+const STEAM_ID_ANY = /7656119\d{10}/g;
 const KILLED_BY = 'killed by ';
 
 /**
@@ -49,11 +58,12 @@ export function parseDeath(text: string): DeathLine | undefined {
     const open = rest.lastIndexOf(' (');
     const id = open < 0 ? '' : rest.slice(open + 2, -1);
     if (open > KILLED_BY.length - 1 && /^7656119\d{10}$/.test(id)) {
-      const name = printable(rest.slice(KILLED_BY.length, open), NAME_MAX);
-      if (name) return { name, steamId: id };
+      // ein leerer oder unsichtbarer Name ändert nichts daran, dass es ein Spieler war
+      return { name: printable(rest.slice(KILLED_BY.length, open), NAME_MAX) || NO_NAME, steamId: id };
     }
   }
-  const cause = printable(rest, CAUSE_MAX);
+  // eine SteamID64 in einer unbekannten Fassung bleibt nie im Text stehen: `cause` geht an die Oberfläche
+  const cause = printable(rest.replace(STEAM_ID_ANY, ' '), CAUSE_MAX);
   return cause ? { cause } : undefined;
 }
 

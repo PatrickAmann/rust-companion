@@ -102,6 +102,9 @@ describe('RCP-0037 Logzeilen', () => {
     expect(parseConnecting('2026-12-11T13:58:12.931Z|0x6d4c|Connecting: 192.0.2.10:28015 (Raknet)')).toEqual(A);
     expect(parseConnecting('Connecting: 192.0.2.10:28015 (Raknet)\r')).toEqual(A);
     expect(parseConnecting('Connecting: 192.0.2.10:28015 (Raknet) und mehr')).toBeUndefined();
+    // RCP-0048 Nacharbeit: jeder kurze Zusatz in Klammern am Zeilenende gilt, entscheidend ist die Adresse davor
+    expect(parseConnecting('Connecting: 192.0.2.10:28015 (retry)')).toEqual(A);
+    expect(parseConnecting('Connecting: 192.0.2.10:28015 (Steam Networking)')).toEqual(A);
     expect(parseConnecting('  Connecting: 192.0.2.010:1 ')).toEqual({ ip: '192.0.2.10', port: 1 });
   });
 
@@ -113,7 +116,10 @@ describe('RCP-0037 Logzeilen', () => {
       'Connecting: 192.0.2.10:70000',
       'Connecting: 192.0.2.999:28015',
       'Connecting: beispiel.invalid:28015',
-      'Connecting: 192.0.2.10:28015 (retry)',
+      'Connecting: 192.0.2.10:28015 (retry) und mehr',
+      'Connecting: 192.0.2.10:28015 (1)',
+      'Connecting: 192.0.2.10:28015 (ein viel zu langer Zusatz in Klammern)',
+      'Connecting: 192.0.2.10:28015 retry',
       'Reconnecting: 192.0.2.10:28015',
       '[chat] Erfundener Spieler: Connecting: 192.0.2.10:28015',
       'connecting: 192.0.2.10:28015',

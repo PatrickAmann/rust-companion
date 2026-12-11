@@ -28,6 +28,19 @@ const AREAS: Record<string, string> = {
   generic: 'Körper',
 };
 
+/**
+ * Todesmeldungen ohne Spieler (`You died: <Text>`), soweit am echten Log belegt (2026-12-11: genau diese eine).
+ * Alles andere bleibt der Text des Spiels.
+ */
+const CAUSES: Record<string, string> = {
+  'killed by GunTrap': 'Selbstschussanlage (Shotgun Trap)',
+};
+
+/** Lesbare Todesart; unbekannte Texte unverändert */
+export function causeLabel(raw: string): string {
+  return CAUSES[raw] ?? raw;
+}
+
 const NONE = 'N/A';
 
 /** Technischer Name ohne `.entity`, mit Leerzeichen statt `_` und `.` */

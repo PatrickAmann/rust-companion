@@ -154,9 +154,10 @@ export interface FightsState {
   relayId: string | null;
   /**
    * Quelle: `off` Auswertung aus, `no-folder` Rust-Ordner nicht gefunden, `no-log` keine `output_log.txt`,
-   * `reading` die App liest das Log mit
+   * `no-menu` die Erkennung ist an, aber die Serverliste des Clients fehlt (Kämpfe lassen sich keinem Server
+   * zuordnen und werden verworfen), `reading` die App liest das Log mit
    */
-  source: 'off' | 'no-folder' | 'no-log' | 'reading';
+  source: 'off' | 'no-folder' | 'no-log' | 'no-menu' | 'reading';
   /** Zeitstempel des letzten gelesenen Kampf-Logs seit dem Start der App; `null`: noch keines */
   lastLogAt: number | null;
   period: FightsPeriod;

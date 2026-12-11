@@ -11,7 +11,7 @@ import type {
   FightSummary,
   FightZoneId,
 } from '../../shared/api.js';
-import { ammoLabel, areaLabel, weaponLabel, ZONE_LABELS } from '../../shared/fights.js';
+import { ammoLabel, areaLabel, causeLabel, weaponLabel, ZONE_LABELS } from '../../shared/fights.js';
 import { onChangedReload } from '../changed.js';
 import { CLOCK, NUMBER, Skel, SkelLines, STAMP, type Notice as NoticeData, Notice } from '../ui.js';
 
@@ -114,7 +114,7 @@ function FightRow(props: {
 }) {
   const f = props.fight;
   const bar = (v: number) => `${props.max <= 0 ? 0 : Math.min(100, Math.round((v / props.max) * 100))}%`;
-  const title = f.opponent ? `gegen ${f.opponent}` : f.cause ? `Tod: ${f.cause}` : 'ohne Gegner';
+  const title = f.opponent ? `gegen ${f.opponent}` : f.cause ? `Tod: ${causeLabel(f.cause)}` : 'ohne Gegner';
   return (
     <div className="fight" data-testid="fight" data-id={f.id}>
       <div className="ft">
@@ -340,13 +340,19 @@ export function FightsView(props: {
           ? 'Auswertung ist aus'
           : data.source === 'no-folder'
             ? 'Rust-Ordner nicht gefunden'
-            : 'noch kein Log des Spiels (entsteht beim Start von Rust)'}
+            : data.source === 'no-menu'
+              ? 'Serverliste des Rust-Clients fehlt: Kämpfe lassen sich keinem Server zuordnen'
+              : 'noch kein Log des Spiels (entsteht beim Start von Rust)'}
       </span>
       {data.source !== 'no-log' ? (
         <>
           {' · '}
           <button type="button" className="link inline" data-testid="fights-settings" onClick={props.goSettings}>
-            {data.source === 'off' ? 'In den Einstellungen einschalten' : 'Ordner in den Einstellungen wählen'}
+            {data.source === 'off'
+              ? 'In den Einstellungen einschalten'
+              : data.source === 'no-menu'
+                ? 'Einstellungen (Erkennung)'
+                : 'Ordner in den Einstellungen wählen'}
           </button>
         </>
       ) : null}

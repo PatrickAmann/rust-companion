@@ -332,14 +332,15 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
   // `fightTrack` hinaus (Klick auf „Tracken“), und nur an das Hauptfenster. Inhalt und Zugehörigkeit prüft `fights.ts`.
   const fights = deps.fights;
   if (fights) {
-    ipc.handle(
-      CHANNELS.fights,
-      guard((query) => fights.read(query)),
-    );
-    ipc.handle(
-      CHANNELS.fightHits,
-      guard((id, period) => fights.hits(id, period)),
-    );
+    // die Minimap braucht nichts davon: auch der Stand (Namen anderer Spieler) geht nur an das Hauptfenster
+    ipc.handle(CHANNELS.fights, (event: unknown, query: unknown) => {
+      if (!deps.trusted(event) || deps.viewer(event) !== 'main') throw new Error('Aufruf nicht erlaubt');
+      return fights.read(query);
+    });
+    ipc.handle(CHANNELS.fightHits, (event: unknown, id: unknown, period: unknown) => {
+      if (!deps.trusted(event) || deps.viewer(event) !== 'main') throw new Error('Aufruf nicht erlaubt');
+      return fights.hits(id, period);
+    });
     ipc.handle(CHANNELS.fightTrack, (event: unknown, key: unknown) => {
       if (!deps.trusted(event)) throw new Error('Aufruf nicht erlaubt');
       if (deps.viewer(event) !== 'main') return { ok: false as const, text: 'Nur im Hauptfenster.' };

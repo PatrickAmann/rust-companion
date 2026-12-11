@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createAutoServer, SEARCH_RETRY_MS } from '../apps/desktop/src/main/autoserver.js';
+import { createAutoServer, PENDING_MS, SEARCH_RETRY_MS } from '../apps/desktop/src/main/autoserver.js';
 import { registerBridge, type BridgeDeps } from '../apps/desktop/src/main/bridge.js';
 import {
   looksLikeCombatHeader,
@@ -28,12 +28,13 @@ import {
   createLogTail,
   findRustDir,
   parseConnecting,
+  TAIL_MAX_BYTES,
   type ClientFiles,
   type LogEntry,
 } from '../apps/desktop/src/main/rustclient.js';
 import { createStore } from '../apps/desktop/src/main/settings.js';
 import { CHANNELS } from '../apps/desktop/src/shared/api.js';
-import { ammoLabel, areaLabel, weaponLabel, zoneOf } from '../apps/desktop/src/shared/fights.js';
+import { ammoLabel, areaLabel, causeLabel, weaponLabel, zoneOf } from '../apps/desktop/src/shared/fights.js';
 import { openDb } from '../packages/core/src/db/index.js';
 import {
   fightDeaths,
@@ -310,7 +311,7 @@ describe('RCP-0048 Zeilen des Logs', () => {
 describe('RCP-0048 Leser des Logs', () => {
   const FILE = '/t/rust/output_log.txt';
   const entries = async (fs: ReturnType<typeof memFiles>, on = true) => {
-    const tail = createLogTail(fs.port, FILE, { entries: () => on });
+    const tail = createLogTail(fs.port, FILE, { entries: () => on, now: () => T0 + 3_600_000 });
     return { tail, read: await tail.poll() };
   };
 
@@ -1430,7 +1431,7 @@ describe('RCP-0048 Probe-Log', () => {
     const probe = createFakeRustLog();
     const now = T0 + 600_000;
     fs.put(FILE, probe.lines('start', now) + probe.lines('death', now) + probe.lines('log', now + 7000));
-    const read = await createLogTail(fs.port, FILE, { entries: () => true }).poll();
+    const read = await createLogTail(fs.port, FILE, { entries: () => true, now: () => now + 8000 }).poll();
     expect(read!.entries!.map((e) => e.kind)).toEqual(['connect', 'death', 'hits']);
     const hits = read!.entries![2] as Extract<LogEntry, { kind: 'hits' }>;
     expect(hits.rows).toHaveLength(9);
@@ -1454,5 +1455,464 @@ describe('RCP-0048 Probe-Log', () => {
       ['Unbekannt #1', 1, false, 0],
     ]);
     expect(state.totals).toMatchObject({ kills: 1, deaths: 1, hitsOut: 4, hitsIn: 3 });
+  });
+});
+
+describe('RCP-0048 Nacharbeit nach Review', () => {
+  const FILE = '/t/rust/output_log.txt';
+  const CLOCK = T0 + 3_600_000;
+  const tailOf = (fs: ReturnType<typeof memFiles>, clock = CLOCK) =>
+    createLogTail(fs.port, FILE, { entries: () => true, now: () => clock });
+
+  it('[Fund 1] die SteamID gelangt nie über `cause` oder einen leeren Namen an die Oberfläche', async () => {
+    // leerer oder unsichtbarer Name: trotzdem ein Spieler
+    expect(parseDeath(`You died: killed by  (${ENEMY})`)).toEqual({ name: 'Unbekannt', steamId: ENEMY });
+    expect(parseDeath(`You died: killed by \u200b\u0007 (${ENEMY})`)).toEqual({ name: 'Unbekannt', steamId: ENEMY });
+    // unbekannte Fassungen mit einer SteamID: die Ziffernfolge steht nie im Text
+    for (const text of [
+      `You died: killed by X [${ENEMY}]`,
+      `You died: ${ENEMY}`,
+      `You died: slain by X (${ENEMY}) today`,
+      `You died: killed by X (99${ENEMY}99)`,
+    ]) {
+      expect(JSON.stringify(parseDeath(text)) ?? '', text).not.toContain(ENEMY);
+    }
+    expect(parseDeath(`You died: ${ENEMY}`)).toBeUndefined();
+    const s = setup();
+    await s.append(
+      death(T0 + 60_000, '\u200b', '76561190000000055') +
+        `${stamp(T0 + 120_000)}You died: slain by X [${OTHER}]\n` +
+        death(T0 + 180_000),
+    );
+    const state = JSON.stringify(s.fights.read());
+    expect(state).toContain('Unbekannt');
+    for (const id of [ENEMY, OTHER, '76561190000000055']) expect(state).not.toContain(id);
+    const stored = s.db.select().from(fightDeaths).all();
+    expect(stored.map((d) => d.cause)).toEqual([null, 'slain by X [ ]', null]);
+  });
+
+  it('[Fund 1] der Stand und die Treffer gehen nur an das Hauptfenster, nicht an die Minimap', () => {
+    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+    const calls: string[] = [];
+    let viewer = 'minimap';
+    registerBridge({ handle: (channel, listener) => void handlers.set(channel, listener) }, {
+      autoServer: {} as never,
+      fights: {
+        read: () => (calls.push('read'), { fights: [] }),
+        hits: () => (calls.push('hits'), null),
+        trackInput: () => ({ ok: false, text: '' }),
+        clear: () => ({ ok: true }),
+      } as never,
+      update: {} as never,
+      viewer: () => viewer,
+      trusted: () => true,
+    } as unknown as BridgeDeps);
+    expect(() => handlers.get(CHANNELS.fights)!({}, {})).toThrow('Aufruf nicht erlaubt');
+    expect(() => handlers.get(CHANNELS.fightHits)!({}, 'h1', 'wipe')).toThrow('Aufruf nicht erlaubt');
+    expect(calls).toEqual([]);
+    viewer = 'main';
+    handlers.get(CHANNELS.fights)!({}, {});
+    handlers.get(CHANNELS.fightHits)!({}, 'h1', 'wipe');
+    expect(calls).toEqual(['read', 'hits']);
+  });
+
+  it('[Fund 2] Log über 4 MiB und Neustart der App: dieselbe Verbindung, derselbe Gegner, der Tod zählt einmal', async () => {
+    const at = T0 + 600_000;
+    const s = setup();
+    await s.append(
+      death(at) +
+        combatlog(at + 20_000, [
+          [22, 'you', E, 'mp5.entity', 'arm', 100, 80],
+          [20.1, E, 'you', 'sks.entity', 'arm', 30, 0, 'killed'],
+        ]),
+    );
+    expect(s.fights.read().fights.map((f) => [f.opponent, f.named, f.death])).toEqual([['Buelo', 'death', true]]);
+    // das Log wächst über 4 MiB; die `Connecting:`-Zeile und der Tod liegen danach vor dem gelesenen Ausschnitt
+    const filler = `${stamp(at + 30_000)}${'x'.repeat(200)}\n`.repeat(Math.ceil(TAIL_MAX_BYTES / 230) + 10);
+    s.fs.append(
+      s.LOG,
+      filler +
+        combatlog(at + 120_000, [
+          // noch einmal der tödliche Treffer (überlappendes Kampf-Log) und ein neuer Treffer danach
+          [120.1, E, 'you', 'sks.entity', 'arm', 30, 0, 'killed'],
+          [10, 'you', E, 'mp5.entity', 'head', 80, 40],
+        ]),
+    );
+    const again = s.create();
+    await again.auto.tick();
+    const state = again.fights.read();
+    expect(state.fights.map((f) => [f.opponent, f.named, f.death, f.hitsOut + f.hitsIn])).toEqual([
+      ['Buelo', 'earlier', false, 1],
+      ['Buelo', 'death', true, 2],
+    ]);
+    expect(state.totals).toMatchObject({ deaths: 1, hitsOut: 2, hitsIn: 1 });
+    expect(state.opponents).toHaveLength(1);
+    // eine Verbindung, eine Nummer; gemerkt ist der Beginn der Verbindung, keine Adresse
+    expect(
+      new Set(
+        s.db
+          .select()
+          .from(fightHits)
+          .all()
+          .map((h) => h.epoch),
+      ),
+    ).toEqual(new Set([T0 + 1000]));
+    const memo = JSON.stringify(s.store.read('desktopFights', null));
+    expect(memo).toContain(String(T0 + 1000));
+    expect(memo).not.toContain('192.0.2');
+  });
+
+  it('[Fund 2/5] ein allein stehender Tod zählt nicht zusätzlich, wenn ein Kampf mit tödlichem Treffer daneben steht', async () => {
+    const s = setup();
+    const at = s.time.t - 600_000;
+    const hit = (t: number, epoch: number, opponent: string) => ({
+      relayId: 'r-1',
+      at: t,
+      epoch,
+      opponent,
+      out: false,
+      weapon: 'sks.entity',
+      ammo: '',
+      area: 'arm',
+      distance: null,
+      oldHp: 30,
+      newHp: 0,
+      info: 'killed',
+    });
+    // Tod und tödlicher Treffer mit verschieden erkannter Verbindung: eindeutig, also ein Kampf mit Namen
+    s.db.insert(fightDeaths).values({ relayId: 'r-1', at, epoch: 1, name: 'Buelo', steamId: ENEMY }).run();
+    s.db
+      .insert(fightHits)
+      .values(hit(at + 400, 2, '5'))
+      .run();
+    // zwei Tode binnen 5 s mit zwei tödlichen Treffern: nicht zuzuordnen, aber es bleiben zwei Tode (nicht vier)
+    s.db
+      .insert(fightDeaths)
+      .values([
+        { relayId: 'r-1', at: at + 60_000, epoch: 2, name: 'Erster', steamId: OTHER },
+        { relayId: 'r-1', at: at + 62_000, epoch: 2, name: 'Zweiter', steamId: '76561190000000055' },
+      ])
+      .run();
+    s.db
+      .insert(fightHits)
+      .values([hit(at + 60_300, 2, '6'), hit(at + 61_900, 2, '7')])
+      .run();
+    const state = s.create().fights.read();
+    expect(state.totals).toMatchObject({ deaths: 3, deathsNamed: 3 });
+    expect(state.fights.map((f) => [f.opponent, f.death, f.hasHits])).toEqual([
+      ['Zweiter', true, false],
+      ['Unbekannt', true, true],
+      ['Unbekannt', true, true],
+      ['Erster', true, false],
+      ['Buelo', true, true],
+    ]);
+    expect(state.opponents.reduce((n, o) => n + o.deaths, 0)).toBe(3);
+  });
+
+  it('[Fund 3] mit Erkennung: Kämpfe von einem nicht zuordenbaren Server werden verworfen, nicht dem aktiven zugeschlagen', async () => {
+    const menu = JSON.stringify({ SavedServers: [{ Name: 'Erfundener Server', IP: '192.0.2.10', Port: 28015 }] });
+    const prefs = { enabled: true, detect: true, fights: true, rustDir: '', seen: '' };
+    const s = setup({
+      prefs,
+      menu,
+      log:
+        `${stamp(T0)}Start\n${connect(T0 + 1000, '192.0.2.99')}${death(T0 + 60_000, 'Fremder Server')}` +
+        `${connect(T0 + 120_000, '192.0.2.10')}${death(T0 + 180_000, 'Gekoppelt', OTHER)}`,
+    });
+    s.time.t = T0 + 86_400_000;
+    await s.auto.tick();
+    expect(
+      s.db
+        .select()
+        .from(fightDeaths)
+        .all()
+        .map((d) => [d.name, d.relayId]),
+    ).toEqual([['Gekoppelt', 'r-1']]);
+    // auch die jüngste Verbindung auf einen fremden Server: nichts
+    await s.append(connect(s.time.t - 5000, '192.0.2.77') + death(s.time.t - 1000, 'Wieder fremd'));
+    s.time.t += PENDING_MS + 1000;
+    await s.auto.tick();
+    expect(s.db.select().from(fightDeaths).all()).toHaveLength(1);
+  });
+
+  it('[Fund 3] Serverliste noch nicht da: zurückhalten und zuordnen, sobald sie gelesen ist; bleibt sie aus, verwerfen', async () => {
+    const prefs = { enabled: true, detect: true, fights: true, rustDir: '', seen: '' };
+    const menu = JSON.stringify({ SavedServers: [{ Name: 'Zweiter Server', IP: '192.0.2.10', Port: 28015 }] });
+    const s = setup({ prefs });
+    s.time.t = T0 + 86_400_000;
+    await s.append(death(T0 + 60_000));
+    expect(s.db.select().from(fightDeaths).all()).toEqual([]);
+    expect(s.fights.read().source).toBe('no-menu');
+    // die Liste erscheint: der zurückgehaltene Tod geht an den Server der Adresse (nicht an den aktiven r-1)
+    s.fs.put('/t/menu_data.json', menu);
+    s.time.t += 61_000;
+    await s.auto.tick();
+    expect(
+      s.db
+        .select()
+        .from(fightDeaths)
+        .all()
+        .map((d) => d.relayId),
+    ).toEqual(['r-2']);
+    // ohne Liste: nach der Frist verworfen
+    const none = setup({ prefs });
+    none.time.t = T0 + 86_400_000;
+    await none.append(death(T0 + 60_000));
+    none.time.t += PENDING_MS + 1000;
+    await none.auto.tick();
+    await none.auto.tick();
+    expect(none.db.select().from(fightDeaths).all()).toEqual([]);
+  });
+
+  it('[Fund 4] vorgetäuschte gestempelte Zeilen: Zukunft, Rücksprung und falscher Thread-Teil zählen nicht', async () => {
+    expect(splitStamp('2026-12-11T12:49:11.969Z|0xzz|You died: x')).toBeUndefined();
+    expect(splitStamp('2026-12-11T12:49:11.969Z|0x1e 24|You died: x')).toBeUndefined();
+    expect(splitStamp('2026-12-11T12:49:11.969Z|0x|You died: x')).toMatchObject({ text: 'You died: x' });
+    const fs = memFiles();
+    fs.put(
+      FILE,
+      `${stamp(T0)}Start\n` +
+        death(T0 + 60_000, 'Echt') +
+        // Folgezeilen eines mehrzeiligen Konsolentexts, die wie Zeilen des Clients aussehen
+        death(T0 - 3_600_000, 'Rückwärts') +
+        death(CLOCK + 600_000, 'Zukunft') +
+        `2026-12-11T12:01:30.000Z|0xnein|You died: killed by Thread (${ENEMY})\n` +
+        // wenige Sekunden zurück ist üblich (Zeilen verschiedener Threads)
+        death(T0 + 57_000, 'Knapp davor', OTHER) +
+        `${stamp(T0 - 1000)}time attacker target weapon ammo area distance old_hp new_hp info\n` +
+        '1.00s player_9 you sks.entity riflebullet head 5.0m 50.0 0.0 killed\n' +
+        death(T0 + 90_000, 'Danach'),
+    );
+    const read = await tailOf(fs).poll();
+    expect(read!.entries!.map((e) => (e.kind === 'death' ? e.death.name : e.kind))).toEqual([
+      'Echt',
+      'Knapp davor',
+      'Danach',
+    ]);
+    // die Uhr des PCs wurde zurückgestellt: nach drei stimmigen Zeilen in Folge gilt die neue Zeit
+    const back = memFiles();
+    back.put(
+      FILE,
+      `${stamp(T0)}Start\n${death(T0 + 60_000, 'Vorher')}` +
+        [1, 2, 3, 4].map((i) => death(T0 - 3_600_000 + i * 1000, `Neu ${i}`)).join(''),
+    );
+    const names = (await tailOf(back).poll())!.entries!.map((e) => (e.kind === 'death' ? e.death.name : e.kind));
+    expect(names).toEqual(['Vorher', 'Neu 3', 'Neu 4']);
+  });
+
+  it('[Fund 6] „Diese Sitzung“: neue Datei unter 24 Byte, erste Zeile ohne Zeitstempel, Neuanlage', async () => {
+    const fs = memFiles();
+    fs.put(FILE, `${stamp(T0)}Start\n`);
+    const tail = tailOf(fs);
+    expect((await tail.poll())!.startedAt).toBe(T0);
+    // neu angelegt, die erste Zeile ist erst angefangen: der alte Start gilt nicht weiter
+    fs.put(FILE, '2026-12-11T13:0');
+    const short = await tail.poll();
+    expect(short).toMatchObject({ recreated: true });
+    expect(short!.startedAt).toBeUndefined();
+    fs.put(FILE, `${stamp(T0 + 3_600_000 - 5000)}Start\n`);
+    expect(await tail.poll()).toMatchObject({ startedAt: T0 + 3_600_000 - 5000 });
+    // erste Zeile ohne Zeitstempel: ersatzweise die erste gestempelte Zeile
+    const plain = memFiles();
+    plain.put(FILE, `Mono path[0] = irgendwas\n${stamp(T0 + 5000)}Zweite Zeile\n`);
+    expect((await tailOf(plain).poll())!.startedAt).toBe(T0 + 5000);
+    // im Modul: nach einer Neuanlage ohne lesbaren Start ist die Sitzung unbekannt statt die alte
+    const s = setup();
+    await s.append(death(T0 + 60_000));
+    expect(s.fights.read({ period: 'session' })).toMatchObject({ from: T0, fightCount: 1 });
+    s.fs.put(s.LOG, '2026-12-11T13:0');
+    await s.auto.tick();
+    expect(s.fights.read({ period: 'session' })).toMatchObject({ from: null, fightCount: 0 });
+  });
+
+  it('[Fund 7] gleiche Zeilen über zwei Logs: der Versatz aus eindeutigen Zeilen trennt einen späteren gleichen Treffer', async () => {
+    const s = setup();
+    const at = T0 + 600_000;
+    // Log 1: a1 (Treffer ohne Schaden) und zwei eindeutige Zeilen; a2 fällt 1 s später und steht noch nicht darin
+    await s.append(
+      combatlog(at, [
+        [30, 'you', F, 'mp5.entity', 'arm', 100, 100],
+        [28, 'you', F, 'mp5.entity', 'head', 100, 70],
+        [27, F, 'you', 'sks.entity', 'leg', 90, 60],
+      ]),
+    );
+    // Log 2 (20,2 s später): a1 ist aus dem Fenster gerutscht, a2 steht darin; die eindeutigen Zeilen überlappen
+    await s.append(
+      combatlog(at + 20_200, [
+        [48, 'you', F, 'mp5.entity', 'head', 100, 70],
+        [47, F, 'you', 'sks.entity', 'leg', 90, 60],
+        [49, 'you', F, 'mp5.entity', 'arm', 100, 100],
+      ]),
+    );
+    const zero = s.db
+      .select()
+      .from(fightHits)
+      .all()
+      .filter((h) => h.oldHp === 100 && h.newHp === 100);
+    expect(zero.map((h) => h.at).sort()).toEqual([at - 30_000, at + 20_200 - 49_000]);
+    expect(s.db.select().from(fightHits).all()).toHaveLength(4);
+    // ohne eindeutige Zeilen bleibt die weite Toleranz (derselbe Treffer mit schwankendem Zeitstempel)
+    await s.append(combatlog(at + 300_000, [[10, 'you', E, 'mp5.entity', 'arm', 50, 50]]));
+    await s.append(combatlog(at + 305_400, [[15, 'you', E, 'mp5.entity', 'arm', 50, 50]]));
+    expect(s.db.select().from(fightHits).all()).toHaveLength(5);
+  });
+
+  it('[Fund 8] ein über zwei Takte geteiltes Kampf-Log verliert keine gleichen Zeilen', async () => {
+    const s = setup();
+    const at = T0 + 600_000;
+    const text = combatlog(
+      at,
+      Array.from({ length: 6 }, (): Row => [30, 'you', F, 'm4_shotgun.entity', 'arm', 100, 100]),
+    );
+    // nach der Kopfzeile und drei Datenzeilen ist der erste Takt zu Ende
+    let cut = 0;
+    for (let i = 0; i < 4; i++) cut = text.indexOf('\n', cut) + 1;
+    await s.append(text.slice(0, cut));
+    expect(s.db.select().from(fightHits).all()).toHaveLength(3);
+    await s.append(text.slice(cut));
+    expect(s.db.select().from(fightHits).all()).toHaveLength(6);
+    // dasselbe Log nach einem Neustart am Stück: nichts kommt dazu
+    const again = s.create();
+    await again.auto.tick();
+    expect(s.db.select().from(fightHits).all()).toHaveLength(6);
+  });
+
+  it('[Fund 9] ein `stat`, das nie zurückkehrt (getrenntes Netzlaufwerk), hält weder die Suche noch die Einstellung auf', async () => {
+    const calls: string[] = [];
+    const never = new Promise<undefined>(() => {});
+    const files: ClientFiles = {
+      stat: (file) => {
+        calls.push(file);
+        if (file.startsWith('E:')) return never;
+        if (
+          ['C:\\', 'F:\\', 'F:\\Steam', 'F:\\Steam\\steamapps', 'F:\\Steam\\steamapps\\common\\Rust'].includes(file)
+        ) {
+          return Promise.resolve({ size: 0, mtimeMs: 0, dir: true });
+        }
+        return Promise.resolve(
+          file.endsWith('RustClient.exe') && file.startsWith('F:') ? { size: 1, mtimeMs: 0, dir: false } : undefined,
+        );
+      },
+      read: async () => undefined,
+    };
+    const env = { platform: 'win32', env: {}, home: 'C:\\Users\\probe' };
+    const started = Date.now();
+    // die Frist läuft je Zugriff: das hängende Laufwerk wird übergangen, das nächste gefunden
+    expect(await findRustDir(files, env, 40)).toBe('F:\\Steam\\steamapps\\common\\Rust');
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(calls.filter((c) => c.startsWith('E:'))).toEqual(['E:\\']);
+
+    // in der Erkennung: `set` kehrt zurück, bevor die Suche fertig ist; das Ergebnis folgt beim nächsten Takt
+    const hang: ClientFiles = { stat: () => never, read: async () => undefined };
+    const db = openDb(':memory:');
+    const auto = createAutoServer({
+      store: createStore(db),
+      files: hang,
+      env,
+      now: () => T0,
+      servers: () => [],
+      activate: () => false,
+      onDetected: () => {},
+      onChange: () => {},
+      searchStatMs: 5_000,
+    });
+    const before = Date.now();
+    expect(await auto.set({ enabled: true })).toMatchObject({
+      ok: true,
+      state: { enabled: true, status: 'no-folder' },
+    });
+    expect(Date.now() - before).toBeLessThan(1500);
+    // auch weitere Änderungen warten nicht auf die hängende Suche
+    expect(await auto.set({ fights: true })).toMatchObject({ ok: true, state: { fights: true } });
+    expect(Date.now() - before).toBeLessThan(2500);
+  });
+
+  it('[Fund 10] die eigene SteamID in der Todesmeldung: kein Gegner, kein gespeicherter Name, keine SteamID', async () => {
+    const s = setup();
+    await s.append(death(T0 + 60_000, 'Ich Selbst', SELF));
+    expect(s.db.select().from(fightDeaths).all()).toMatchObject([{ name: null, steamId: null, cause: 'Selbsttötung' }]);
+    const state = s.fights.read();
+    expect(state.fights[0]).toMatchObject({ opponent: '', opponentKey: null, cause: 'Selbsttötung', canTrack: false });
+    expect(state.opponents).toEqual([]);
+    expect(JSON.stringify(s.db.$client.prepare('select * from fight_deaths').all())).not.toContain('Ich Selbst');
+  });
+
+  it('[Fund 11] voller Bestand (50 000 Treffer, 5 000 Tode): der Stand entsteht zügig und wird bis zur nächsten Änderung gemerkt', async () => {
+    const s = setup({ wipeAt: T0 - 80 * 86_400_000 });
+    s.fights.tick();
+    const base = s.time.t - 70 * 86_400_000;
+    const insertHit = s.db.$client.prepare(
+      "insert into fight_hits (relay_id, at, epoch, opponent, out, weapon, ammo, area, distance, old_hp, new_hp, info) values ('r-1', ?, ?, ?, ?, 'mp5.entity', 'pistolbullet', ?, 30, ?, ?, ?)",
+    );
+    const insertDeath = s.db.$client.prepare(
+      "insert into fight_deaths (relay_id, at, epoch, name, steam_id, opponent) values ('r-1', ?, ?, ?, ?, ?)",
+    );
+    s.db.$client.transaction(() => {
+      // 5 000 Kämpfe mit je 10 Treffern (einer davon „durch Deckung“), jeder endet mit meinem Tod; 200 Kennungen
+      for (let f = 0; f < HITS_MAX / 10; f++) {
+        const start = base + f * 600_000;
+        const epoch = base + Math.floor(f / 50) * 30_000_000;
+        const opponent = String(1000 + (f % 200));
+        for (let i = 0; i < 8; i++) insertHit.run(start + i * 1000, epoch, opponent, i % 2, 'arm', 100 - i, 99 - i, '');
+        insertHit.run(start + 4500, epoch, '', 1, 'generic', 0, 0, 'projectile_los_detailed');
+        insertHit.run(start + 9000, epoch, opponent, 0, 'head', 20, 0, 'killed');
+        // jeder zweite Tod ist der Kennung schon zugeordnet, die anderen müssen ihren Kampf über die Zeit finden
+        insertDeath.run(
+          start + 9300,
+          epoch,
+          `Gegner ${f % 200}`,
+          `76561190000${String(100000 + (f % 200))}`,
+          f % 2 ? opponent : null,
+        );
+      }
+    })();
+    const fresh = s.create().fights;
+    const t0 = performance.now();
+    const state = fresh.read({ limit: 500 });
+    const first = performance.now() - t0;
+    expect(state.fightCount).toBe(HITS_MAX / 10);
+    expect(state.totals).toMatchObject({ deaths: DEATHS_MAX, hitsOut: 20_000, hitsIn: 25_000 });
+    expect(state.fights.every((f) => f.death && f.cover === 1)).toBe(true);
+    const t1 = performance.now();
+    for (let i = 0; i < 20; i++) fresh.read({ limit: 20 });
+    const cached = (performance.now() - t1) / 20;
+    // grobe Grenzen (gemessen auf dem Entwicklungsrechner: erster Stand rund 0,2 s, gemerkt unter 0,1 ms)
+    expect(first).toBeLessThan(5000);
+    expect(cached).toBeLessThan(50);
+    console.info(`RCP-0048 Zeittest: erster Stand ${first.toFixed(0)} ms, gemerkt ${cached.toFixed(2)} ms`);
+  }, 60_000);
+
+  it('[Fund 13] die Kennung eines Kampfes bleibt, wenn ein weiteres Kampf-Log frühere Treffer nachliefert', async () => {
+    const s = setup();
+    const at = T0 + 600_000;
+    await s.append(combatlog(at, [[20, 'you', F, 'mp5.entity', 'arm', 80, 60]]));
+    const id = s.fights.read().fights[0]!.id;
+    expect(id).toMatch(/^h\d+$/);
+    await s.append(
+      combatlog(at + 5000, [
+        [35, F, 'you', 'sks.entity', 'leg', 100, 70],
+        [25, 'you', F, 'mp5.entity', 'arm', 80, 60],
+        [12, 'you', F, 'mp5.entity', 'head', 60, 20],
+      ]),
+    );
+    const fights = s.fights.read().fights;
+    expect(fights).toHaveLength(1);
+    expect(fights[0]).toMatchObject({ id, hitsOut: 2, hitsIn: 1, start: at + 5000 - 35_000 });
+    expect(s.fights.hits(id, 'wipe')!.total).toBe(3);
+    // mit Todesmeldung trägt der Kampf deren Kennung, vor und nach dem Kampf-Log
+    await s.append(death(at + 100_000));
+    const dead = s.fights.read().fights[0]!.id;
+    expect(dead).toMatch(/^d\d+$/);
+    await s.append(combatlog(at + 120_000, [[20.2, E, 'you', 'sks.entity', 'arm', 30, 0, 'killed']]));
+    expect(s.fights.read().fights[0]).toMatchObject({ id: dead, hasHits: true });
+  });
+
+  it('[Zusatz] belegte Todesart ohne Spieler: `killed by GunTrap` bekommt einen lesbaren Namen, alles andere bleibt Rohtext', async () => {
+    expect(parseDeath('You died: killed by GunTrap')).toEqual({ cause: 'killed by GunTrap' });
+    expect(causeLabel('killed by GunTrap')).toBe('Selbstschussanlage (Shotgun Trap)');
+    expect(causeLabel('killed by Bear')).toBe('killed by Bear');
+    const s = setup();
+    await s.append(`${stamp(T0 + 60_000)}You died: killed by GunTrap\n`);
+    expect(s.fights.read().fights[0]).toMatchObject({ cause: 'killed by GunTrap', opponent: '', death: true });
   });
 });

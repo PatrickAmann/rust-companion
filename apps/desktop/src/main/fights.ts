@@ -32,6 +32,7 @@ import {
 } from '../shared/api.js';
 import { ZONE_ORDER, zoneOf } from '../shared/fights.js';
 import type { CombatRow } from './combatlog.js';
+import type { RelayOf } from './autoserver.js';
 import { addressKey, type Address, type LogRead } from './rustclient.js';
 import { scrubWal, type Store } from './settings.js';
 
@@ -42,6 +43,11 @@ export const FIGHT_GAP_MS = 30_000;
  * (die Angabe „Sekunden her“ hat 0,01 s Auflösung, der Zeitstempel der Kopfzeile schwankt mit der Laufzeit der Antwort)
  */
 export const DEDUPE_MS = 2_000;
+/**
+ * Enge Toleranz für gleiche Zeilen: Alle Zeilen eines Kampf-Logs sind gegenüber einem früheren Log um denselben
+ * Betrag verschoben. Kennt die App diesen Versatz aus eindeutigen Zeilen, müssen gleiche Zeilen so genau passen.
+ */
+export const DEDUPE_TIGHT_MS = 150;
 /** Todesmeldung und tödlicher Treffer im Kampf-Log gehören zusammen, wenn sie höchstens so weit auseinanderliegen */
 export const DEATH_MATCH_MS = 5_000;
 /** Ein Name aus einer Todesmeldung gilt für dieselbe Kennung höchstens so lange davor und danach */
@@ -63,13 +69,23 @@ const PRUNE_MS = 3_600_000;
 const CACHE_MS = 15_000;
 const KEY = 'desktopFights';
 const PLAYER = 'player_';
+/** Todesmeldung, die die eigene SteamID nennt */
+export const SELF_CAUSE = 'Selbsttötung';
 
 interface Memo {
   /** Zuletzt bekannte Wipe-Zeit je Server (Relay-ID → ms seit Epoche) */
   wipes: Record<string, number>;
   /** „Kampf-Daten löschen“: ältere Einträge des Logs nimmt die App nicht wieder auf */
   clearedAt: number;
+  /**
+   * Verbindungen des Clients im laufenden Log (Datei erkannt am Zeitstempel ihrer ersten Zeile): Beginn und der
+   * Server, dem die App sie zugeordnet hat (`null`: keinem). Ohne Adresse. So bleibt die Verbindung einer Zeile
+   * dieselbe, auch wenn die `Connecting:`-Zeile nach einem Neustart der App nicht mehr im gelesenen Ausschnitt liegt.
+   */
+  log?: { startedAt: number; connects: { at: number; relay: string | null }[] };
 }
+
+const CONNECTS_MAX = 100;
 
 function cleanMemo(raw: unknown): Memo {
   const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
@@ -79,7 +95,19 @@ function cleanMemo(raw: unknown): Memo {
       if (k.length <= 64 && typeof v === 'number' && Number.isFinite(v) && v > 0) wipes[k] = v;
     }
   }
-  return { wipes, clearedAt: typeof o.clearedAt === 'number' && Number.isFinite(o.clearedAt) ? o.clearedAt : 0 };
+  const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  let logMemo: Memo['log'];
+  const l = o.log && typeof o.log === 'object' ? (o.log as Record<string, unknown>) : undefined;
+  if (l && num(l.startedAt) && Array.isArray(l.connects)) {
+    const connects: { at: number; relay: string | null }[] = [];
+    for (const c of l.connects.slice(-CONNECTS_MAX) as unknown[]) {
+      const r = c && typeof c === 'object' ? (c as Record<string, unknown>) : {};
+      if (!num(r.at)) continue;
+      connects.push({ at: r.at, relay: typeof r.relay === 'string' && r.relay.length <= 64 ? r.relay : null });
+    }
+    logMemo = { startedAt: l.startedAt, connects };
+  }
+  return { wipes, clearedAt: num(o.clearedAt) ? o.clearedAt : 0, ...(logMemo ? { log: logMemo } : {}) };
 }
 
 /** Quelle der Auswertung, wie die Einstellung und der Leser sie melden */
@@ -92,9 +120,9 @@ export interface FightsSource {
 export interface DesktopFights {
   /**
    * Nimmt einen Durchgang des Lesers entgegen. `relayOf` ordnet die Adresse einer Verbindung des Clients einem
-   * gekoppelten Server zu (`undefined`: unbekannt). Wirft nie.
+   * gekoppelten Server zu (siehe `RelayOf`: Relay-ID, `null` = verwerfen, `undefined` = Erkennung aus). Wirft nie.
    */
-  feed(read: LogRead, relayOf: (addr: Address) => string | undefined): void;
+  feed(read: LogRead, relayOf: RelayOf): void;
   read(query?: unknown): FightsState;
   hits(id: unknown, period: unknown): FightHits | null;
   /** Eingabe für „Spieler hinzufügen“ zu einem Gegner mit bekanntem Namen (die SteamID aus der Todesmeldung) */
@@ -103,6 +131,13 @@ export interface DesktopFights {
   clear(): ActionResult;
   /** Merkt die Wipe-Zeit des aktiven Servers und räumt auf; läuft im Takt von `watch()` */
   tick(): void;
+}
+
+interface Epoch {
+  at: number;
+  address?: Address;
+  /** Aus `memo.log`: der damals zugeordnete Server (`null`: keiner) */
+  relay?: string | null;
 }
 
 type HitRow = typeof fightHits.$inferSelect;
@@ -121,6 +156,10 @@ interface Fight {
   person?: { steamId: string; name: string; deathId: number };
   named: 'death' | 'earlier' | null;
   cover: number;
+  /** Zeitpunkt des (letzten) tödlichen Treffers auf mich in diesem Kampf */
+  fatalAt?: number;
+  /** Der Tod dieses Kampfes steht schon als eigene Todesmeldung in der Liste und zählt dort */
+  paired?: boolean;
 }
 
 interface Model {
@@ -129,6 +168,8 @@ interface Model {
   /** Schlüssel der Gegnerliste → SteamID (nur für `trackInput`) */
   steamIds: Map<string, string>;
   labels: Map<string, string>;
+  /** Kampf → Zeitpunkt seiner Todesmeldung (für den Todesort) */
+  deathAt: Map<string, number>;
 }
 
 const damage = (h: { oldHp: number; newHp: number }) => Math.max(0, h.oldHp - h.newHp);
@@ -160,8 +201,15 @@ export function createFights(opts: {
 }): DesktopFights {
   const { db, store, now, log } = opts;
   let memo = cleanMemo(store.read<unknown>(KEY, {}));
-  /** Laufende Verbindung des Clients: ihr Beginn und, nur im Speicher, ihre Adresse */
-  let epoch: { at: number; address?: Address } = { at: 0 };
+  /**
+   * Laufende Verbindung des Clients, sobald dieser Leser eine `Connecting:`-Zeile gesehen hat: ihr Beginn und, nur im
+   * Speicher, ihre Adresse. Davor gilt, was `memo.log` zum Zeitpunkt der Zeile sagt (siehe `epochOf`).
+   */
+  let epoch: Epoch | undefined;
+  /** Zeitstempel der ersten Zeile des laufenden Logs (Kennung der Datei) */
+  let fileStart: number | undefined;
+  /** Je Kopfzeile eines Kampf-Logs die Treffer, die frühere Teile desselben Logs schon belegt haben (nur im Speicher) */
+  const parts = new Map<number, Set<number>>();
   /** Start des Rust-Clients (Zeitstempel der ersten Zeile des Logs) */
   let session: number | undefined;
   let lastLogAt: number | null = null;
@@ -170,7 +218,8 @@ export function createFights(opts: {
   let failing = false;
   let version = 0;
   let prunedAt = 0;
-  let cache: { key: string; at: number; model: Model } | undefined;
+  const cache = new Map<FightsPeriod, { key: string; model: Model }>();
+  let placeCache: { key: string; at: number; rows: { at: number; x: number; y: number }[] } | undefined;
   let stored: { version: number; hits: number; deaths: number } | undefined;
 
   const notify = () => {
@@ -319,62 +368,106 @@ export function createFights(opts: {
     if (removed > 0) version++;
   }
 
-  function ingest(read: LogRead, relayOf: (addr: Address) => string | undefined): boolean {
-    if (read.first || read.recreated) epoch = { at: read.startedAt ?? 0 };
-    if (read.startedAt !== undefined) session = read.startedAt;
+  function ingest(read: LogRead, relayOf: RelayOf): boolean {
+    let memoDirty = false;
+    // neu angelegtes Log: die Sitzung beginnt neu, auch wenn der Start des Clients noch nicht lesbar ist
+    if (read.recreated) session = undefined;
+    if (read.first || read.recreated) {
+      epoch = undefined;
+      fileStart = undefined;
+      parts.clear();
+    }
+    if (read.startedAt !== undefined) {
+      session = read.startedAt;
+      fileStart = read.startedAt;
+      if (memo.log && memo.log.startedAt !== fileStart) {
+        const { log: _old, ...rest } = memo;
+        memo = rest;
+        memoDirty = true;
+      }
+    }
     const entries = read.entries ?? [];
-    if (entries.length === 0) return false;
+    if (entries.length === 0) {
+      if (memoDirty) saveMemo();
+      return false;
+    }
     const t = now();
     const logBefore = lastLogAt;
     // Adresse der jüngsten Verbindung in diesem Durchgang: nur was auf demselben Server geschah, gehört zum aktiven
-    let latest = epoch.address;
+    let latest = epoch?.address;
     for (const e of entries) if (e.kind === 'connect') latest = e.address;
     const latestKey = latest ? addressKey(latest) : undefined;
     const activeRelay = opts.active()?.relayId;
-    const relayFor = (): string | undefined => {
-      // mit der Erkennung (RCP-0037) genau: der gekoppelte Server zur Adresse; sonst der aktive Server, sofern die
-      // Zeile aus einer Verbindung auf dieselbe Adresse stammt wie die jüngste
-      const mapped = epoch.address ? relayOf(epoch.address) : undefined;
-      if (mapped) return mapped;
-      const key = epoch.address ? addressKey(epoch.address) : undefined;
-      return key === latestKey ? activeRelay : undefined;
+    const self = opts.self();
+    /** Verbindung, zu der eine Zeile mit diesem Zeitpunkt gehört */
+    const epochOf = (at: number): Epoch => {
+      if (epoch) return epoch;
+      // die `Connecting:`-Zeile liegt vor dem gelesenen Ausschnitt: gemerkte Verbindungen dieses Logs
+      let hit: { at: number; relay: string | null } | undefined;
+      if (memo.log && memo.log.startedAt === fileStart) {
+        for (const c of memo.log.connects) if (c.at <= at && (!hit || c.at > hit.at)) hit = c;
+      }
+      return hit ? { at: hit.at, relay: hit.relay } : { at: fileStart ?? 0 };
+    };
+    const relayFor = (e: Epoch): string | undefined => {
+      if (e.address) {
+        // mit der Erkennung (RCP-0037) genau: der gekoppelte Server zur Adresse, oder keiner (dann verworfen)
+        const mapped = relayOf(e.address);
+        if (mapped !== undefined) return mapped ?? undefined;
+        // ohne Erkennung: der aktive Server, sofern die Zeile aus einer Verbindung auf die Adresse der jüngsten stammt
+        return addressKey(e.address) === latestKey ? activeRelay : undefined;
+      }
+      if (e.relay !== undefined) return e.relay ?? undefined;
+      // Adresse unbekannt (Anfang eines sehr langen Logs nicht gelesen): mit Erkennung verwerfen statt raten
+      if (relayOf(undefined) === null) return undefined;
+      return latestKey === undefined ? activeRelay : undefined;
     };
     const usable = (at: number) => at > memo.clearedAt && at > t - KEEP_MS && at < t + 86_400_000;
 
     const deaths: Omit<DeathRow, 'id' | 'opponent'>[] = [];
-    const tables: { relayId: string; at: number; hits: NewHit[] }[] = [];
+    const tables: { at: number; hits: NewHit[] }[] = [];
     let unknown = false;
     for (const e of entries) {
       if (e.kind === 'connect') {
-        epoch = { at: e.at ?? epoch.at, address: e.address };
+        epoch = { at: e.at ?? epoch?.at ?? fileStart ?? 0, address: e.address };
+        if (e.at !== undefined && fileStart !== undefined) {
+          const connects = (memo.log?.startedAt === fileStart ? memo.log.connects : []).filter((c) => c.at !== e.at);
+          connects.push({ at: e.at, relay: relayFor(epoch) ?? null });
+          memo = { ...memo, log: { startedAt: fileStart, connects: connects.slice(-CONNECTS_MAX) } };
+          memoDirty = true;
+        }
         continue;
       }
       if (e.kind === 'unknown') {
         unknown = true;
         continue;
       }
-      const relayId = relayFor();
+      const ep = epochOf(e.at);
+      const relayId = relayFor(ep);
       if (e.kind === 'hits') lastLogAt = Math.max(lastLogAt ?? 0, e.at);
       if (!relayId) continue;
       if (e.kind === 'death') {
         if (!usable(e.at)) continue;
+        // die eigene SteamID in der Todesmeldung: kein Gegner, und nichts davon wird gespeichert
+        const own = self !== undefined && e.death.steamId === self;
         deaths.push({
           relayId,
           at: e.at,
-          epoch: epoch.at,
-          name: e.death.name ?? null,
-          steamId: e.death.steamId ?? null,
-          cause: e.death.cause ?? null,
+          epoch: ep.at,
+          name: own ? null : (e.death.name ?? null),
+          steamId: own ? null : (e.death.steamId ?? null),
+          cause: own ? SELF_CAUSE : (e.death.cause ?? null),
         });
         continue;
       }
       const hits: NewHit[] = [];
       for (const row of e.rows) {
-        const hit = toHit(row, e.at, relayId, epoch.at);
+        const hit = toHit(row, e.at, relayId, ep.at);
         if (hit && usable(hit.at)) hits.push(hit);
       }
-      if (hits.length > 0) tables.push({ relayId, at: e.at, hits });
+      if (hits.length > 0) tables.push({ at: e.at, hits });
     }
+    if (memoDirty) saveMemo();
     if (unknown && !warned) {
       warned = true;
       // ohne Inhalt: nur dass es geschah
@@ -395,26 +488,71 @@ export function createFights(opts: {
       for (const table of tables) {
         const lo = Math.min(...table.hits.map((h) => h.at));
         const hi = Math.max(...table.hits.map((h) => h.at));
+        // Treffer, die ein früherer Teil desselben Kampf-Logs (gleiche Kopfzeile, über zwei Durchgänge des Lesers
+        // geteilt) schon belegt hat: Zeilen eines Logs entdoppeln sich nie gegeneinander
+        const taken = parts.get(table.at) ?? new Set<number>();
         // schon gespeicherte Treffer im selben Zeitraum, gleich für welchen Server: jeder deckt höchstens eine neue Zeile
-        const known: (NewHit & { used?: boolean })[] = tx
+        const known: (HitRow & { used?: boolean })[] = tx
           .select()
           .from(fightHits)
           .where(and(gte(fightHits.at, lo - DEDUPE_MS), lte(fightHits.at, hi + DEDUPE_MS)))
           .all();
+        for (const k of known) if (taken.has(k.id)) k.used = true;
+        // Versatz gegenüber früheren Logs: Alle Zeilen eines Logs sind gegenüber einem früheren um denselben Betrag
+        // verschoben. Geschätzt aus Zeilen, die in diesem Log einmal vorkommen und im Bestand genau einen Kandidaten
+        // haben; es gilt, worin mindestens zwei solche Zeilen übereinstimmen (je früherem Log ein eigener Versatz).
+        const sig = (h: NewHit) => `${h.out}|${h.opponent}|${h.weapon}|${h.area}|${h.oldHp}|${h.newHp}|${h.info}`;
+        const inTable = new Map<string, number>();
+        for (const h of table.hits) inTable.set(sig(h), (inTable.get(sig(h)) ?? 0) + 1);
+        const deltas: number[] = [];
+        for (const h of table.hits) {
+          if (inTable.get(sig(h)) !== 1) continue;
+          const candidates = known.filter((k) => !k.used && Math.abs(k.at - h.at) <= DEDUPE_MS && same(k, h));
+          if (candidates.length === 1) deltas.push(candidates[0]!.at - h.at);
+        }
+        deltas.sort((x, y) => x - y);
+        const groups: number[][] = [];
+        for (const d of deltas) {
+          const g = groups.at(-1);
+          if (g && d - g[0]! <= DEDUPE_TIGHT_MS) g.push(d);
+          else groups.push([d]);
+        }
+        // ein einzelner Beleg gilt nur, wenn es keinen besseren gibt oder wenn er „kein Versatz“ sagt (dasselbe Log
+        // noch einmal gelesen); sonst könnte ein früherer gleicher Treffer einen späteren decken
+        const strong = groups.some((g) => g.length >= 2);
+        const offsets = groups
+          .filter((g) => g.length >= 2 || !strong || Math.abs(g[0]!) <= DEDUPE_TIGHT_MS)
+          .map((g) => g[Math.floor(g.length / 2)]!);
+        /** Abstand zum nächsten bekannten Versatz; ohne bekannten Versatz der bloße Abstand mit weiter Toleranz */
+        const miss = (delta: number): number | undefined => {
+          if (offsets.length === 0) return Math.abs(delta) <= DEDUPE_MS ? Math.abs(delta) : undefined;
+          const near = Math.min(...offsets.map((o) => Math.abs(delta - o)));
+          return near <= DEDUPE_TIGHT_MS ? near : undefined;
+        };
         for (const hit of table.hits) {
-          let best: (NewHit & { used?: boolean }) | undefined;
+          let best: (HitRow & { used?: boolean }) | undefined;
+          let bestMiss = Infinity;
           for (const k of known) {
             if (k.used || Math.abs(k.at - hit.at) > DEDUPE_MS || !same(k, hit)) continue;
-            if (!best || Math.abs(k.at - hit.at) < Math.abs(best.at - hit.at)) best = k;
+            const m = miss(k.at - hit.at);
+            if (m !== undefined && m < bestMiss) {
+              best = k;
+              bestMiss = m;
+            }
           }
           if (best) {
             best.used = true;
+            taken.add(best.id);
             continue;
           }
-          tx.insert(fightHits).values(hit).run();
+          const id = Number(tx.insert(fightHits).values(hit).run().lastInsertRowid);
+          taken.add(id);
           if (hit.opponent) ensureOpponent(tx, hit.relayId, hit.epoch, hit.opponent);
           added++;
         }
+        parts.delete(table.at);
+        parts.set(table.at, taken);
+        if (parts.size > 8) parts.delete(parts.keys().next().value as number);
         from = Math.min(from, lo);
         to = Math.max(to, hi);
       }
@@ -464,7 +602,9 @@ export function createFights(opts: {
     for (const d of deathRows) {
       if (!d.opponent || !d.steamId || !d.name) continue;
       const key = `${d.epoch}:${d.opponent}`;
-      namings.set(key, [...(namings.get(key) ?? []), d]);
+      const list = namings.get(key);
+      if (list) list.push(d);
+      else namings.set(key, [d]);
     }
     /** Jüngster Name je SteamID */
     const latestName = new Map<string, { name: string; deathId: number; at: number }>();
@@ -480,7 +620,7 @@ export function createFights(opts: {
 
     // Kämpfe: Treffer je Kennung, getrennt bei mehr als 30 s Pause
     const fights: Fight[] = [];
-    const last = new Map<string, Fight>();
+    const byKey = new Map<string, Fight[]>();
     const cover: HitRow[] = [];
     for (const h of hits) {
       if (!h.opponent) {
@@ -488,43 +628,71 @@ export function createFights(opts: {
         continue;
       }
       const key = `${h.epoch}:${h.opponent}`;
-      let f = last.get(key);
+      let list = byKey.get(key);
+      if (!list) byKey.set(key, (list = []));
+      let f = list.at(-1);
       if (!f || h.at - f.end > FIGHT_GAP_MS) {
-        f = {
-          id: `${h.epoch}.${h.opponent}.${h.at}`,
-          epoch: h.epoch,
-          opponent: h.opponent,
-          hits: [],
-          start: h.at,
-          end: h.at,
-          named: null,
-          cover: 0,
-        };
-        last.set(key, f);
+        f = { id: '', epoch: h.epoch, opponent: h.opponent, hits: [], start: h.at, end: h.at, named: null, cover: 0 };
+        list.push(f);
         fights.push(f);
       }
       f.hits.push(h);
       f.end = h.at;
+      if (!h.out && h.info === 'killed') f.fatalAt = h.at;
     }
-    // Tode: zum Kampf der zugeordneten Kennung, sonst für sich
+    // Tode: zum Kampf der zugeordneten Kennung, sonst zunächst lose
+    const loose: DeathRow[] = [];
     for (const d of deathRows) {
       if (d.at < since) continue;
       const f = d.opponent
-        ? fights.find(
-            (x) =>
-              x.epoch === d.epoch &&
-              x.opponent === d.opponent &&
-              !x.death &&
-              d.at >= x.start - DEATH_MATCH_MS &&
-              d.at <= x.end + DEATH_MATCH_MS,
-          )
+        ? byKey
+            .get(`${d.epoch}:${d.opponent}`)
+            ?.find((x) => !x.death && d.at >= x.start - DEATH_MATCH_MS && d.at <= x.end + DEATH_MATCH_MS)
         : undefined;
-      if (f) {
-        f.death = d;
-        continue;
+      if (f) f.death = d;
+      else loose.push(d);
+    }
+    // Lose Tode und Kämpfe mit tödlichem Treffer auf mich ohne Todesmeldung, höchstens 5 s auseinander, sind derselbe
+    // Tod (das Kampf-Log ließ sich der Meldung nicht eindeutig zuordnen, oder die Verbindung wurde verschieden
+    // erkannt): eindeutige Paare werden ein Kampf mit Namen; bei mehreren Möglichkeiten zählt der Tod nur einmal,
+    // der Kampf bleibt ohne Namen neben der Meldung stehen.
+    const fatals = fights.filter((f) => !f.death && f.fatalAt !== undefined).sort((x, y) => x.fatalAt! - y.fatalAt!);
+    if (fatals.length > 0 && loose.length > 0) {
+      /** Erster Index mit Zeit ≥ `at` */
+      const lower = <T>(list: T[], at: number, time: (v: T) => number): number => {
+        let lo = 0;
+        let hi = list.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (time(list[mid]!) < at) lo = mid + 1;
+          else hi = mid;
+        }
+        return lo;
+      };
+      const deathsNear = (at: number) =>
+        lower(loose, at + DEATH_MATCH_MS + 1, (d) => d.at) - lower(loose, at - DEATH_MATCH_MS, (d) => d.at);
+      const merged = new Set<DeathRow>();
+      for (const d of loose) {
+        const from = lower(fatals, d.at - DEATH_MATCH_MS, (f) => f.fatalAt!);
+        const near: Fight[] = [];
+        for (let i = from; i < fatals.length && fatals[i]!.fatalAt! <= d.at + DEATH_MATCH_MS; i++) {
+          if (!fatals[i]!.death && !fatals[i]!.paired) near.push(fatals[i]!);
+        }
+        if (near.length === 0) continue;
+        if (near.length === 1 && d.steamId && deathsNear(near[0]!.fatalAt!) === 1) {
+          near[0]!.death = d;
+          merged.add(d);
+          continue;
+        }
+        let best = near[0]!;
+        for (const f of near) if (Math.abs(f.fatalAt! - d.at) < Math.abs(best.fatalAt! - d.at)) best = f;
+        best.paired = true;
       }
+      if (merged.size > 0) loose.splice(0, loose.length, ...loose.filter((d) => !merged.has(d)));
+    }
+    for (const d of loose) {
       fights.push({
-        id: `d${d.id}`,
+        id: '',
         epoch: d.epoch,
         opponent: d.opponent ?? '',
         hits: [],
@@ -534,6 +702,16 @@ export function createFights(opts: {
         named: null,
         cover: 0,
       });
+    }
+    // Kennung des Kampfes: die Todesmeldung, sonst der zuerst gespeicherte Treffer. Beides ändert sich nicht, wenn
+    // ein weiteres Kampf-Log frühere oder spätere Treffer nachliefert (ein aufgeklappter Kampf bleibt offen).
+    for (const f of fights) {
+      if (f.death) f.id = `d${f.death.id}`;
+      else {
+        let min = Infinity;
+        for (const h of f.hits) if (h.id < min) min = h.id;
+        f.id = `h${min}`;
+      }
     }
     // Namen: der eigene Tod des Kampfes, sonst der zeitlich nächste Tod derselben Kennung in derselben Verbindung
     for (const f of fights) {
@@ -557,53 +735,36 @@ export function createFights(opts: {
         f.named = 'earlier';
       }
     }
-    // Schüsse „durch Deckung“: zum zeitlich nächsten Kampf mit Treffern, wenn er höchstens 30 s entfernt ist
-    for (const c of cover) {
-      let best: Fight | undefined;
-      let gap = Infinity;
+    // Schüsse „durch Deckung“: zum zeitlich nächsten Kampf mit Treffern, wenn er höchstens 30 s entfernt ist.
+    // Kämpfe stehen dafür je Verbindung in Abschnitten von 30 s; nachgesehen wird im eigenen und in den Nachbarn.
+    if (cover.length > 0) {
+      const slots = new Map<string, Fight[]>();
       for (const f of fights) {
-        if (f.hits.length === 0 || f.epoch !== c.epoch) continue;
-        const g = c.at < f.start ? f.start - c.at : c.at > f.end ? c.at - f.end : 0;
-        if (g <= FIGHT_GAP_MS && g < gap) {
-          best = f;
-          gap = g;
+        if (f.hits.length === 0) continue;
+        for (let b = Math.floor(f.start / FIGHT_GAP_MS); b <= Math.floor(f.end / FIGHT_GAP_MS); b++) {
+          const key = `${f.epoch}:${b}`;
+          const list = slots.get(key);
+          if (list) list.push(f);
+          else slots.set(key, [f]);
         }
       }
-      if (best) best.cover++;
+      for (const c of cover) {
+        const slot = Math.floor(c.at / FIGHT_GAP_MS);
+        let best: Fight | undefined;
+        let gap = Infinity;
+        for (let b = slot - 1; b <= slot + 1; b++) {
+          for (const f of slots.get(`${c.epoch}:${b}`) ?? []) {
+            const g = c.at < f.start ? f.start - c.at : c.at > f.end ? c.at - f.end : 0;
+            if (g <= FIGHT_GAP_MS && g < gap) {
+              best = f;
+              gap = g;
+            }
+          }
+        }
+        if (best) best.cover++;
+      }
     }
     fights.sort((a, b) => b.end - a.end || b.start - a.start);
-
-    // Todesorte der Session-Statistik (eigene Tode, dieser Server), nur für den laufenden Wipe
-    const self = opts.self();
-    const wipeFrom = memo.wipes[relayId];
-    const withDeath = fights.filter((f) => f.death && (wipeFrom === undefined || f.death.at >= wipeFrom));
-    const places =
-      self && wipeFrom !== undefined && withDeath.length > 0
-        ? db
-            .select({ at: statsDeaths.at, x: statsDeaths.x, y: statsDeaths.y })
-            .from(statsDeaths)
-            .innerJoin(statsMembers, eq(statsMembers.id, statsDeaths.memberId))
-            .innerJoin(statsWipes, eq(statsWipes.id, statsMembers.wipeId))
-            .where(
-              and(
-                eq(statsWipes.relayId, relayId),
-                eq(statsWipes.wipeAt, wipeFrom),
-                eq(statsMembers.steamId, self),
-                gte(statsDeaths.at, Math.min(...withDeath.map((f) => f.death!.at)) - PLACE_SKEW_MS),
-                isNotNull(statsDeaths.x),
-                isNotNull(statsDeaths.y),
-              ),
-            )
-            .all()
-        : [];
-    const placeOf = (at: number): { x: number; y: number } | null => {
-      let best: (typeof places)[number] | undefined;
-      for (const p of places) {
-        if (Math.abs(p.at - at) > PLACE_SKEW_MS) continue;
-        if (!best || Math.abs(p.at - at) < Math.abs(best.at - at)) best = p;
-      }
-      return best && best.x !== null && best.y !== null ? { x: best.x, y: best.y } : null;
-    };
 
     const trackable = opts.trackable();
     const steamIds = new Map<string, string>();
@@ -629,6 +790,7 @@ export function createFights(opts: {
     const zones = new Map<FightZoneId, { out: number; in: number }>(ZONE_ORDER.map((z) => [z, { out: 0, in: 0 }]));
 
     const summaries: FightSummary[] = [];
+    const deathAt = new Map<string, number>();
     for (const f of fights) {
       const out = f.hits.filter((h) => h.out);
       const inn = f.hits.filter((h) => !h.out);
@@ -689,12 +851,15 @@ export function createFights(opts: {
         woundedOut: out.filter((h) => h.info === 'wounded').length,
         woundedIn: inn.filter((h) => h.info === 'wounded').length,
         canTrack,
-        place: f.death ? placeOf(f.death.at) : null,
+        place: null,
       });
+      if (f.death) deathAt.set(f.id, f.death.at);
+      // der Tod zählt einmal: steht die Todesmeldung daneben für sich, dann dort
+      const counted = death && !f.paired;
 
       totals.kills += kills;
       if (f.person) totals.killsNamed += kills;
-      if (death) {
+      if (counted) {
         totals.deaths++;
         if (f.person) totals.deathsNamed++;
       }
@@ -740,7 +905,7 @@ export function createFights(opts: {
             theirs: [],
           } satisfies Agg);
         o.kills += kills;
-        if (death) o.deaths++;
+        if (counted) o.deaths++;
         o.dealt += dealt;
         o.taken += taken;
         o.lastAt = Math.max(o.lastAt, f.end);
@@ -787,16 +952,71 @@ export function createFights(opts: {
       fights: new Map(fights.map((f) => [f.id, f])),
       steamIds,
       labels,
+      deathAt,
     };
   }
 
+  /** Gerechneter Stand je Zeitraum: gilt, bis sich die Daten (`version`) oder der Zeitraum ändern */
   function model(relayId: string, name: string, period: FightsPeriod): Model {
-    const t = now();
-    const key = `${relayId}|${period}|${periodStart(relayId, period)}|${version}|${opts.trackable()}|${opts.self() ?? ''}`;
-    if (cache && cache.key === key && t - cache.at < CACHE_MS && t >= cache.at) return cache.model;
+    const key = `${relayId}|${periodStart(relayId, period)}|${version}|${opts.trackable()}`;
+    const hit = cache.get(period);
+    if (hit && hit.key === key) return hit.model;
     const built = build(relayId, name, period);
-    cache = { key, at: t, model: built };
+    cache.set(period, { key, model: built });
     return built;
+  }
+
+  /**
+   * Todesorte der Session-Statistik (eigene Tode, dieser Server, laufender Wipe), nach Zeit geordnet. Sie kommen ohne
+   * Meldung dazu und werden deshalb getrennt vom Stand höchstens alle 15 s neu gelesen.
+   */
+  function places(relayId: string): { at: number; x: number; y: number }[] {
+    const self = opts.self();
+    const wipeFrom = memo.wipes[relayId];
+    const t = now();
+    const key = `${relayId}|${wipeFrom}|${self ?? ''}`;
+    if (placeCache && placeCache.key === key && t - placeCache.at < CACHE_MS && t >= placeCache.at) {
+      return placeCache.rows;
+    }
+    const rows: { at: number; x: number; y: number }[] = [];
+    if (self && wipeFrom !== undefined) {
+      const found = db
+        .select({ at: statsDeaths.at, x: statsDeaths.x, y: statsDeaths.y })
+        .from(statsDeaths)
+        .innerJoin(statsMembers, eq(statsMembers.id, statsDeaths.memberId))
+        .innerJoin(statsWipes, eq(statsWipes.id, statsMembers.wipeId))
+        .where(
+          and(
+            eq(statsWipes.relayId, relayId),
+            eq(statsWipes.wipeAt, wipeFrom),
+            eq(statsMembers.steamId, self),
+            isNotNull(statsDeaths.x),
+            isNotNull(statsDeaths.y),
+          ),
+        )
+        .orderBy(statsDeaths.at)
+        .all();
+      for (const r of found) if (r.x !== null && r.y !== null) rows.push({ at: r.at, x: r.x, y: r.y });
+    }
+    placeCache = { key, at: t, rows };
+    return rows;
+  }
+
+  /** Der Todesort, der zeitlich am nächsten an `at` liegt (höchstens 120 s entfernt) */
+  function placeOf(rows: { at: number; x: number; y: number }[], at: number): { x: number; y: number } | null {
+    let lo = 0;
+    let hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid]!.at < at) lo = mid + 1;
+      else hi = mid;
+    }
+    let best: { at: number; x: number; y: number } | undefined;
+    for (const r of [rows[lo - 1], rows[lo]]) {
+      if (r && Math.abs(r.at - at) <= PLACE_SKEW_MS && (!best || Math.abs(r.at - at) < Math.abs(best.at - at)))
+        best = r;
+    }
+    return best ? { x: best.x, y: best.y } : null;
   }
 
   /** Merkt die Wipe-Zeit des aktiven Servers, sobald die Verbindung sie nennt; `true`: sie ist neu */
@@ -820,7 +1040,8 @@ export function createFights(opts: {
   const sourceOf = (): FightsState['source'] => {
     const s = opts.source();
     if (!s.enabled || !s.fights || s.status === 'off') return 'off';
-    return s.status === 'no-folder' ? 'no-folder' : s.status === 'no-log' ? 'no-log' : 'reading';
+    if (s.status === 'no-folder' || s.status === 'no-log' || s.status === 'no-menu') return s.status;
+    return 'reading';
   };
   const periodOf = (raw: unknown): FightsPeriod =>
     FIGHTS_PERIODS.includes(raw as FightsPeriod) ? (raw as FightsPeriod) : 'wipe';
@@ -875,7 +1096,14 @@ export function createFights(opts: {
       }
       learnWipe();
       const m = model(active.relayId, active.name, period);
-      return { ...m.state, fights: m.state.fights.slice(0, limit), ...rest };
+      const wipeFrom = memo.wipes[active.relayId];
+      const where = places(active.relayId);
+      const fights = m.state.fights.slice(0, limit).map((f) => {
+        const at = m.deathAt.get(f.id);
+        // nur Tode des laufenden Wipes: der Ort gehört zur Karte dieses Wipes
+        return at !== undefined && wipeFrom !== undefined && at >= wipeFrom ? { ...f, place: placeOf(where, at) } : f;
+      });
+      return { ...m.state, fights, ...rest };
     },
     hits(id, rawPeriod) {
       const active = opts.active();
@@ -923,7 +1151,7 @@ export function createFights(opts: {
         memo = { ...memo, clearedAt: now() };
         saveMemo();
         version++;
-        cache = undefined;
+        cache.clear();
         lastLogAt = null;
         notify();
         return { ok: true, text: 'Kampf-Daten gelöscht.' };

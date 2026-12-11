@@ -34,6 +34,21 @@ export const AUTO_TICK_MS = 10_000;
 export const FRESH_MS = 15 * 60_000;
 /** Ohne gefundenen Ordner sucht die App höchstens so oft neu */
 export const SEARCH_RETRY_MS = 5 * 60_000;
+/** Jede weitere erfolglose Suche verdoppelt den Abstand, bis zu diesem */
+export const SEARCH_RETRY_MAX_MS = 60 * 60_000;
+/** So lange wartet ein Takt auf eine laufende Suche; sie läuft danach im Hintergrund weiter */
+export const SEARCH_WAIT_MS = 3_000;
+/** So lange wartet eine Änderung der Einstellung auf die Suche (die Oberfläche soll nicht hängen) */
+export const APPLY_WAIT_MS = 250;
+/** Höchstens so viele Durchgänge des Lesers hält die App für die Kämpfe zurück, bis die Zuordnung zum Server steht */
+const PARKED_MAX = 50;
+
+/**
+ * Server zu einer Adresse des Clients für die Kämpfe: Relay-ID, `null` (die Erkennung ist an und kennt zu dieser
+ * Adresse keinen gekoppelten Server: verwerfen) oder `undefined` (die Erkennung ist aus: der Abnehmer entscheidet).
+ * Ohne Adresse (`undefined`) gilt dasselbe ohne Nachsehen.
+ */
+export type RelayOf = (addr: Address | undefined) => string | null | undefined;
 /** „Zuletzt gespielt“ sieht höchstens so oft nach, ob sich die Serverliste des Clients geändert hat */
 export const MENU_CHECK_MS = 60_000;
 /** So lange versucht die App eine nicht zugeordnete Adresse erneut, wenn sich die Serverliste des Clients ändert */
@@ -146,14 +161,17 @@ export function createAutoServer(opts: {
   /** Ein Server wurde automatisch zum aktiven gemacht */
   onDetected: (relayId: string, name: string) => void;
   onChange: () => void;
-  /**
-   * Abnehmer für die Ansicht „Kämpfe“ (RCP-0048): bekommt nur bei eingeschaltetem „Kämpfe auswerten“ jeden
-   * Durchgang des Lesers. `relayOf` ordnet eine Adresse über die Serverliste des Clients einem gekoppelten Server zu
-   * (nur mit eingeschalteter Erkennung, sonst `undefined`).
-   */
   /** Ordnerauswahl des Systems; `undefined`: abgebrochen. Ohne Angabe lehnt `choose` ab */
   pickFolder?: (start: string | undefined) => Promise<string | undefined>;
-  fights?: { feed(read: LogRead, relayOf: (addr: Address) => string | undefined): void };
+  /**
+   * Abnehmer für die Ansicht „Kämpfe“ (RCP-0048): bekommt nur bei eingeschaltetem „Kämpfe auswerten“ jeden
+   * Durchgang des Lesers, in der Reihenfolge des Lesens. Mit eingeschalteter Erkennung hält die App die Durchgänge
+   * zurück (höchstens `PENDING_MS`), solange die Serverliste des Clients fehlt oder die jüngste Verbindung noch
+   * nicht zugeordnet ist; danach gilt, was die Liste sagt.
+   */
+  fights?: { feed(read: LogRead, relayOf: RelayOf): void };
+  /** Frist je Dateizugriff der Suche nach dem Rust-Ordner (Tests) */
+  searchStatMs?: number;
   log?: Log;
 }): AutoServer {
   const { store, files, env, now } = opts;
@@ -165,6 +183,13 @@ export function createAutoServer(opts: {
   let status: AutoServerState['status'] = reading() ? 'no-folder' : 'off';
   /** Ergebnis der Suche nach dem Rust-Ordner (ohne eingetragenen Ordner) */
   let searched: { dir: string | undefined; at: number } | undefined;
+  /** Laufende Suche; sie hält weder Takt noch Einstellung länger auf als die Wartezeit */
+  let searchRun: Promise<void> | undefined;
+  /** Zählt erfolglose Suchen in Folge (wachsender Abstand) und die Anläufe (ein veraltetes Ergebnis zählt nicht) */
+  let searchFails = 0;
+  let searchGen = 0;
+  /** Für die Kämpfe zurückgehaltene Durchgänge des Lesers */
+  let parked: { reads: LogRead[]; since: number } | undefined;
   let dir: string | undefined;
   let tail: { file: string; tail: LogTail } | undefined;
   let menu: { size: number; mtimeMs: number; data: MenuData; checkedAt: number } | undefined;
@@ -192,12 +217,46 @@ export function createAutoServer(opts: {
     }
   };
 
-  async function rustDir(): Promise<string | undefined> {
+  async function rustDir(waitMs: number): Promise<string | undefined> {
     if (prefs.rustDir) return (await isRustDir(files, prefs.rustDir, env.platform)) ? prefs.rustDir : undefined;
-    const t = now();
-    if (searched && (searched.dir !== undefined || t - searched.at < SEARCH_RETRY_MS)) return searched.dir;
-    searched = { dir: await findRustDir(files, env), at: t };
-    return searched.dir;
+    const retry = Math.min(SEARCH_RETRY_MAX_MS, SEARCH_RETRY_MS * 2 ** Math.min(6, Math.max(0, searchFails - 1)));
+    if (searched && (searched.dir !== undefined || now() - searched.at < retry)) return searched.dir;
+    if (!searchRun) {
+      const gen = searchGen;
+      const done = (found: string | undefined) => {
+        if (gen !== searchGen) return;
+        searched = { dir: found, at: now() };
+        searchFails = found === undefined ? searchFails + 1 : 0;
+      };
+      searchRun = findRustDir(files, env, opts.searchStatMs)
+        .then(done, () => done(undefined))
+        .finally(() => {
+          if (gen !== searchGen) return;
+          searchRun = undefined;
+          // kam das Ergebnis erst nach der Wartezeit, erfährt es die Oberfläche hier; der nächste Takt liest dann
+          if (searched?.dir !== dir) notify();
+        });
+    }
+    // Die Suche kann an einem getrennten Netzlaufwerk hängen: nur kurz warten, sie läuft im Hintergrund zu Ende
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([searchRun, new Promise<void>((r) => (timer = setTimeout(r, waitMs)))]);
+    clearTimeout(timer);
+    return searched?.dir;
+  }
+
+  /** Reicht die Durchgänge des Lesers an die Kämpfe weiter, sobald die Zuordnung zum Server steht */
+  function feedFights(read: LogRead): void {
+    if (!wantFights() || !opts.fights) return void (parked = undefined);
+    if (read.entries || read.first || read.recreated) (parked ??= { reads: [], since: now() }).reads.push(read);
+    if (!parked) return;
+    const data = prefs.detect ? menu?.data : undefined;
+    const waiting = prefs.detect && (!data || pending !== undefined);
+    if (waiting && now() - parked.since < PENDING_MS && parked.reads.length < PARKED_MAX) return;
+    const relayOf: RelayOf = (addr) =>
+      !prefs.detect ? undefined : !data || !addr ? null : (matchServer(addr, data, opts.servers())?.relayId ?? null);
+    const reads = parked.reads;
+    parked = undefined;
+    for (const r of reads) opts.fights.feed(r, relayOf);
   }
 
   /** Serverliste des Clients; liest nur neu, wenn sich Größe oder Änderungszeit geändert haben */
@@ -236,19 +295,19 @@ export function createAutoServer(opts: {
     if (!hit.active && opts.activate(hit.relayId)) opts.onDetected(hit.relayId, hit.name);
   }
 
-  async function runTick(): Promise<void> {
+  async function runTick(waitMs = SEARCH_WAIT_MS): Promise<void> {
     if (!reading()) return;
     const before = status;
     const beforeDir = dir;
     try {
-      dir = await rustDir();
+      dir = await rustDir(waitMs);
       if (!dir) {
         status = 'no-folder';
         tail = undefined;
         return;
       }
       const file = `${dir.replace(/[\\/]+$/, '')}${sep}${LOG_FILE}`;
-      if (tail?.file !== file) tail = { file, tail: createLogTail(files, file, { entries: wantFights }) };
+      if (tail?.file !== file) tail = { file, tail: createLogTail(files, file, { entries: wantFights, now }) };
       const read = await tail.tail.poll();
       if (!read) {
         status = 'no-log';
@@ -270,10 +329,7 @@ export function createAutoServer(opts: {
         }
       }
       await resolve();
-      if (read.entries && wantFights()) {
-        const data = prefs.detect ? menu?.data : undefined;
-        opts.fights?.feed(read, (addr) => (data ? matchServer(addr, data, opts.servers())?.relayId : undefined));
-      }
+      feedFights(read);
       failing = false;
     } catch (e) {
       // ohne Pfad und ohne Inhalt: nur die Art des Fehlers, und nur einmal, bis wieder ein Takt gelingt
@@ -361,8 +417,13 @@ export function createAutoServer(opts: {
         menu = undefined;
         pending = undefined;
         dir = undefined;
+        parked = undefined;
+        searchGen++;
+        searchRun = undefined;
+        searchFails = 0;
         status = reading() ? 'no-folder' : 'off';
-        await runTick();
+        // nicht auf eine hängende Suche warten: die Einstellung gilt sofort, der Ordner folgt
+        await runTick(APPLY_WAIT_MS);
         notify();
       }
       return { ok: true, state: state() };
