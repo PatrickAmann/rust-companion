@@ -289,7 +289,7 @@ export function CameraStage(props: {
           </span>
         ))}
         <span className="camkey">
-          <i style={{ background: `rgb(${skyColour(view, 1).join(' ')})` }} />
+          <i style={{ background: `rgb(${skyColour(view, scene?.day ?? 1).join(' ')})` }} />
           Himmel
         </span>
         <span className="m grow camprobe" data-testid="camera-probe">

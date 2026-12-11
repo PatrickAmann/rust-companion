@@ -583,6 +583,15 @@ export interface PlayerBlob {
 
 /** Höchstens so viele Flecken werden vor dem Zusammenfassen betrachtet (die größten) */
 const PLAYER_PARTS_MAX = 64;
+/** Flecken gelten nur als ein Spieler, wenn ihre Entfernungen so nah beieinander liegen (Stufen bzw. Anteil) */
+const PLAYER_DEPTH_STEPS = 12;
+const PLAYER_DEPTH_SHARE = 0.2;
+
+/** Unterer Median; sortiert die Liste an Ort und Stelle */
+function median(steps: number[]): number {
+  steps.sort((a, b) => a - b);
+  return steps[(steps.length - 1) >> 1]!;
+}
 
 /**
  * Sucht die Spieler im Bild: Bildpunkte mit Material „player“, die sich berühren (auch über Eck), als ein Fleck.
@@ -641,6 +650,10 @@ export function findPlayers(field: RayField): PlayerBlob[] {
         const p = parts[a]!;
         const q = parts[b]!;
         if (q.x0 - p.x1 > gap + 1 || p.x0 - q.x1 > gap + 1 || q.y0 - p.y1 > gap + 1 || p.y0 - q.y1 > gap + 1) continue;
+        // nur bei ähnlicher Entfernung: zwei Spieler hintereinander sind zwei Marken, kein ausgefranster einzelner
+        const mp = median(p.steps);
+        const mq = median(q.steps);
+        if (Math.abs(mp - mq) > Math.max(PLAYER_DEPTH_STEPS, Math.max(mp, mq) * PLAYER_DEPTH_SHARE)) continue;
         p.x0 = Math.min(p.x0, q.x0);
         p.x1 = Math.max(p.x1, q.x1);
         p.y0 = Math.min(p.y0, q.y0);
@@ -655,14 +668,13 @@ export function findPlayers(field: RayField): PlayerBlob[] {
   const blobs: PlayerBlob[] = [];
   for (const p of parts) {
     if (p.steps.length < PLAYER_BLOB_MIN) continue;
-    p.steps.sort((a, b) => a - b);
     blobs.push({
       x: p.x0,
       y: p.y0,
       width: p.x1 - p.x0 + 1,
       height: p.y1 - p.y0 + 1,
       pixels: p.steps.length,
-      steps: p.steps[(p.steps.length - 1) >> 1]!,
+      steps: median(p.steps),
     });
   }
   blobs.sort((a, b) => b.pixels - a.pixels || a.y - b.y || a.x - b.x);

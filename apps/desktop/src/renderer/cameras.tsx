@@ -43,8 +43,8 @@ function drawPainted(canvas: HTMLCanvasElement | null, image: Painted): void {
   if (!canvas) return;
   if (canvas.width !== image.width) canvas.width = image.width;
   if (canvas.height !== image.height) canvas.height = image.height;
-  const pixels = new Uint8ClampedArray(image.width * image.height * 4);
-  pixels.set(image.rgba);
+  // ohne Kopie: das Feld gehört nur diesem Bild
+  const pixels = new Uint8ClampedArray(image.rgba.buffer as ArrayBuffer, image.rgba.byteOffset, image.rgba.length);
   canvas.getContext('2d')?.putImageData(new ImageData(pixels, image.width, image.height), 0, 0);
 }
 
@@ -65,6 +65,8 @@ export interface LiveScene {
   players: PlayerMark[];
   /** Spanne der Tiefe, auf die das Bild abgestimmt ist, in Worten; leer ohne Reichweite */
   depth: string;
+  /** Tageslicht des Bildes (0 Nacht bis 1 Tag), für die Farbe des Himmels in der Legende */
+  day: number;
 }
 
 /**
@@ -77,7 +79,7 @@ function render(
   view: CameraViewMode,
   state: ClearState | undefined,
 ): LiveScene {
-  const scene: LiveScene = { width: rays.width, height: rays.height, players: [], depth: '' };
+  const scene: LiveScene = { width: rays.width, height: rays.height, players: [], depth: '', day: rays.day ?? 1 };
   if (view === 'original') {
     drawPainted(canvas, paintOriginal(rays));
     return scene;

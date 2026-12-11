@@ -402,6 +402,27 @@ describe('RCP-0049 Darstellung „Klar“', () => {
 });
 
 describe('RCP-0049 Spieler', () => {
+  it('[Review] zwei Flecken nebeneinander: bei ähnlicher Entfernung ein Spieler, bei sehr verschiedener zwei', () => {
+    const two = (far: number) =>
+      fieldOf(320, 180, (x, y) => {
+        if (y < 60 || y > 80) return packRay(600, 20, 0);
+        if (x >= 100 && x <= 105) return packRay(25, 20, MATERIAL_PLAYER);
+        if (x >= 114 && x <= 119) return packRay(far, 20, MATERIAL_PLAYER);
+        return packRay(600, 20, 0);
+      });
+    // ausgefranst: dieselbe Entfernung
+    expect(findPlayers(two(27)).map((b) => [b.x, b.width, b.steps])).toEqual([[100, 20, 25]]);
+    // hintereinander: der ferne Spieler behält seine eigene Marke und Entfernung
+    expect(
+      findPlayers(two(400))
+        .map((b) => [b.x, b.width, b.steps])
+        .sort((a, b) => a[0]! - b[0]!),
+    ).toEqual([
+      [100, 6, 25],
+      [114, 6, 400],
+    ]);
+  });
+
   it('[AK Spieler] Innenraum: ein Fleck in Signalfarbe mit Umriss und Entfernung; sonst trägt nichts diese Farbe', () => {
     const f = indoor();
     const blobs = findPlayers(f);

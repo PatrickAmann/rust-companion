@@ -386,6 +386,8 @@ export function createCameras(opts: {
     if (view === next || !CAMERA_VIEW_MODES.includes(next)) return;
     view = next;
     store.write(VIEW_KEY, next);
+    // die Oberfläche nimmt die gemerkte Darstellung als Startwert der nächsten Live-Ansicht: sofort melden
+    onChange();
   };
   /** Bild für die Vorschau: in der gemerkten Darstellung (ohne gemerkte das Original, wie vor RCP-0049) */
   const thumbImage = (s: Sub): RayImage => {
