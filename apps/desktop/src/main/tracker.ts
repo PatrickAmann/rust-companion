@@ -188,6 +188,9 @@ export interface DesktopTracker {
   stop(): void;
 }
 
+const STEAM_LIMITED =
+  'Steam lässt gerade keine Abfrage des Profilnamens zu (zu viele Anfragen von diesem Anschluss). Gib stattdessen den Namen im Spiel ein; die SteamID ist dafür nicht nötig.';
+
 export function createTracker(opts: {
   db: Db;
   store: Store;
@@ -214,6 +217,8 @@ export function createTracker(opts: {
   let lastPoll = -Infinity;
   let lastRelay: string | undefined;
   let lastSearch = -Infinity;
+  /** Steam hat mit HTTP 429 geantwortet: bis dahin keine Anfrage nach einem Profilnamen */
+  let steamPausedUntil = -Infinity;
   let lastAssign = -Infinity;
   let lastTrack = -Infinity;
   let lastLookup = -Infinity;
@@ -861,8 +866,15 @@ export function createTracker(opts: {
         if (direct.many.length > 0) return offer(input.steamId, 'steam', '', direct.many);
         // Ausweichweg: öffentlicher Steam-Profilname, dann Namenssuche auf dem zugeordneten Server
         if (!opts.steam) return bad('Zu dieser SteamID kennt Battlemetrics mit diesem Token keinen Spieler.');
+        // Steam begrenzt Anfragen je Anschluss: in der Pause nicht erneut fragen (jede Anfrage verlängert sie)
+        if (now() < steamPausedUntil) return bad(STEAM_LIMITED);
         const profile = await opts.steam.name(input.steamId);
         if (gone()) return bad(CHANGED);
+        if (!profile.ok && profile.why === 'limited') {
+          steamPausedUntil = now() + profile.retryMs;
+          log('bm', `Steam begrenzt Anfragen (HTTP 429), Pause ${Math.round(profile.retryMs / 60_000)} min`);
+          return bad(STEAM_LIMITED);
+        }
         if (!profile.ok) {
           // nur die Art des Fehlers, nie die SteamID
           if (profile.why === 'unavailable')

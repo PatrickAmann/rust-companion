@@ -280,8 +280,15 @@ describe('RCP-0046 Steam-Profilname', () => {
     const r = await other.name(STEAM_A);
     expect(r).toEqual({ ok: false, why: 'unavailable', detail: 'Weiterleitung auf fremden Host' });
     // Fehlerstatus und Netzfehler nennen nur die Art
-    const status = steamProfiles((async () => res(429, '')) as unknown as typeof fetch);
-    expect(await status.name(STEAM_A)).toEqual({ ok: false, why: 'unavailable', detail: 'HTTP 429' });
+    const status = steamProfiles((async () => res(503, '')) as unknown as typeof fetch);
+    expect(await status.name(STEAM_A)).toEqual({ ok: false, why: 'unavailable', detail: 'HTTP 503' });
+    // HTTP 429: eigene Antwort mit Pause (ohne Angabe 5 min, mit `Retry-After` dessen Wert, mindestens 1 min)
+    const limited = steamProfiles((async () => res(429, '')) as unknown as typeof fetch);
+    expect(await limited.name(STEAM_A)).toEqual({ ok: false, why: 'limited', retryMs: 5 * 60_000 });
+    const hinted = steamProfiles((async () => res(429, '', { 'Retry-After': '900' })) as unknown as typeof fetch);
+    expect(await hinted.name(STEAM_A)).toEqual({ ok: false, why: 'limited', retryMs: 900_000 });
+    const short = steamProfiles((async () => res(429, '', { 'Retry-After': '1' })) as unknown as typeof fetch);
+    expect(await short.name(STEAM_A)).toEqual({ ok: false, why: 'limited', retryMs: 60_000 });
     const net = steamProfiles((async () => {
       throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } });
     }) as unknown as typeof fetch);

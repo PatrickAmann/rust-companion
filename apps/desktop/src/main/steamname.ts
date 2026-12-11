@@ -6,7 +6,9 @@ import { STEAM_ID_RE } from './trackerinput.js';
 export type SteamNameResult =
   | { ok: true; name: string }
   /** `detail`: Art des Fehlers fürs Log (Statuscode, Zeitlimit, Netzfehler), nie die SteamID oder eine Adresse */
-  | { ok: false; why: 'unknown' | 'unavailable'; detail?: string };
+  | { ok: false; why: 'unknown' | 'unavailable'; detail?: string }
+  /** Steam begrenzt Anfragen (HTTP 429); `retryMs`: frühestens dann wieder fragen */
+  | { ok: false; why: 'limited'; retryMs: number };
 
 export interface SteamNames {
   /** Profilname zur SteamID64; `unknown`: Steam kennt das Profil nicht oder nennt keinen Namen */
@@ -16,6 +18,8 @@ export interface SteamNames {
 const HOST = 'steamcommunity.com';
 const TIMEOUT_MS = 10_000;
 const MAX_HOPS = 3;
+/** Pause nach HTTP 429 ohne `Retry-After` */
+const LIMIT_MS = 5 * 60_000;
 const MAX_CHARS = 200_000;
 
 const decode = (text: string) =>
@@ -43,6 +47,11 @@ export function steamProfiles(fetchImpl: typeof fetch = fetch): SteamNames {
       const headers = { Accept: 'text/xml', 'User-Agent': 'rust-companion-desktop' };
       const read = async (res: Response): Promise<SteamNameResult> => {
         if (res.status === 404) return { ok: false, why: 'unknown' };
+        if (res.status === 429) {
+          const seconds = Number(res.headers.get('Retry-After'));
+          const wait = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : LIMIT_MS;
+          return { ok: false, why: 'limited', retryMs: Math.min(Math.max(wait, 60_000), 3_600_000) };
+        }
         if (!res.ok) return { ok: false, why: 'unavailable', detail: `HTTP ${res.status}` };
         const name = parseSteamProfile(await res.text());
         return name ? { ok: true, name } : { ok: false, why: 'unknown' };
