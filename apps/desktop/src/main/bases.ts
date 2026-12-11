@@ -39,7 +39,7 @@ import {
 import { cleanText } from '../shared/mapitems.js';
 import { isCameraId } from './cameras.js';
 import { createMapItems } from './mapitems.js';
-import type { Store } from './settings.js';
+import { secureDelete, type Store } from './settings.js';
 
 type BaseRow = typeof bases.$inferSelect;
 
@@ -82,6 +82,21 @@ export interface DesktopBases {
 }
 
 const WIPE_KEY = 'desktopBasesWipe';
+/**
+ * Ein anderer Wipe als der gemerkte gilt erst (und erst dann verfallen Türcodes), wenn zwei aufeinanderfolgende
+ * Serverinfos, deren Anfragen mindestens so weit auseinanderliegen, dieselbe neue Kennung melden (RCP-0045).
+ */
+export const WIPE_CONFIRM_MS = 60_000;
+
+/** Wipe aus einer Serverinfo, wie ihn der Verfall der Türcodes braucht */
+export interface LiveWipe {
+  key: string;
+  mapSize: number;
+  /** Die Serverinfo nennt Seed, Wipe-Zeitpunkt und Kartengröße (alle größer 0); sonst taugt sie nicht für den Verfall */
+  complete: boolean;
+  /** Zeitpunkt der Anfrage, auf die diese Serverinfo die Antwort ist */
+  askedAt: number;
+}
 const BAD = { ok: false as const, text: 'Ungültige Eingabe.' };
 const CHANGED = { ok: false as const, text: 'Server oder Wipe haben gewechselt. Bitte noch einmal versuchen.' };
 const GONE = { ok: false as const, text: 'Die Basis gibt es nicht mehr.' };
@@ -109,7 +124,7 @@ export function createBases(opts: {
   log: Log;
   active: () => { relayId: string; name: string } | undefined;
   /** Wipe des Servers aus der bestehenden Verbindung; ohne Verbindung `undefined` (dann gilt der zuletzt bekannte) */
-  wipe: (relayId: string) => { key: string; mapSize: number } | undefined;
+  wipe: (relayId: string) => LiveWipe | undefined;
   /** Steht die bestätigte Verbindung zum aktiven Server? Ohne Angabe: nein (der gemerkte Wipe gilt dann als letzter Stand) */
   connected?: () => boolean;
   /** Eingetragene Kameras des Servers (nur Kennung und Name) */
@@ -125,13 +140,14 @@ export function createBases(opts: {
   let stopped = false;
   /** Das WAL ließ sich nicht leeren (eine andere Verbindung liest gerade): `tick()` versucht es wieder */
   let scrubPending = false;
+  /** Vom Server gemeldeter anderer Wipe, der noch auf seine zweite Meldung wartet */
+  let candidate: { relayId: string; key: string; askedAt: number } | undefined;
+  /** Die unvollständige Serverinfo steht schon im Log */
+  let incompleteLogged = false;
 
-  try {
-    // gelöschte und überschriebene Werte nullt SQLite auf dieser Verbindung, statt sie nur freizugeben
-    db.$client.pragma('secure_delete = ON');
-  } catch (e) {
-    log('app', `Basen: secure_delete nicht gesetzt (${kind(e)})`);
-  }
+  // gelöschte und überschriebene Werte nullt SQLite (`secure_delete`): `secureDelete` setzt es für die ganze App
+  // einmal beim Öffnen der Datenbank (RCP-0045) und hier noch einmal, falls das Modul allein läuft (Tests)
+  secureDelete(db, log);
   /**
    * Leert das WAL: dort stünden sonst ältere Fassungen der Seiten mit gelöschten Codes. Ohne Wartezeit: Hält eine
    * andere Verbindung das WAL fest, stünde der Hauptprozess sonst bis zum `busy_timeout` der Verbindung (5 s).
@@ -191,45 +207,90 @@ export function createBases(opts: {
     if (done > 0) scrub();
     return done > 0;
   }
+  /** Gibt es Türcodes dieses Servers in einem anderen Wipe als `keep`? Nur dann kann ein Wechsel etwas kosten. */
+  function hasOlderCodes(relayId: string, keep: string): boolean {
+    return (
+      db
+        .select({ id: baseCodes.id })
+        .from(baseCodes)
+        .innerJoin(bases, eq(bases.id, baseCodes.baseId))
+        .where(and(eq(bases.relayId, relayId), ne(bases.wipe, keep)))
+        .limit(1)
+        .get() !== undefined
+    );
+  }
+  type Synced = {
+    relayId: string;
+    name: string;
+    live: { key: string; mapSize: number } | undefined;
+    /** Die Serverinfo ist da, taugt aber (noch) nicht: unvollständig oder ein noch nicht bestätigter anderer Wipe */
+    unsure: boolean;
+  };
   /**
    * Schreibt den Wipe fort, den die bestehende Verbindung meldet (nur dann liefert `opts.wipe` etwas; nie auf
    * Verdacht). Ist es ein anderer als der gemerkte, verfallen die Türcodes aller anderen Wipes dieses Servers:
-   * Sie sind nach dem Wipe wertlos und nur noch ein Risiko. Gemerkt wird erst nach dem Löschen; scheitert es,
-   * versucht es der nächste Aufruf wieder.
+   * Sie sind nach dem Wipe wertlos und nur noch ein Risiko. Weil das Löschen endgültig ist, genügt dafür keine
+   * einzelne Serverinfo: Sie muss vollständig sein, und erst die zweite Meldung derselben neuen Kennung (Anfragen
+   * mindestens `WIPE_CONFIRM_MS` auseinander) gilt. Bis dahin bleibt der gemerkte Wipe samt Codes stehen, und es
+   * wird nichts geschrieben (`pending`). Gemerkt wird erst nach dem Löschen; scheitert es, versucht es der nächste
+   * Aufruf wieder.
    */
-  function sync(): { relayId: string; name: string; live: { key: string; mapSize: number } | undefined } | undefined {
+  function sync(): Synced | undefined {
     const active = opts.active();
     if (!active) return undefined;
     const found = opts.wipe(active.relayId);
-    const live = found && { key: found.key, mapSize: found.mapSize };
-    if (!live) return { ...active, live };
+    if (!found) return { ...active, live: undefined, unsure: false };
+    if (!found.complete) {
+      // eine unvollständige Antwort unterbricht die Folge: die Bestätigung beginnt von vorn
+      if (candidate?.relayId === active.relayId) candidate = undefined;
+      if (!incompleteLogged) log('app', 'Basen: Serverinfo unvollständig, Wipe nicht übernommen');
+      incompleteLogged = true;
+      return { ...active, live: undefined, unsure: true };
+    }
+    incompleteLogged = false;
+    const live = { key: found.key, mapSize: found.mapSize };
     const old = known()[active.relayId];
-    if (old?.key === live.key && old.mapSize === live.mapSize) return { ...active, live };
+    if (old?.key === live.key && old.mapSize === live.mapSize) {
+      // der gemerkte Wipe ist wieder da: ein Ausreißer dazwischen zählt nicht
+      if (candidate?.relayId === active.relayId) candidate = undefined;
+      return { ...active, live, unsure: false };
+    }
     try {
+      // nur wenn Codes auf dem Spiel stehen, muss sich der Wechsel bestätigen
+      if (old?.key !== live.key && hasOlderCodes(active.relayId, live.key)) {
+        if (candidate?.relayId !== active.relayId || candidate.key !== live.key) {
+          candidate = { relayId: active.relayId, key: live.key, askedAt: found.askedAt };
+          log('app', 'Basen: Server meldet einen anderen Wipe, Türcodes bleiben bis zur Bestätigung');
+          return { ...active, live: undefined, unsure: true };
+        }
+        if (found.askedAt - candidate.askedAt < WIPE_CONFIRM_MS) return { ...active, live: undefined, unsure: true };
+      }
+      candidate = undefined;
       const purged = old?.key !== live.key && purgeOlder(active.relayId, live.key);
       knownCache = { ...known(), [active.relayId]: live };
       store.write(WIPE_KEY, knownCache);
       if (purged) {
-        log('app', 'Basen: neuer Wipe erkannt, Türcodes früherer Wipes gelöscht');
+        log('app', 'Basen: neuer Wipe bestätigt, Türcodes früherer Wipes gelöscht');
         onChange();
       }
     } catch (e) {
       knownCache = undefined;
       log('app', `Basen: Wipe nicht fortgeschrieben (${kind(e)})`);
     }
-    return { ...active, live };
+    return { ...active, live, unsure: false };
   }
   /**
    * Server und Wipe, die gerade gelten. `live`: aus der bestehenden Verbindung. `last`: ohne Verbindung der zuletzt
-   * bestätigte. `pending`: verbunden, aber die Serverinfo dieser Verbindung fehlt noch; dann wird nichts geschrieben
-   * und kein Code herausgegeben, denn der gemerkte Wipe könnte überholt sein.
+   * bestätigte. `pending`: verbunden, aber die Serverinfo dieser Verbindung fehlt noch, ist unvollständig oder meldet
+   * einen noch nicht bestätigten anderen Wipe; dann wird nichts geschrieben und kein Code herausgegeben, denn der
+   * gemerkte Wipe könnte überholt sein.
    */
   function current(): (Scope & { name: string; known: 'live' | 'last' | 'pending' }) | undefined {
     const at = sync();
     if (!at) return undefined;
     const wipe = at.live ?? known()[at.relayId];
     if (!wipe) return undefined;
-    const mode = at.live ? 'live' : opts.connected?.() ? 'pending' : 'last';
+    const mode = at.live ? 'live' : at.unsure || opts.connected?.() ? 'pending' : 'last';
     return { relayId: at.relayId, name: at.name, wipe: wipe.key, mapSize: wipe.mapSize, known: mode };
   }
   /** Die Anfrage gilt nur, solange Server und Wipe dieselben sind wie beim Lesen, und nicht vor der Serverinfo */

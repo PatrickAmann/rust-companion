@@ -4,7 +4,12 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CLIPBOARD_BLIND_MS, createBases, type ClipboardPort } from '../apps/desktop/src/main/bases.js';
+import {
+  CLIPBOARD_BLIND_MS,
+  createBases,
+  WIPE_CONFIRM_MS,
+  type ClipboardPort,
+} from '../apps/desktop/src/main/bases.js';
 import { createDesktopCore } from '../apps/desktop/src/main/core.js';
 import { registerBridge, type BridgeDeps } from '../apps/desktop/src/main/bridge.js';
 import { createMapItems } from '../apps/desktop/src/main/mapitems.js';
@@ -39,7 +44,7 @@ function setup(opts: { db?: ReturnType<typeof openDb>; clipboard?: ClipboardPort
     active: { relayId: 'r1', name: 'Probe-Server' } as { relayId: string; name: string } | undefined,
     wipes: { r1: { key: WIPE1, mapSize: 4000 }, r2: { key: 'x:3000:1', mapSize: 3000 } } as Record<
       string,
-      { key: string; mapSize: number } | undefined
+      { key: string; mapSize: number; complete?: boolean; askedAt?: number } | undefined
     >,
     lines: [] as string[],
     clip: '',
@@ -71,7 +76,11 @@ function setup(opts: { db?: ReturnType<typeof openDb>; clipboard?: ClipboardPort
     now: () => s.t,
     log: (area, text) => void s.lines.push(`${area} ${text}`),
     active: () => s.active,
-    wipe: (relayId) => s.wipes[relayId],
+    // jede Abfrage gilt als frische, vollständige Serverinfo von jetzt (RCP-0045), wenn der Test nichts anderes stellt
+    wipe: (relayId) => {
+      const w = s.wipes[relayId];
+      return w && { complete: true, askedAt: s.t, ...w };
+    },
     connected: () => s.connected,
     cameras: (relayId) => (relayId === 'r1' ? s.cams : []),
     clipboard: opts.clipboard === null ? undefined : (opts.clipboard ?? clipboard),
@@ -431,9 +440,11 @@ describe('RCP-0043 Türcodes als Geheimnisse', () => {
     const second = add('Außenposten');
     code(second, 'Tür', CODE_B);
     const old = ctx();
-    // Wipe
+    // Wipe: erst die zweite Serverinfo mit der neuen Kennung (mindestens 60 s später) gilt (RCP-0045)
     s.wipes.r1 = { key: WIPE2, mapSize: 4000 };
     s.t += 5000;
+    expect(bases.state()).toMatchObject({ wipe: WIPE1, known: 'pending', previous: 0 });
+    s.t += WIPE_CONFIRM_MS;
     expect(bases.state()).toMatchObject({ wipe: WIPE2, bases: [], previous: 2 });
     expect(bases.reveal(old, id, 1).ok).toBe(false);
     expect(db.select().from(baseTable).all()).toHaveLength(2);
@@ -512,12 +523,16 @@ describe('RCP-0043 Türcodes als Geheimnisse', () => {
       const id3 = add('Dritte');
       code(id3, 'Luke', CODE_B);
       s.wipes.r1 = { key: WIPE2, mapSize: 4000 };
+      bases.state();
+      s.t += WIPE_CONFIRM_MS;
       add('Dritte');
       expect(bases.adopt(ctx()).ok).toBe(true);
       expect([found(CODE_A), found(CODE_B), found('Seitentür'), found(NOTE)]).toEqual([false, false, false, true]);
       const id4 = bases.state().bases.find((x) => x.name === 'Zweite')!.id;
       code(id4, 'Neue Tür', CODE_C);
       s.wipes.r1 = { key: '333:4000:3000', mapSize: 4000 };
+      bases.state();
+      s.t += WIPE_CONFIRM_MS;
       expect(bases.dropPrevious(ctx()).ok).toBe(true);
       expect([found(CODE_C), found(NOTE), found('Neue Tür')]).toEqual([false, false, false]);
       // der Betrieb läuft weiter
@@ -796,13 +811,20 @@ describe('RCP-0043 Nacharbeit: Lebensdauer alter Türcodes', () => {
     const changes = s.changes;
     s.wipes.r1 = { key: WIPE2, mapSize: 4000 };
     await bases.tick();
+    // die erste Meldung allein löscht nichts (RCP-0045)
+    expect(codeIds(db)).toEqual([id, other]);
+    s.t += WIPE_CONFIRM_MS;
+    await bases.tick();
     expect(codeIds(db)).toEqual([other]);
     // Name und Notiz der alten Basis bleiben zum Übernehmen
     expect(bases.state()).toMatchObject({ wipe: WIPE2, bases: [], previous: 1, older: 1, known: 'live' });
-    expect(s.lines).toEqual(['app Basen: neuer Wipe erkannt, Türcodes früherer Wipes gelöscht']);
+    expect(s.lines).toEqual([
+      'app Basen: Server meldet einen anderen Wipe, Türcodes bleiben bis zur Bestätigung',
+      'app Basen: neuer Wipe bestätigt, Türcodes früherer Wipes gelöscht',
+    ]);
     expect(s.changes).toBe(changes + 1);
     await bases.tick();
-    expect(s.lines).toHaveLength(1);
+    expect(s.lines).toHaveLength(2);
   });
 
   it('[M1] ohne Serverinfo wird nichts gelöscht, weder offline noch verbunden', async () => {
@@ -823,14 +845,19 @@ describe('RCP-0043 Nacharbeit: Lebensdauer alter Türcodes', () => {
     const { s, db, bases, ctx, add, code } = setup();
     const first = add('Hauptbasis');
     code(first, 'Haupttor', CODE_A);
-    // der Server meldet kurz einen anderen Wipe: die Codes des bisherigen sind weg (bekannte Schwäche)
+    // der Server meldet zweimal im Abstand einen anderen Wipe: die Codes des bisherigen sind weg
     s.wipes.r1 = { key: WIPE2, mapSize: 4000 };
+    await bases.tick();
+    s.t += WIPE_CONFIRM_MS;
     await bases.tick();
     expect(codeIds(db)).toEqual([]);
     const second = add('Zwischenstand');
     code(second, 'Tür', CODE_B);
-    // zurück auf den früheren Wert: der ist jetzt der bestätigte, seine Codes bleiben
+    // zurück auf den früheren Wert, wieder zweimal: der ist jetzt der bestätigte, seine Codes bleiben
     s.wipes.r1 = { key: WIPE1, mapSize: 4000 };
+    await bases.tick();
+    expect(codeIds(db)).toEqual([second]);
+    s.t += WIPE_CONFIRM_MS;
     await bases.tick();
     expect(codeIds(db)).toEqual([]);
     const z = code(first, 'Neu', CODE_C);
@@ -841,6 +868,8 @@ describe('RCP-0043 Nacharbeit: Lebensdauer alter Türcodes', () => {
     const fresh = setup();
     const keep = plant(fresh.db, 'r1', WIPE1, 'Laufend', CODE_A);
     plant(fresh.db, 'r1', WIPE2, 'Alt', CODE_B);
+    await fresh.bases.tick();
+    fresh.s.t += WIPE_CONFIRM_MS;
     await fresh.bases.tick();
     expect(codeIds(fresh.db)).toEqual([keep]);
   });

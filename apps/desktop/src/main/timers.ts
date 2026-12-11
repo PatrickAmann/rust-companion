@@ -69,8 +69,20 @@ export function createTimers(opts: {
           opts.onError?.(e);
         }
       }
+    } catch (e) {
+      // z. B. die Datenbank: der Wecker läuft aus einem Zeitgeber, ein Wurf wäre dort eine unbehandelte Ausnahme
+      opts.onError?.(e);
     } finally {
-      arm();
+      try {
+        arm();
+      } catch (e) {
+        opts.onError?.(e);
+        // der Wecker ließ sich nicht stellen: später noch einmal versuchen
+        if (running) {
+          wake = setTimeout(check, SLEEP_MAX_MS);
+          wake.unref();
+        }
+      }
     }
   }
 

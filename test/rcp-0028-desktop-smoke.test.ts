@@ -240,6 +240,11 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(line)}).length === 4`, 'vier Geräte');
       await cdp.waitFor(`${toggleOf(line, 'Licht Base')}?.disabled === false`, 'Schalter bereit');
       expect(await cdp.eval(`${toggleOf(line, 'Licht Base')}.getAttribute("aria-checked")`)).toBe('false');
+      // die Geräterunde fragt mit Abstand (RCP-0045): warten, bis auch das letzte Gerät seinen Stand hat
+      await cdp.waitFor(
+        '/Tor alt\\s+nicht erreichbar/.test(document.querySelector("[data-testid=overview-devices]")?.innerText ?? "")',
+        'alle Geräte abgefragt',
+      );
       const devicesText = await text('[data-testid=overview-devices]');
       expect(devicesText).toMatch(/Haupt-TC\s+Upkeep reicht noch 7 h \d+ min/);
       expect(devicesText).toMatch(/Tor alt\s+nicht erreichbar/);
@@ -603,7 +608,11 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(bar).toContain('Raid-Alarm „Alarm Kern“');
       expect(bar).toContain('Team online: Probe-Spieler, Dresh <b>Fumble</b>');
       await cdp.waitFor('document.querySelector("[data-testid=nav-count]")?.innerText === "1"', 'Zähler 1');
-      expect(await text('[data-testid=overview-events]')).toContain('Raid-Alarm „Alarm Kern“');
+      // die Liste lädt gebündelt nach (RCP-0045): warten statt sofort prüfen
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=overview-events]")?.innerText.includes("Raid-Alarm „Alarm Kern“")',
+        'Alarm in den Ereignissen der Übersicht',
+      );
       const alarmNotes = (await probeState()).shown.filter((n) => n.title === 'Raid-Alarm „Alarm Kern“');
       expect(alarmNotes).toEqual([
         {
@@ -2251,6 +2260,54 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       }
     },
     120_000,
+  );
+
+  // RCP-0045: scheitert der Start des Kerns, bleibt kein Prozess ohne Fenster: Hinweis in der Oberfläche, Log
+  it.skipIf(!!packagedApp)(
+    '[RCP-0045 Start] ein Fehler beim Start steht im Fenster und im Log; die App bleibt bedienbar',
+    async () => {
+      const dataDir = tmp();
+      const { cdp } = await launch(dataDir, { RC_DESKTOP_FAKE: '1', RC_DESKTOP_FAKE_START_FAIL: '1' });
+      await cdp.waitFor('!!document.querySelector("[data-testid=start-error]")', 'Hinweis auf den Fehler beim Start');
+      expect(await cdp.eval('document.querySelector("[data-testid=start-error]").innerText')).toBe(
+        'Beim Start ist ein Fehler aufgetreten. Teile der App arbeiten womöglich nicht; Näheres steht im Log.',
+      );
+      const log = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      // nur Art und Stelle des Fehlers, nicht seine Meldung
+      expect(log).toMatch(/ app: Start unvollständig: Error index\.js:\d+/);
+      expect(log).not.toContain('Probe: Start scheitert');
+      if (shotDir) {
+        mkdirSync(shotDir, { recursive: true });
+        writeFileSync(path.join(shotDir, 'rcp-0045-startfehler-hell.png'), await cdp.screenshot());
+        await cdp.dark(true);
+        writeFileSync(path.join(shotDir, 'rcp-0045-startfehler-dunkel.png'), await cdp.screenshot());
+        await cdp.dark(false);
+      }
+      // die Brücke arbeitet: Zustand lesen, Ansicht wechseln
+      expect(await cdp.eval('window.rc.state().then((s) => s.servers.length)')).toBe(0);
+      await cdp.eval('document.querySelector("nav button[data-view=settings]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-settings]")', 'Einstellungen');
+      expect(await cdp.eval('!!document.querySelector("[data-testid=start-error]")')).toBe(true);
+    },
+    60_000,
+  );
+
+  // RCP-0045: Umgebungsvariablen, die Electron oder die Entwicklung umlenken, wirken in der gepackten App nicht
+  it.skipIf(!packagedApp)(
+    '[RCP-0045 gepackt] `ELECTRON_RENDERER_URL`, `ELECTRON_RUN_AS_NODE` und `RC_DESKTOP_FAKE` ändern nichts',
+    async () => {
+      const { cdp } = await launch(tmp(), {
+        ELECTRON_RENDERER_URL: 'http://127.0.0.1:9/fremd',
+        // Fuse `RunAsNode` ist aus: die Exe startet trotzdem als App mit Fenster
+        ELECTRON_RUN_AS_NODE: '1',
+        RC_DESKTOP_FAKE: '1',
+        RC_DESKTOP_FAKE_START_FAIL: '1',
+      });
+      expect(await cdp.eval('location.protocol')).toBe('file:');
+      expect(await cdp.eval('window.rc.info().then((i) => [i.fake, i.startError ?? null])')).toEqual([false, null]);
+      expect(await cdp.eval('!!document.querySelector("[data-testid=start-error]")')).toBe(false);
+    },
+    60_000,
   );
 
   it.skipIf(!packagedApp)(

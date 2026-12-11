@@ -20,7 +20,7 @@ import { createLog } from '@rust-companion/core/log.js';
 import { FacepunchAuth, FacepunchPush, LOGIN_RETURN_URL } from '@rust-companion/core/rustplus/facepunch.js';
 import { FacepunchRelay, useProtoFile } from '@rust-companion/core/rustplus/relay.js';
 import { CHANNELS } from '../shared/api.js';
-import { fileLog } from './applog.js';
+import { describeError, fileLog } from './applog.js';
 import { AUTO_TICK_MS } from './autoserver.js';
 import type { ClipboardPort } from './bases.js';
 import { registerBridge } from './bridge.js';
@@ -35,18 +35,35 @@ import { createMinimap, MINIMAP_MIN_HEIGHT, MINIMAP_MIN_WIDTH, type Bounds, type
 import type { Notice } from './notify.js';
 import { dataDir, dataPaths } from './paths.js';
 import { nodeClientFiles } from './rustclient.js';
-import { createStore } from './settings.js';
+import { createStore, secureDelete } from './settings.js';
 import { BM_TOKEN_URL } from './tracker.js';
 import { githubReleases } from './update.js';
-import { isOwnSender, sendToWindows } from './windows.js';
+import { createBatcher, isOwnSender, sendToWindows } from './windows.js';
 
 const TITLEBAR_HEIGHT = 40;
 const TICK_MS = 60_000;
-/** Takt der Beobachtung im Hintergrund; die Module begrenzen ihre Abfragen selbst (Team 15 s, Zeit 30 s, Info und Geräte 60 s) */
+/**
+ * Takt der Beobachtung im Hintergrund; die Module begrenzen ihre Abfragen je Art selbst (Team 15 s, Zeit 30 s, Info
+ * und je Gerät 60 s), die Summe hält die gemeinsame Drossel unter dem Kontingent von Rust+ (`throttle.ts`)
+ */
 const WATCH_MS = 5_000;
 const OPEN_NOTES_MAX = 20;
 // Probe-Daten statt Facepunch: nur in der ungepackten App (Rauchtest, Entwicklung ohne Steam)
 const fake = !app.isPackaged && process.env.RC_DESKTOP_FAKE === '1';
+// Probe-Modus: der Start scheitert absichtlich (Rauchtest der Fehlermeldung, RCP-0045)
+const failStart = fake && process.env.RC_DESKTOP_FAKE_START_FAIL === '1';
+// Adresse des Entwicklungsservers (`electron-vite dev`): nur in der ungepackten App. Gepackt lüde sonst jede in der
+// Umgebung stehende Adresse mit voller Brücke in die Fenster (RCP-0045).
+const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined;
+/** Gehört die Adresse zum Entwicklungsserver (gleicher Ursprung)? */
+function isDevUrl(url: string): boolean {
+  if (!devUrl) return false;
+  try {
+    return new URL(url).origin === new URL(devUrl).origin;
+  } catch {
+    return false;
+  }
+}
 // Kamera-Broadcasts mitschreiben, um den Dekodierer an echten Daten zu prüfen: nur in der ungepackten App
 const recordCameras = !app.isPackaged && process.env.RC_DESKTOP_CAMERA_RECORD === '1';
 // Suche nach einer neuen Version: echt bei GitHub fragt nur die gepackte App. Ungepackt (Entwicklung) nur mit
@@ -78,8 +95,33 @@ let mainClosed = false;
 /** Nach dem Schließen der Minimap so lange warten, ob gleich auch die App endet (das System schließt alle Fenster) */
 const MINIMAP_CLOSE_WAIT_MS = 400;
 let db: Db | undefined;
+/** Die Datenbank ist geschlossen: danach schreibt nichts mehr */
+let dbClosed = false;
 let core: DesktopCore | undefined;
 let quitting = false;
+/** Wiederkehrende Zeitgeber des Hauptprozesses; `before-quit` löscht sie, bevor die Datenbank schließt */
+const intervals: NodeJS.Timeout[] = [];
+const every = (ms: number, run: () => void): void => {
+  const timer = setInterval(run, ms);
+  timer.unref();
+  intervals.push(timer);
+};
+/** Schreibt ins App-Log, sobald es das gibt (vorher nur ungepackt auf die Konsole) */
+let appLog: ((area: string, text: string) => void) | undefined;
+/** Der Start ist nicht ganz gelungen: die Oberfläche zeigt es an (`AppInfo.startError`) */
+let startError: string | undefined;
+/** Merkt Lage und Größe der Minimap, solange ihr Fenster besteht */
+let rememberMinimap: (() => void) | undefined;
+
+// Unbehandelte Ausnahmen und Ablehnungen im Hauptprozess: ins Log statt in Electrons Fehlerdialog. Nur Art und
+// Stelle des Fehlers, nie seine Meldung (sie kann Pfade, Adressen oder Werte enthalten).
+const unhandled = (what: string) => (e: unknown) => {
+  const line = `${what}: ${describeError(e)}`;
+  if (appLog) appLog('app', line);
+  else if (!app.isPackaged) process.stderr.write(`${line}\n`);
+};
+process.on('uncaughtException', unhandled('Unbehandelte Ausnahme'));
+process.on('unhandledRejection', unhandled('Unbehandelte Ablehnung'));
 
 const overlay = () =>
   nativeTheme.shouldUseDarkColors
@@ -118,15 +160,13 @@ function loadApp(win: BrowserWindow, view?: string): void {
   });
   win.webContents.on('will-navigate', (e, url) => {
     if (url === win.webContents.getURL()) return;
-    const dev = process.env.ELECTRON_RENDERER_URL;
-    if (!dev || !url.startsWith(dev)) {
+    if (!isDevUrl(url)) {
       e.preventDefault();
       openExternal(url);
     }
   });
   win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-  const dev = process.env.ELECTRON_RENDERER_URL;
-  if (dev) void win.loadURL(view ? `${dev}?view=${view}` : dev);
+  if (devUrl) void win.loadURL(view ? `${devUrl}?view=${view}` : devUrl);
   else void win.loadFile(path.join(import.meta.dirname, '../renderer/index.html'), view ? { query: { view } } : {});
 }
 
@@ -189,8 +229,15 @@ function createMinimapWindow(bounds: Bounds, opacity: number): void {
   let timer: NodeJS.Timeout | undefined;
   const remember = () => {
     clearTimeout(timer);
-    if (!win.isDestroyed()) minimap?.moved(win.getNormalBounds());
+    // nach dem Schließen der Datenbank (Beenden) wird nichts mehr gemerkt: `before-quit` hat es schon getan
+    if (dbClosed || win.isDestroyed()) return;
+    try {
+      minimap?.moved(win.getNormalBounds());
+    } catch (e) {
+      appLog?.('app', `Minimap: Lage nicht gemerkt (${errorKind(e)})`);
+    }
   };
+  rememberMinimap = remember;
   const later = () => {
     clearTimeout(timer);
     timer = setTimeout(remember, 400);
@@ -214,7 +261,7 @@ function createMinimapWindow(bounds: Bounds, opacity: number): void {
       minimap?.closedByUser();
     }, MINIMAP_CLOSE_WAIT_MS);
     // die Oberfläche erfährt sofort, dass das Fenster zu ist
-    if (!quitting && !mainClosed) sendAll(CHANNELS.changed);
+    if (!quitting && !mainClosed) changed();
   };
   win.on('close', () => {
     remember();
@@ -223,6 +270,7 @@ function createMinimapWindow(bounds: Bounds, opacity: number): void {
   // schließt die Oberfläche das Fenster selbst, kommt nur dieses Ereignis
   win.on('closed', () => {
     clearTimeout(timer);
+    if (rememberMinimap === remember) rememberMinimap = undefined;
     gone();
   });
   loadApp(win, 'minimap');
@@ -233,7 +281,15 @@ function sendAll(channel: string, ...args: unknown[]): void {
   sendToWindows([mainWindow, minimapWindow], channel, ...args);
 }
 
+/**
+ * Der Zustand hat sich geändert: die Fenster laden neu. Gehäufte Meldungen (viele Module melden in derselben
+ * Sekunde) gehen gesammelt hinaus, höchstens eine je 150 ms.
+ */
+const changed = createBatcher(() => sendAll(CHANNELS.changed));
+
 function showWindow(): void {
+  // eine zweite Instanz während des Beendens öffnet kein Fenster mehr (der Kern hält schon an)
+  if (quitting || mainClosed) return;
   if (!mainWindow) return createWindow();
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
@@ -252,9 +308,20 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting || !core) return;
     quitting = true;
     e.preventDefault();
+    // nichts läuft mehr an, was nach dem Schließen der Datenbank noch schreiben könnte
+    for (const timer of intervals) clearInterval(timer);
+    intervals.length = 0;
+    changed.stop();
+    // Lage der Minimap jetzt merken: ihr `close` kommt erst, wenn die Datenbank zu ist
+    rememberMinimap?.();
     const closing = core;
     void Promise.race([closing.stop(), new Promise((r) => setTimeout(r, 3_000))]).finally(() => {
-      db?.$client.close();
+      dbClosed = true;
+      try {
+        db?.$client.close();
+      } catch (err) {
+        appLog?.('app', `Datenbank schließen: ${errorKind(err)}`);
+      }
       app.quit();
     });
   });
@@ -283,225 +350,269 @@ if (!app.requestSingleInstanceLock()) {
       toFile(line);
       if (!app.isPackaged) process.stdout.write(`${line}\n`);
     });
+    appLog = log;
     log('app', `rust-companion ${app.getVersion()} (Desktop) startet${fake ? ', Probe-Daten' : ''}`);
-    const ports = fake
-      ? await createFakePorts({
-          mapSize: Number(process.env.RC_DESKTOP_FAKE_MAP) || undefined,
-          // gestelltes neuestes Release, z. B. `v9.9.9` (Rauchtest, Oberfläche des Hinweises)
-          release: process.env.RC_DESKTOP_FAKE_RELEASE?.slice(0, 40),
-        })
-      : {
-          auth: new FacepunchAuth(),
-          push: new FacepunchPush(),
-          relay: new FacepunchRelay(),
-          returnUrl: LOGIN_RETURN_URL,
-        };
-    const changed = () => sendAll(CHANNELS.changed);
-    // Klick auf eine Benachrichtigung: Fenster nach vorn, Ansicht „Alarme & Timer“
-    const openAlarms = () => {
-      showWindow();
-      mainWindow?.webContents.send(CHANNELS.navigate, 'alarms');
-    };
-    /** Probe-Modus: gezeigte Benachrichtigungen und gesprochene Texte werden nur gezählt */
-    const shown: Notice[] = [];
-    const spoken: string[] = [];
-    /** Probe-Modus: Adressen, die die App im Browser geöffnet hätte */
-    const opened: string[] = [];
-    /** Hält offene Benachrichtigungen fest, sonst räumt die Speicherverwaltung sie samt Klick-Rückruf weg */
-    const open = new Set<Notification>();
-    const notify = (n: Notice) => {
-      if (fake) return void shown.push(n);
-      if (!Notification.isSupported()) return;
-      const note = new Notification({ title: n.title, body: n.body, silent: n.silent, icon: ICON });
-      open.add(note);
-      // höchstens die letzten 20 festhalten (ältere bleiben im System stehen, ihr Klick öffnet die Ansicht dann nicht mehr)
-      if (open.size > OPEN_NOTES_MAX) open.delete(open.values().next().value as Notification);
-      note.on('click', () => {
-        open.delete(note);
-        openAlarms();
-      });
-      note.on('close', () => open.delete(note));
-      note.on('failed', () => open.delete(note));
-      note.show();
-    };
-    // Globale Hotkeys (RCP-0042): nur Tastendruck an die App, nichts geht ins Spiel. Im Probe-Modus wird nie eine
-    // echte Taste belegt; der Rauchtest löst die Kombination über die Probe aus.
-    const probeHotkeys = fake ? memoryHotkeys() : undefined;
-    const hotkeys: HotkeyPort = probeHotkeys ?? {
-      register: (hotkey, onPress) => globalShortcut.register(hotkey, onPress),
-      unregister: (hotkey) => globalShortcut.unregister(hotkey),
-      unregisterAll: () => globalShortcut.unregisterAll(),
-    };
-    // Zwischenablage für Türcodes (RCP-0043). Im Probe-Modus bleibt die echte Zwischenablage unberührt.
-    let probeClip = '';
-    const clip: ClipboardPort = fake
-      ? {
-          read: async () => probeClip,
-          write: async (text) => void (probeClip = text),
-          clear: () => void (probeClip = ''),
-        }
-      : {
-          read: () => clipboard.readText(),
-          write: (text) => clipboard.writeText(text),
-          clear: () => clipboard.clear(),
-        };
-    const desktop = createDesktopCore({
-      db,
-      hotkeys,
-      clipboard: clip,
-      auth: ports.auth,
-      push: ports.push,
-      relay: ports.relay,
-      log,
-      onChange: changed,
-      notifier: { show: notify },
-      mapCache: fileMapCache(paths.maps, log),
-      cameraThumbs: fileThumbCache(paths.cameras, log),
-      cameraRecord: recordCameras ? createCameraRecorder(paths.cameraRecordings, Date.now, log) : undefined,
-      speak: (text) => {
-        if (fake) spoken.push(text);
-        mainWindow?.webContents.send(CHANNELS.speak, text);
-      },
-      client: { files: nodeClientFiles(), env: { platform: process.platform, env: process.env, home: homedir() } },
-      updates: {
-        version: app.getVersion(),
-        source: 'release' in ports ? ports.release : realUpdateCheck ? githubReleases(app.getVersion()) : undefined,
-      },
-      // Battlemetrics (RCP-0041): echte API nur mit dem Token des Nutzers; im Probe-Modus die unechte, ohne Netz
-      battlemetrics: 'battlemetrics' in ports ? ports.battlemetrics : (token) => new BattlemetricsApi(token),
-    });
-    core = desktop;
-    const area = (d: Electron.Display): Bounds => ({ ...d.workArea });
-    const mini = createMinimap({
-      store: createStore(db),
-      onChange: changed,
-      window: {
-        isOpen: () => !!minimapWindow && !minimapWindow.isDestroyed(),
-        open: createMinimapWindow,
-        close: () => minimapWindow?.close(),
-        setOpacity: (opacity) => minimapWindow?.setOpacity(opacity),
-        setBounds: (bounds) => minimapWindow?.setBounds(bounds),
-        displays: () => ({ all: screen.getAllDisplays().map(area), primary: area(screen.getPrimaryDisplay()) }),
-        // Electron setzt die Deckkraft eines Fensters nur unter Windows und macOS um
-        opacitySupported: process.platform !== 'linux',
-      },
-    });
-    minimap = mini;
-    /** Probe-Modus: Zahl der Änderungen an der Minimap aus der Oberfläche (der Rauchtest prüft, dass sie nicht von selbst kommen) */
-    let minimapSets = 0;
-    registerBridge(ipcMain, {
-      info: () => ({ version: app.getVersion(), dataDir: dir, platform: process.platform, fake }),
-      state: () => desktop.state(),
-      link: () =>
-        desktop.link(() =>
-          mainWindow
-            ? captureLogin({ parent: mainWindow, loginUrl: ports.auth.loginUrl(), returnUrl: ports.returnUrl })
-            : Promise.resolve(null),
-        ),
-      unlink: () => desktop.unlink(),
-      useServer: (id) => desktop.useServer(id),
-      overview: () => desktop.overview(),
-      devices: () => desktop.devices(),
-      switchDevice: (relayId, entityId, on) => desktop.switchDevice(relayId, entityId, on),
-      renameDevice: (relayId, entityId, name) => desktop.renameDevice(relayId, entityId, name),
-      removeDevice: (relayId, entityId) => desktop.removeDevice(relayId, entityId),
-      activity: desktop.activity,
-      map: desktop.map,
-      stats: desktop.stats,
-      cameras: desktop.cameras,
-      autoServer: desktop.autoServer,
-      update: desktop.update,
-      automation: desktop.automation,
-      openRelease: () => {
-        // die Adresse baut `update.ts` aus dem geprüften Tag; aus der Oberfläche kommt keine
-        const url = desktop.update.url();
-        if (!url) return false;
-        if (fake) opened.push(url);
-        else void shell.openExternal(url);
-        return true;
-      },
-      bases: desktop.bases,
-      tracker: desktop.tracker,
-      openBmTokens: () => {
-        // feste Adresse aus `tracker.ts`; aus der Oberfläche kommt keine
-        if (fake) opened.push(BM_TOKEN_URL);
-        else void shell.openExternal(BM_TOKEN_URL);
-        return true;
-      },
-      viewer: (event) => {
-        const sender = (event as { sender?: unknown }).sender;
-        if (isOwnSender(sender, [mainWindow])) return 'main';
-        return isOwnSender(sender, [minimapWindow]) ? 'minimap' : undefined;
-      },
-      minimap: {
-        state: () => mini.state(),
-        set: (patch) => {
-          minimapSets++;
-          return mini.set(patch);
-        },
-        reset: () => mini.reset(),
-      },
-      probe:
-        'probe' in ports
-          ? (name, arg) => {
-              if (name === 'alarm') return ports.probe.alarm();
-              if (name === 'team') return ports.probe.team();
-              if (name === 'death') return ports.probe.death();
-              // eine gestellte Vorgeschichte (Wege, Tode, Standzeiten) für Statistik und Karte
-              if (name === 'stats') return desktop.feedStats(ports.probe.session());
-              if (name === 'chat') return typeof arg === 'string' && ports.probe.chat(arg.slice(0, 200));
-              if (name === 'timer') {
-                return typeof arg === 'number' && desktop.startTimer('Probe-Timer', Math.max(100, arg)).ok;
-              }
-              if (name === 'click') return void openAlarms();
-              // Battlemetrics: ein Probe-Spieler kommt oder geht, danach sofort ein Abruf
-              if (name === 'bm') return ports.probe.bm() && desktop.tracker.tick(true).then(() => true);
-              if (name === 'bmHistory') {
-                return typeof arg === 'string' && desktop.tracker.feed(arg.slice(0, 12), fakeObserved(Date.now()));
-              }
-              // Hotkey gedrückt (RCP-0042): `false`, wenn die Kombination nicht angemeldet ist
-              if (name === 'hotkey') return typeof arg === 'string' && !!probeHotkeys?.press(arg.slice(0, 40));
-              // Probe-Zwischenablage (RCP-0043): nur ob und wie viel darin steht, nie der Inhalt
-              if (name === 'clipboard') return { filled: probeClip !== '', length: probeClip.length };
-              if (name === 'state') {
-                return {
-                  shown,
-                  spoken,
-                  opened,
-                  sent: ports.probe.sent(),
-                  minimapSets,
-                  cameras: ports.probe.cameras(),
-                  releaseRequests: ports.probe.releaseRequests(),
-                  bmRequests: ports.probe.bmRequests(),
-                };
-              }
-              return null;
-            }
-          : undefined,
-      // nur die beiden eigenen Fenster; das Login-Fenster und alles andere bekommen keine Antwort
-      trusted: (event) => isOwnSender((event as { sender?: unknown }).sender, [mainWindow, minimapWindow]),
-    });
-    desktop.start();
-    setInterval(() => desktop.tick(), TICK_MS).unref();
-    setInterval(() => desktop.watch(), WATCH_MS).unref();
-    setInterval(() => desktop.cameras.tick(), CAMERA_TICK_MS).unref();
-    createWindow();
-    mini.start();
-    // Erst nach dem Fenster: nichts hiervon darf den Start aufhalten oder verhindern.
-    // Dateien des Rust-Clients: ohne die Einstellung (Standard aus) ohne Wirkung und ohne Dateizugriff. `tick()` wirft
-    // nicht; sollte es doch geschehen, bleibt der Takt bestehen und das Log nennt nur die Art des Fehlers (keinen Pfad).
-    const autoTick = () => {
-      try {
-        desktop.autoServer.tick().catch((e: unknown) => log('app', `Erkennung des Servers: ${errorKind(e)}`));
-      } catch (e) {
-        log('app', `Erkennung des Servers: ${errorKind(e)}`);
-      }
-    };
-    autoTick();
-    setInterval(autoTick, AUTO_TICK_MS).unref();
-    const updateTick = () =>
-      void desktop.update.tick().catch((e: unknown) => log('app', `Versionssuche: ${errorKind(e)}`));
-    updateTick();
-    setInterval(updateTick, UPDATE_TICK_MS).unref();
+    // einmal für die ganze App: gelöschte Werte (Türcodes, Tokens, Kopplung, Protokoll) überschreibt SQLite mit Nullen
+    secureDelete(db, log);
+    try {
+      await assemble(db, log);
+    } catch (e) {
+      // ohne Kern und Brücke gibt es nichts zu zeigen: melden und beenden, statt ohne Fenster weiterzulaufen
+      log('app', `Start fehlgeschlagen: ${describeError(e)}`);
+      dialog.showErrorBox(
+        'rust-companion',
+        `Die App konnte nicht starten (${errorKind(e)}). Näheres steht im Log:\n${paths.log}`,
+      );
+      app.exit(1);
+    }
   });
+}
+
+/** Baut Kern, Minimap und Brücke, öffnet das Fenster und startet danach den Kern */
+async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void> {
+  const ports = fake
+    ? await createFakePorts({
+        mapSize: Number(process.env.RC_DESKTOP_FAKE_MAP) || undefined,
+        // gestelltes neuestes Release, z. B. `v9.9.9` (Rauchtest, Oberfläche des Hinweises)
+        release: process.env.RC_DESKTOP_FAKE_RELEASE?.slice(0, 40),
+      })
+    : {
+        auth: new FacepunchAuth(),
+        push: new FacepunchPush(),
+        relay: new FacepunchRelay(),
+        returnUrl: LOGIN_RETURN_URL,
+      };
+  // Klick auf eine Benachrichtigung: Fenster nach vorn, Ansicht „Alarme & Timer“
+  const openAlarms = () => {
+    showWindow();
+    mainWindow?.webContents.send(CHANNELS.navigate, 'alarms');
+  };
+  /** Probe-Modus: gezeigte Benachrichtigungen und gesprochene Texte werden nur gezählt */
+  const shown: Notice[] = [];
+  const spoken: string[] = [];
+  /** Probe-Modus: Adressen, die die App im Browser geöffnet hätte */
+  const opened: string[] = [];
+  /** Hält offene Benachrichtigungen fest, sonst räumt die Speicherverwaltung sie samt Klick-Rückruf weg */
+  const open = new Set<Notification>();
+  const notify = (n: Notice) => {
+    if (fake) return void shown.push(n);
+    if (!Notification.isSupported()) return;
+    const note = new Notification({ title: n.title, body: n.body, silent: n.silent, icon: ICON });
+    open.add(note);
+    // höchstens die letzten 20 festhalten (ältere bleiben im System stehen, ihr Klick öffnet die Ansicht dann nicht mehr)
+    if (open.size > OPEN_NOTES_MAX) open.delete(open.values().next().value as Notification);
+    note.on('click', () => {
+      open.delete(note);
+      openAlarms();
+    });
+    note.on('close', () => open.delete(note));
+    note.on('failed', () => open.delete(note));
+    note.show();
+  };
+  // Globale Hotkeys (RCP-0042): nur Tastendruck an die App, nichts geht ins Spiel. Im Probe-Modus wird nie eine
+  // echte Taste belegt; der Rauchtest löst die Kombination über die Probe aus.
+  const probeHotkeys = fake ? memoryHotkeys() : undefined;
+  const hotkeys: HotkeyPort = probeHotkeys ?? {
+    register: (hotkey, onPress) => globalShortcut.register(hotkey, onPress),
+    unregister: (hotkey) => globalShortcut.unregister(hotkey),
+    unregisterAll: () => globalShortcut.unregisterAll(),
+  };
+  // Zwischenablage für Türcodes (RCP-0043). Im Probe-Modus bleibt die echte Zwischenablage unberührt.
+  let probeClip = '';
+  const clip: ClipboardPort = fake
+    ? {
+        read: async () => probeClip,
+        write: async (text) => void (probeClip = text),
+        clear: () => void (probeClip = ''),
+      }
+    : {
+        read: () => clipboard.readText(),
+        write: (text) => clipboard.writeText(text),
+        clear: () => clipboard.clear(),
+      };
+  const desktop = createDesktopCore({
+    db,
+    hotkeys,
+    clipboard: clip,
+    auth: ports.auth,
+    push: ports.push,
+    relay: ports.relay,
+    log,
+    onChange: changed,
+    notifier: { show: notify },
+    mapCache: fileMapCache(paths.maps, log),
+    cameraThumbs: fileThumbCache(paths.cameras, log),
+    cameraRecord: recordCameras ? createCameraRecorder(paths.cameraRecordings, Date.now, log) : undefined,
+    speak: (text) => {
+      if (fake) spoken.push(text);
+      mainWindow?.webContents.send(CHANNELS.speak, text);
+    },
+    client: { files: nodeClientFiles(), env: { platform: process.platform, env: process.env, home: homedir() } },
+    updates: {
+      version: app.getVersion(),
+      source: 'release' in ports ? ports.release : realUpdateCheck ? githubReleases(app.getVersion()) : undefined,
+    },
+    // Battlemetrics (RCP-0041): echte API nur mit dem Token des Nutzers; im Probe-Modus die unechte, ohne Netz
+    battlemetrics: 'battlemetrics' in ports ? ports.battlemetrics : (token) => new BattlemetricsApi(token),
+  });
+  core = desktop;
+  const area = (d: Electron.Display): Bounds => ({ ...d.workArea });
+  const mini = createMinimap({
+    store: createStore(db),
+    onChange: changed,
+    window: {
+      isOpen: () => !!minimapWindow && !minimapWindow.isDestroyed(),
+      open: createMinimapWindow,
+      close: () => minimapWindow?.close(),
+      setOpacity: (opacity) => minimapWindow?.setOpacity(opacity),
+      setBounds: (bounds) => minimapWindow?.setBounds(bounds),
+      displays: () => ({ all: screen.getAllDisplays().map(area), primary: area(screen.getPrimaryDisplay()) }),
+      // Electron setzt die Deckkraft eines Fensters nur unter Windows und macOS um
+      opacitySupported: process.platform !== 'linux',
+    },
+  });
+  minimap = mini;
+  /** Probe-Modus: Zahl der Änderungen an der Minimap aus der Oberfläche (der Rauchtest prüft, dass sie nicht von selbst kommen) */
+  let minimapSets = 0;
+  registerBridge(ipcMain, {
+    info: () => ({ version: app.getVersion(), dataDir: dir, platform: process.platform, fake, startError }),
+    state: () => desktop.state(),
+    link: () =>
+      desktop.link(() =>
+        mainWindow
+          ? captureLogin({ parent: mainWindow, loginUrl: ports.auth.loginUrl(), returnUrl: ports.returnUrl })
+          : Promise.resolve(null),
+      ),
+    unlink: () => desktop.unlink(),
+    useServer: (id) => desktop.useServer(id),
+    overview: () => desktop.overview(),
+    devices: () => desktop.devices(),
+    switchDevice: (relayId, entityId, on) => desktop.switchDevice(relayId, entityId, on),
+    renameDevice: (relayId, entityId, name) => desktop.renameDevice(relayId, entityId, name),
+    removeDevice: (relayId, entityId) => desktop.removeDevice(relayId, entityId),
+    activity: desktop.activity,
+    map: desktop.map,
+    stats: desktop.stats,
+    cameras: desktop.cameras,
+    autoServer: desktop.autoServer,
+    update: desktop.update,
+    automation: desktop.automation,
+    openRelease: () => {
+      // die Adresse baut `update.ts` aus dem geprüften Tag; aus der Oberfläche kommt keine
+      const url = desktop.update.url();
+      if (!url) return false;
+      if (fake) opened.push(url);
+      else void shell.openExternal(url);
+      return true;
+    },
+    bases: desktop.bases,
+    tracker: desktop.tracker,
+    openBmTokens: () => {
+      // feste Adresse aus `tracker.ts`; aus der Oberfläche kommt keine
+      if (fake) opened.push(BM_TOKEN_URL);
+      else void shell.openExternal(BM_TOKEN_URL);
+      return true;
+    },
+    viewer: (event) => {
+      const sender = (event as { sender?: unknown }).sender;
+      if (isOwnSender(sender, [mainWindow])) return 'main';
+      return isOwnSender(sender, [minimapWindow]) ? 'minimap' : undefined;
+    },
+    minimap: {
+      state: () => mini.state(),
+      set: (patch) => {
+        minimapSets++;
+        return mini.set(patch);
+      },
+      reset: () => mini.reset(),
+    },
+    probe:
+      'probe' in ports
+        ? (name, arg) => {
+            if (name === 'alarm') return ports.probe.alarm();
+            if (name === 'team') return ports.probe.team();
+            if (name === 'death') return ports.probe.death();
+            // eine gestellte Vorgeschichte (Wege, Tode, Standzeiten) für Statistik und Karte
+            if (name === 'stats') return desktop.feedStats(ports.probe.session());
+            if (name === 'chat') return typeof arg === 'string' && ports.probe.chat(arg.slice(0, 200));
+            if (name === 'timer') {
+              return typeof arg === 'number' && desktop.startTimer('Probe-Timer', Math.max(100, arg)).ok;
+            }
+            if (name === 'click') return void openAlarms();
+            // Battlemetrics: ein Probe-Spieler kommt oder geht, danach sofort ein Abruf
+            if (name === 'bm') return ports.probe.bm() && desktop.tracker.tick(true).then(() => true);
+            if (name === 'bmHistory') {
+              return typeof arg === 'string' && desktop.tracker.feed(arg.slice(0, 12), fakeObserved(Date.now()));
+            }
+            // Hotkey gedrückt (RCP-0042): `false`, wenn die Kombination nicht angemeldet ist
+            if (name === 'hotkey') return typeof arg === 'string' && !!probeHotkeys?.press(arg.slice(0, 40));
+            // Probe-Zwischenablage (RCP-0043): nur ob und wie viel darin steht, nie der Inhalt
+            if (name === 'clipboard') return { filled: probeClip !== '', length: probeClip.length };
+            if (name === 'state') {
+              return {
+                shown,
+                spoken,
+                opened,
+                sent: ports.probe.sent(),
+                minimapSets,
+                cameras: ports.probe.cameras(),
+                releaseRequests: ports.probe.releaseRequests(),
+                bmRequests: ports.probe.bmRequests(),
+              };
+            }
+            return null;
+          }
+        : undefined,
+    // nur die beiden eigenen Fenster; das Login-Fenster und alles andere bekommen keine Antwort
+    trusted: (event) => isOwnSender((event as { sender?: unknown }).sender, [mainWindow, minimapWindow]),
+  });
+  // Fenster zuerst: was danach scheitert, hinterlässt keinen Prozess ohne Fenster (RCP-0045)
+  createWindow();
+  /** Ein Takt darf weder die anderen noch den Prozess aufhalten: Fehler stehen im Log (nur die Art) */
+  const safely = (what: string, run: () => void) => () => {
+    try {
+      run();
+    } catch (e) {
+      log('app', `${what}: ${describeError(e)}`);
+    }
+  };
+  try {
+    if (failStart) throw new Error('Probe: Start scheitert');
+    desktop.start();
+  } catch (e) {
+    // die einzelnen Schritte stehen schon im Log; die Oberfläche zeigt den festen Hinweis
+    log('app', `Start unvollständig: ${describeError(e)}`);
+    startError = 'Beim Start ist ein Fehler aufgetreten. Teile der App arbeiten womöglich nicht; Näheres steht im Log.';
+    changed();
+  }
+  every(
+    TICK_MS,
+    safely('Ablauf der Kopplung', () => desktop.tick()),
+  );
+  every(
+    WATCH_MS,
+    safely('Beobachten', () => desktop.watch()),
+  );
+  every(
+    CAMERA_TICK_MS,
+    safely('Kameras', () => desktop.cameras.tick()),
+  );
+  safely('Minimap', () => mini.start())();
+  // Erst nach dem Fenster: nichts hiervon darf den Start aufhalten oder verhindern.
+  // Dateien des Rust-Clients: ohne die Einstellung (Standard aus) ohne Wirkung und ohne Dateizugriff. `tick()` wirft
+  // nicht; sollte es doch geschehen, bleibt der Takt bestehen und das Log nennt nur die Art des Fehlers (keinen Pfad).
+  const autoTick = () => {
+    try {
+      desktop.autoServer.tick().catch((e: unknown) => log('app', `Erkennung des Servers: ${errorKind(e)}`));
+    } catch (e) {
+      log('app', `Erkennung des Servers: ${errorKind(e)}`);
+    }
+  };
+  autoTick();
+  every(AUTO_TICK_MS, autoTick);
+  const updateTick = safely('Versionssuche', () => {
+    void desktop.update.tick().catch((e: unknown) => log('app', `Versionssuche: ${errorKind(e)}`));
+  });
+  updateTick();
+  every(UPDATE_TICK_MS, updateTick);
 }

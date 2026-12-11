@@ -258,7 +258,9 @@ export async function checkRustDir(
  */
 export async function findRustDir(files: ClientFiles, e: ClientEnv): Promise<string | undefined> {
   const forced = e.env.RC_DESKTOP_RUST_DIR?.trim();
-  if (forced) return (await isRustDir(files, forced, e.platform)) ? forced : undefined;
+  // auch der erzwungene Ordner nur lokal (kein UNC); `isRustDir` prüft das ebenfalls, hier steht es ausdrücklich
+  if (forced)
+    return isLocalPath(forced, e.platform) && (await isRustDir(files, forced, e.platform)) ? forced : undefined;
   if (e.platform !== 'win32') return undefined;
   const p = path.win32;
   const local = (v: string | undefined): v is string => !!v && isLocalPath(v, 'win32');

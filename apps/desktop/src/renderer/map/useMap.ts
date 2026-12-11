@@ -1,6 +1,7 @@
 // Abruf der Karte in der Oberfläche: kleiner Stand alle 5 s und bei `rc:changed`, das Bild einmal je Karte.
 import { useCallback, useEffect, useState } from 'react';
 import type { MapState } from '../../shared/api.js';
+import { onChangedReload } from '../changed.js';
 
 const MAP_POLL_MS = 5_000;
 /** Ein gescheiterter Abruf des Bilds wird nach dieser Zeit wiederholt */
@@ -43,7 +44,7 @@ export function useMap(): MapHandle {
 
   useEffect(() => {
     void reload();
-    const off = window.rc.onChanged(() => void reload());
+    const off = onChangedReload(reload);
     const timer = setInterval(() => void reload(), MAP_POLL_MS);
     return () => {
       off();

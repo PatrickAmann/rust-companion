@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ActionResult } from '../shared/api.js';
 import type { AutomationState, SceneSummary } from '../shared/automation.js';
 import type { Notice } from './ui.js';
+import { onChangedReload } from './changed.js';
 
 const POLL_MS = 5_000;
 
@@ -54,7 +55,7 @@ export function useAutomation(relayId: string | undefined): AutomationHandle {
     let alive = true;
     const guarded = () => void (alive && reload());
     guarded();
-    const off = window.rc.onChanged(guarded);
+    const off = onChangedReload(() => (alive ? reload() : undefined));
     const timer = setInterval(guarded, POLL_MS);
     return () => {
       alive = false;

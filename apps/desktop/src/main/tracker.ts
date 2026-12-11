@@ -18,7 +18,7 @@ import type {
   TrackerState,
   TrackerWeek,
 } from '../shared/api.js';
-import type { Store } from './settings.js';
+import { secureDelete, type Store } from './settings.js';
 
 /** Takt des Abrufs wie im Bot (`server(id)` je Minute) */
 export const POLL_MS = 60_000;
@@ -214,12 +214,9 @@ export function createTracker(opts: {
     trusted = Math.max(trusted ?? t, t);
     return true;
   }
-  try {
-    // gelöschte und überschriebene Werte (der Token) nullt SQLite auf dieser Verbindung, statt sie nur freizugeben
-    db.$client.pragma('secure_delete = ON');
-  } catch (e) {
-    log('bm', `secure_delete nicht gesetzt: ${e instanceof Error ? e.name : 'Fehler'}`);
-  }
+  // gelöschte und überschriebene Werte (der Token) nullt SQLite (`secure_delete`): die App setzt es einmal beim
+  // Öffnen der Datenbank (RCP-0045), hier noch einmal, falls das Modul allein läuft (Tests)
+  secureDelete(db, log);
   /** Leert das WAL: dort stünden sonst ältere Fassungen der Seite mit dem Token */
   function scrub(): void {
     try {

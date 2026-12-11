@@ -182,6 +182,9 @@ export async function launchDesktop(opts: {
   delete env.RC_DESKTOP_RUST_DIR;
   delete env.RC_DESKTOP_RUST_MENU;
   delete env.RC_DESKTOP_FAKE_RELEASE;
+  // ... und nichts, was Electron selbst umlenkt (ein Test setzt es gezielt über `opts.env`, RCP-0045)
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.ELECTRON_RENDERER_URL;
   Object.assign(env, opts.env);
   // Tests fragen nie bei GitHub nach einer neuen Version (RCP-0038); der Probe-Modus hat eine unechte Quelle
   env.RC_DESKTOP_NO_UPDATE_CHECK = '1';
@@ -189,8 +192,6 @@ export async function launchDesktop(opts: {
   if (opts.dataDir) env.RC_DESKTOP_DATA = opts.dataDir;
   else delete env.RC_DESKTOP_DATA;
   delete env.WAYLAND_DISPLAY;
-  delete env.ELECTRON_RUN_AS_NODE;
-  delete env.ELECTRON_RENDERER_URL;
   const flags = ['--no-sandbox', '--disable-gpu', '--remote-debugging-port=0'];
   const child = spawn(bin, opts.packagedApp ? flags : [desktopDir, ...flags], {
     env,

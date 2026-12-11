@@ -1319,18 +1319,21 @@ describe('RCP-0037 im Kern der App', () => {
 
   it('[Fund 6] im Hauptprozess läuft der erste Takt erst nach dem Fenster und kann weder Start noch Takt beenden', async () => {
     const index = readFileSync(path.join(import.meta.dirname, '../apps/desktop/src/main/index.ts'), 'utf8');
-    const start = index.indexOf('    createWindow();\n    mini.start();');
+    // seit RCP-0045 öffnet das Fenster vor dem Start des Kerns (`assemble`), die Takte folgen danach
+    const start = index.indexOf('  createWindow();\n', index.indexOf('async function assemble'));
     expect(start).toBeGreaterThan(0);
     // nach dem Fenster, und nirgends davor
     expect(index.indexOf('autoTick();')).toBeGreaterThan(start);
     expect(index.indexOf('updateTick();')).toBeGreaterThan(start);
     expect(index.match(/autoServer\.tick\(\)/g)?.length).toBe(1);
-    const body = /const autoTick = \(\) => \{([\s\S]*?)\n    \};/.exec(index)![1]!;
+    const body = /const autoTick = \(\) => \{([\s\S]*?)\n {2}\};/.exec(index)![1]!;
     expect(body).toContain('try {');
     expect(body).toContain('.catch(');
     // im Log nur die Art des Fehlers, nie seine Meldung (sie enthielte Pfade)
     expect(body).not.toMatch(/message|String\(e\)/);
-    expect(index).toContain('setInterval(autoTick, AUTO_TICK_MS).unref();');
+    // `every` stellt den Zeitgeber (ohne den Prozess zu halten) und merkt ihn fürs Beenden
+    expect(index).toContain('every(AUTO_TICK_MS, autoTick);');
+    expect(index).toMatch(/const every = [\s\S]*?setInterval\(run, ms\);\s+timer\.unref\(\);/);
   });
 
   it('[Nacharbeit Brücke] `rc:auto-server-set` gegen das echte Modul: überlanger Text, Zahl, `null` ändern nichts und lesen nichts', async () => {

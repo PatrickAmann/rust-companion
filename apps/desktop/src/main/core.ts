@@ -20,6 +20,7 @@ import { createAutomation, type Automation, type AutomationApi } from './automat
 import { createAutoServer, type AutoServer } from './autoserver.js';
 import { createBases, type ClipboardPort, type DesktopBases } from './bases.js';
 import { createCameras, type CameraRecord, type DesktopCameras, type ThumbCache } from './cameras.js';
+import { createDeviceOwners } from './deviceowners.js';
 import { createDevices, type DesktopDevices } from './devices.js';
 import type { HotkeyPort } from './hotkeys.js';
 import { linkState } from './link.js';
@@ -31,6 +32,7 @@ import type { ClientEnv, ClientFiles } from './rustclient.js';
 import { createStore } from './settings.js';
 import { listServers } from './servers.js';
 import { createStats, type DesktopStats } from './stats.js';
+import { createThrottle } from './throttle.js';
 import { createTracker, type DesktopTracker } from './tracker.js';
 import { createUpdateCheck, type ReleaseSource, type UpdateCheck } from './update.js';
 
@@ -42,7 +44,10 @@ export const REMINDER_MS = 3 * 24 * 3_600_000;
 type Account = typeof accounts.$inferSelect;
 
 export interface DesktopCore {
-  /** Startet Push-Empfang und Verbindung für eine bestehende Kopplung */
+  /**
+   * Startet Push-Empfang und Verbindung für eine bestehende Kopplung, Timer und Regeln. Scheitert ein Schritt,
+   * laufen die übrigen trotzdem an; danach wirft es einen Fehler, der die gescheiterten Schritte nennt.
+   */
   start(): void;
   stop(): Promise<void>;
   state(): AppState;
@@ -84,7 +89,8 @@ export interface DesktopCore {
   /**
    * Beobachtet den aktiven Server im Hintergrund (Team, Geräte, Verbindung), damit dem Protokoll nichts entgeht;
    * der Hauptprozess ruft es alle 5 s auf. Die Module fragen dabei nicht häufiger als ihre eigenen Takte
-   * (Team 15 s, Zeit 30 s, Info und Geräte 60 s).
+   * (Team 15 s, Zeit 30 s, Info und je Gerät 60 s). Diese Takte begrenzen nur jede Art für sich; die Summe aller
+   * Anfragen hält die gemeinsame Drossel (`throttle.ts`) unter dem Kontingent von Rust+.
    */
   watch(): void;
 }
@@ -118,6 +124,9 @@ export function createDesktopCore(opts: {
   hotkeys?: HotkeyPort;
   /** Zwischenablage für Türcodes (RCP-0043); ohne Angabe lässt sich nichts kopieren */
   clipboard?: ClipboardPort;
+  /** Wecker der Drossel und Pause der Geräterunde (Tests ersetzen sie; sonst echte Zeitgeber) */
+  later?: (fn: () => void, ms: number) => () => void;
+  sleep?: (ms: number) => Promise<void>;
 }): DesktopCore {
   const { db, auth, push, relay, log, onChange } = opts;
   const now = opts.now ?? Date.now;
@@ -128,7 +137,16 @@ export function createDesktopCore(opts: {
   const account = () => db.select().from(accounts).where(eq(accounts.fingerprint, LOCAL_OWNER)).get();
   const failed = (what: string) => (e: unknown) => log('app', `${what} fehlgeschlagen: ${String(e)}`);
 
-  const servers = createServerLink({
+  /** Ein Modul darf die anderen nicht aushebeln: Fehler stehen im Log, der Rest läuft weiter */
+  const guard = (what: string, run: () => void): void => {
+    try {
+      run();
+    } catch (e) {
+      failed(what)(e);
+    }
+  };
+
+  const direct = createServerLink({
     db,
     auth,
     relay,
@@ -137,10 +155,14 @@ export function createDesktopCore(opts: {
     memberName: () => account()?.steamName,
     formatDuration: (ms) => `${Math.max(0, Math.floor(ms / 60_000))} min`,
     onConnected: () => {
-      confirmed = servers.connectionId();
-      devices.connected();
-      activity.connected();
-      cameras.connected();
+      confirmed = direct.connectionId();
+      // die Anfrage `getInfo` des Kerns zählt mit; Wartende der vorigen Verbindung enden
+      throttle.connected();
+      // Regeln und Szenen: ab jetzt gelten Gerätestände als „aus dieser Verbindung“ (vor der ersten Antwort)
+      guard('Regeln (Verbindung)', () => automation.connected());
+      guard('Geräte (Verbindung)', () => devices.connected());
+      guard('Protokoll (Verbindung)', () => activity.connected());
+      guard('Kameras (Verbindung)', () => cameras.connected());
       onChange();
     },
     onBroadcast: (b) => {
@@ -151,6 +173,9 @@ export function createDesktopCore(opts: {
       activity.broadcast(b);
     },
   });
+  // Alle Anfragen der App an Rust+ gehen durch die Drossel: die Module bekommen nur diesen `ServerLink`
+  const throttle = createThrottle({ servers: direct, now, log, later: opts.later });
+  const servers = throttle.link;
 
   /** Verbindung, für die `onConnected` kam (der Spielserver hat auf `getInfo` geantwortet) */
   let confirmed: number | undefined;
@@ -180,7 +205,15 @@ export function createDesktopCore(opts: {
   });
   const wipeOf = (relayId: string) => {
     const info = overview.currentInfo(relayId);
-    return info && info.mapSize > 0 ? { key: wipeKey(info), wipeAt: info.wipeAt, mapSize: info.mapSize } : undefined;
+    if (!info || info.mapSize <= 0) return undefined;
+    return {
+      key: wipeKey(info),
+      wipeAt: info.wipeAt,
+      mapSize: info.mapSize,
+      // nur für den Verfall der Türcodes (`bases.ts`): Statistik und Karte nehmen die Kennung wie bisher
+      complete: info.seed > 0 && info.wipeAt > 0,
+      askedAt: overview.currentInfoAskedAt(relayId) ?? now(),
+    };
   };
   const stats: DesktopStats = createStats({
     db,
@@ -193,6 +226,15 @@ export function createDesktopCore(opts: {
     store: createStore(db),
     onChange,
   });
+  // Geräte, die ein anderer Account gekoppelt hat, fragt die App nicht mit dem Spieler-Token des jetzigen ab
+  const owners = createDeviceOwners({ db, store: createStore(db) });
+  /** Geräte-Pairings aus Push oder Verlauf: nur vollständige Angaben */
+  const pairedDevice = (body: Record<string, unknown>) => {
+    const entityId = String(body.entityId ?? '');
+    return body.type === 'entity' && typeof body.id === 'string' && /^\d+$/.test(entityId)
+      ? [{ relayId: body.id, entityId }]
+      : [];
+  };
   const devices: DesktopDevices = createDevices({
     db,
     servers,
@@ -200,6 +242,8 @@ export function createDesktopCore(opts: {
     log,
     onChange,
     link,
+    sleep: opts.sleep,
+    foreign: (relayId, entityId) => owners.foreign(relayId, entityId, account()?.steamId),
     onSignal: (s) => {
       activity.device(s);
       // Regeln reagieren nur auf Alarme, nie auf Schalterwechsel (keine Schleifen)
@@ -218,6 +262,7 @@ export function createDesktopCore(opts: {
     lastTeam: (relayId, maxAge) => overview.team(relayId, maxAge),
     quietAlarm: (relayId, entityId) => automation.isOilRig(relayId, entityId),
     enemies: (relayId, at) => tracker.alarmLines(relayId, at),
+    link,
   });
   // Battlemetrics-Modul des Kerns ohne Chat (RCP-0041): eigene Quelle, unabhängig von der Rust+-Verbindung
   const tracker: DesktopTracker = createTracker({
@@ -301,8 +346,9 @@ export function createDesktopCore(opts: {
     silent: () => activity.api.settings().silent,
     say: (text) => activity.say(text),
     startTimer: (name, ms) => activity.startTimer(name, ms, null),
-    timers: () => activity.api.state().timers,
+    timers: () => activity.timers(),
     hotkeys: opts.hotkeys,
+    sleep: opts.sleep,
   });
 
   /** Macht den Server zum aktiven; `false`, wenn es ihn nicht gibt */
@@ -357,7 +403,10 @@ export function createDesktopCore(opts: {
     if (p.channel !== 'pairing') return;
     const pairing = servers.store(owner, p.body);
     if (!pairing) return;
-    if (pairing.kind === 'device') devices.paired();
+    if (pairing.kind === 'device') {
+      guard('Geräte zuordnen', () => owners.set(owner.steamId, pairedDevice(p.body)));
+      devices.paired();
+    }
     log(
       'rustplus',
       pairing.kind === 'server'
@@ -468,6 +517,8 @@ export function createDesktopCore(opts: {
     });
     // ein anderer Account: die Türcodes des bisherigen gehören nicht ihm (RCP-0043); Basen mit Notiz bleiben
     if (!renewal) bases.forgetCodes();
+    // ... und seine Geräte auch nicht: was bisher ohne Vermerk war, gilt als vom bisherigen Account gekoppelt
+    if (!renewal && previous) guard('Geräte zuordnen', () => owners.stamp(previous.steamId));
     void stopListen();
     // die Verbindung wird mit dem neuen Token neu aufgebaut: vorher abbestellen
     cameras.leaving(false);
@@ -475,17 +526,39 @@ export function createDesktopCore(opts: {
     startListen(row);
     if (previous) await unregister(previous);
     log('rustplus', `${login.steamId} gekoppelt`);
-    await servers.importHistory(row);
+    const history = await servers.importHistory(row);
+    // der Verlauf nennt die Geräte, die dieser Account gekoppelt hat (falls er noch der gekoppelte ist)
+    if (account()?.steamId === row.steamId) {
+      guard('Geräte zuordnen', () =>
+        owners.set(
+          row.steamId,
+          history.flatMap((e) => pairedDevice(e.body)),
+        ),
+      );
+    }
     return { ok: true, steamName, expiresAt: login.expiresAt };
   }
 
   return {
     start() {
-      const row = account();
-      if (row && row.status === 'active' && row.expiresAt > now()) startListen(row);
-      servers.reselect();
-      activity.start();
-      automation.start();
+      // jeder Schritt für sich: scheitert einer, laufen die übrigen an; am Ende erfährt es der Aufrufer
+      const failures: string[] = [];
+      const step = (what: string, run: () => void) => {
+        try {
+          run();
+        } catch (e) {
+          failed(what)(e);
+          failures.push(what);
+        }
+      };
+      step('Push-Empfang', () => {
+        const row = account();
+        if (row && row.status === 'active' && row.expiresAt > now()) startListen(row);
+      });
+      step('Verbindung', () => servers.reselect());
+      step('Timer', () => activity.start());
+      step('Regeln und Hotkeys', () => automation.start());
+      if (failures.length > 0) throw new Error(`Start unvollständig (${failures.join(', ')})`);
     },
     async stop() {
       stopped = true;
@@ -497,6 +570,8 @@ export function createDesktopCore(opts: {
       activity.stop();
       // erst abbestellen (höchstens 1,5 s), dann die Verbindung schließen
       await Promise.race([cameras.stop(), new Promise((r) => setTimeout(r, 1_500))]);
+      // was noch auf seinen Platz wartet, endet mit einem Fehler; der Wecker der Drossel ist weg
+      throttle.stop();
       servers.stop();
       await stopListen();
     },
@@ -535,6 +610,8 @@ export function createDesktopCore(opts: {
       db.delete(accounts).where(eq(accounts.fingerprint, LOCAL_OWNER)).run();
       // mit der Kopplung gehen die Türcodes (RCP-0043); Basen mit Notiz bleiben
       bases.forgetCodes();
+      // Geräte ohne Vermerk gelten als von diesem Account gekoppelt (ein später gekoppelter anderer fragt sie nicht ab)
+      guard('Geräte zuordnen', () => owners.stamp(row.steamId));
       cameras.leaving(true);
       servers.forget(LOCAL_OWNER);
       await stopListen();
@@ -573,18 +650,22 @@ export function createDesktopCore(opts: {
     startTimer: (name, ms) => activity.startTimer(name, ms, null),
     watch() {
       if (stopped) return;
-      activity.watch();
+      // jedes Modul für sich: wirft eines, laufen die anderen weiter (vor allem das Leeren der Zwischenablage)
+      guard('Zwischenablage leeren', () => void bases.tick().catch(failed('Zwischenablage leeren')));
+      guard('Protokoll (Verbindung)', () => activity.watch());
       // Battlemetrics: `tick()` fragt höchstens alle 60 s und nur mit Token und aktivem Server
-      tracker.tick().catch(failed('Battlemetrics'));
-      automation.tick();
-      // Zwischenablage nach einem kopierten Türcode leeren
-      void bases.tick();
-      // nur bei bestätigter Verbindung: steht bloß der WebSocket zum Relay, fragt die App nichts
-      if (!servers.active() || !link.connected()) return;
-      overview.read().catch(failed('Beobachten'));
-      devices.read();
+      guard('Battlemetrics', () => void tracker.tick().catch(failed('Battlemetrics')));
+      guard('Regeln', () => automation.tick());
+      guard('Beobachten', () => {
+        // nur bei bestätigter Verbindung: steht bloß der WebSocket zum Relay, fragt die App nichts
+        if (!servers.active() || !link.connected()) return;
+        overview.read().catch(failed('Beobachten'));
+        devices.read();
+      });
     },
     tick() {
+      // nach `stop()` kann die Datenbank schon zu sein
+      if (stopped) return;
       const row = account();
       if (!row || row.status !== 'active' || row.expiresAt > now()) return;
       const same = and(

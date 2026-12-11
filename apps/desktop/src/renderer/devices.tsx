@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { DeviceResult, DevicesState, DeviceSummary, StorageSummary } from '../shared/api.js';
 import { duration, type Notice } from './ui.js';
+import { onChangedReload } from './changed.js';
 
 const DEVICES_POLL_MS = 5_000;
 const DAY_MS = 24 * 3_600_000;
@@ -50,7 +51,7 @@ export function useDevices(relayId: string | undefined): DevicesHandle {
     let alive = true;
     const guarded = () => void (alive && load());
     guarded();
-    const off = window.rc.onChanged(guarded);
+    const off = onChangedReload(() => (alive ? load() : undefined));
     const timer = setInterval(guarded, DEVICES_POLL_MS);
     return () => {
       alive = false;
@@ -104,6 +105,7 @@ export function upkeep(s: StorageSummary, now: number): { text: string; tone: 'k
 export function deviceState(d: DeviceSummary, now: number): { text: string; tone: 'k' | 'ok' | 'warn' | 'bad' } | null {
   if (d.state === 'pending') return null;
   if (d.state === 'unreachable') return { text: 'nicht erreichbar', tone: 'warn' };
+  if (d.foreign) return { text: 'anderer Account, im Spiel neu koppeln', tone: 'k' };
   if (d.state === 'unknown') return { text: 'Zustand unbekannt', tone: 'k' };
   if (d.kind === 'switch') return d.on ? { text: 'an', tone: 'ok' } : { text: 'aus', tone: 'k' };
   if (d.kind === 'alarm') return d.on ? { text: 'ausgelöst', tone: 'bad' } : { text: 'bereit', tone: 'k' };

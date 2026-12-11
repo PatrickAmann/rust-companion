@@ -2,6 +2,7 @@
 import { eq } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
 import { rustState } from '@rust-companion/core/db/schema.js';
+import type { Log } from '@rust-companion/core/log.js';
 import type { NotifySettings } from '../shared/api.js';
 
 export const DEFAULT_SETTINGS: NotifySettings = {
@@ -43,6 +44,23 @@ export function createStore(db: Db): Store {
         .run();
     },
   };
+}
+
+/**
+ * Schaltet `secure_delete` für die Verbindung der App ein: SQLite überschreibt gelöschte und ersetzte Werte mit
+ * Nullen, statt die Seiten nur freizugeben. Das gilt damit für alle Löschungen der App (Türcodes, Battlemetrics-Token,
+ * Kopplung, Protokoll, Statistik), nicht nur für einzelne Module. Der Hauptprozess ruft es einmal gleich nach dem
+ * Öffnen der Datenbank; mehrfaches Setzen schadet nicht. Die Einstellung gilt je Verbindung: der Bot (eigener
+ * Prozess, eigene Datenbank) ist nicht betroffen. `false`: nicht gesetzt (steht im Log, ohne Werte).
+ */
+export function secureDelete(db: Db, log: Log): boolean {
+  try {
+    db.$client.pragma('secure_delete = ON');
+    return true;
+  } catch (e) {
+    log('app', `secure_delete nicht gesetzt (${e instanceof Error ? e.name : 'Fehler'})`);
+    return false;
+  }
 }
 
 export interface Settings {

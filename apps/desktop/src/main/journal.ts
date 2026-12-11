@@ -49,9 +49,22 @@ export function createJournal(opts: { db: Db; now: () => number; keep?: number; 
     const row = db.select().from(eventLog).where(eq(eventLog.id, id)).get();
     return row && entry(row);
   };
+  /**
+   * Zähler und jüngster Eintrag je Art: die Oberfläche fragt sie alle 5 s (und bei jeder Meldung). Gemerkt, bis das
+   * Protokoll sich ändert; alle Schreibzugriffe auf `event_log` laufen über dieses Objekt (RCP-0045).
+   */
+  const memo = new Map<string, unknown>();
+  const cached = <T>(key: string, load: () => T): T => {
+    if (!memo.has(key)) {
+      if (memo.size >= 50) memo.clear();
+      memo.set(key, load());
+    }
+    return memo.get(key) as T;
+  };
 
   return {
     add(e) {
+      memo.clear();
       const row = db
         .insert(eventLog)
         .values({
@@ -87,6 +100,7 @@ export function createJournal(opts: { db: Db; now: () => number; keep?: number; 
     patch(id, change) {
       const old = get(id);
       if (!old) return undefined;
+      memo.clear();
       db.update(eventLog)
         .set({
           text: change.text === undefined ? old.text : printable(change.text, TEXT_MAX),
@@ -122,17 +136,22 @@ export function createJournal(opts: { db: Db; now: () => number; keep?: number; 
       return { entries: rows.slice(0, q.limit).map(entry), more: rows.length > q.limit };
     },
     countAfter(kind, id) {
-      return (
-        db
-          .select({ n: sql<number>`count(*)` })
-          .from(eventLog)
-          .where(and(eq(eventLog.kind, kind), gt(eventLog.id, id)))
-          .get()?.n ?? 0
+      return cached(
+        `count:${kind}:${id}`,
+        () =>
+          db
+            .select({ n: sql<number>`count(*)` })
+            .from(eventLog)
+            .where(and(eq(eventLog.kind, kind), gt(eventLog.id, id)))
+            .get()?.n ?? 0,
       );
     },
     latest(kind) {
-      const row = db.select().from(eventLog).where(eq(eventLog.kind, kind)).orderBy(desc(eventLog.id)).limit(1).get();
-      return row && entry(row);
+      const row = cached(`latest:${kind}`, () =>
+        db.select().from(eventLog).where(eq(eventLog.kind, kind)).orderBy(desc(eventLog.id)).limit(1).get(),
+      );
+      // eine Kopie: der gemerkte Eintrag bleibt, wie er in der Datenbank steht
+      return row && entry(structuredClone(row));
     },
   };
 }

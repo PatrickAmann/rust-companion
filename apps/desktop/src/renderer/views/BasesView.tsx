@@ -32,6 +32,7 @@ import {
   type BaseSummary,
 } from '../../shared/bases.js';
 import { Notice, SkelLines, type Notice as NoticeData } from '../ui.js';
+import { onChangedReload } from '../changed.js';
 
 const POLL_MS = 5_000;
 const HIDDEN = '••••';
@@ -583,18 +584,17 @@ export function BasesView(props: {
   const [selected, setSelected] = useState<number>();
   const [mode, setMode] = useState<'view' | 'new' | 'edit'>('view');
   const [dropping, setDropping] = useState(false);
-  const reload = useCallback(() => {
-    window.rc.bases().then(setState, () => undefined);
-  }, []);
+  const pull = useCallback(() => window.rc.bases().then(setState, () => undefined), []);
+  const reload = useCallback(() => void pull(), [pull]);
   useEffect(() => {
     reload();
-    const off = window.rc.onChanged(reload);
+    const off = onChangedReload(pull);
     const timer = setInterval(reload, POLL_MS);
     return () => {
       off();
       clearInterval(timer);
     };
-  }, [reload]);
+  }, [reload, pull]);
 
   const run: Run = (action, onOk) => {
     setBusy(true);
@@ -689,7 +689,8 @@ export function BasesView(props: {
       {head(sub, mode === 'view' && !full && !pending)}
       {pending ? (
         <div className="alertbar" role="status" data-testid="bases-pending">
-          Die Serverinfo dieser Verbindung fehlt noch. Bis sie da ist, lässt sich nichts ändern und kein Code anzeigen.
+          Die Serverinfo dieser Verbindung fehlt noch oder meldet einen Wipe, der noch nicht bestätigt ist (das dauert
+          bis zu einer Minute). Bis dahin lässt sich nichts ändern und kein Code anzeigen.
         </div>
       ) : state.known === 'last' ? (
         <div className="k" style={{ marginBottom: 12 }} role="status" data-testid="bases-last">

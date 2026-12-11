@@ -57,14 +57,17 @@ import type { Store } from './settings.js';
  * Abstand zwischen zwei Schaltungen, über Szenen, Regeln und Hotkeys hinweg. Je Schaltung gehen zwei Anfragen an
  * Rust+ (`setEntityValue` und das Nachlesen). Nach den öffentlich bekannten Angaben hat jeder Spieler ein Budget von
  * 25 Anfragen, das sich mit 3 je Sekunde auffüllt (nicht am Server nachgemessen). 2 Anfragen je 700 ms sind 2,9 je
- * Sekunde: Schaltungen allein leeren das Budget nie, gleich wie viele aufeinander folgen.
+ * Sekunde: das liegt allein schon knapp am Nachschub und lässt den übrigen Abfragen der App keinen Raum. Der Abstand
+ * ist darum nur eine Einzelgrenze; dass die Summe aller Anfragen unter dem Kontingent bleibt, stellt die gemeinsame
+ * Drossel sicher (`throttle.ts`, RCP-0045: Vorrat 15, Nachschub 2 je Sekunde, Schalten hat Vorrang).
  */
 export const SCENE_GAP_MS = 700;
 /**
- * Obergrenze der Schaltungen je Minute aus Szenen, Regeln und Hotkeys zusammen: 40 Schaltungen sind 80 Anfragen; mit
- * den übrigen Abfragen der App (Team 4, Marker 4, Zeit 2, Info 1, je Gerät 1 je Minute) bleibt das weit unter den
- * 180, die in einer Minute nachkommen. Regeln und Hotkeys dürfen davon nur `SWITCHES_AUTO` nutzen: der Rest bleibt
- * dem Klick des Nutzers.
+ * Obergrenze der Schaltungen je Minute aus Szenen, Regeln und Hotkeys zusammen (40 Schaltungen sind 80 Anfragen).
+ * Der einzelne Klick auf einen Schalter in „Geräte“ zählt hier nicht mit; auch er geht aber durch die gemeinsame
+ * Drossel. Die übrigen Abfragen der App kommen hinzu (Team 4, Marker 4, Zeit 2, Info 1 und je Gerät 1 je Minute,
+ * dazu Kamera und Teamchat); die Drossel schiebt bei Bedarf die Geräterunde, die Marker und das Kartenbild auf.
+ * Regeln und Hotkeys dürfen von der Obergrenze nur `SWITCHES_AUTO` nutzen: der Rest bleibt den Szenen des Nutzers.
  */
 export const SWITCHES_PER_MINUTE = 40;
 export const SWITCHES_AUTO = 30;
@@ -187,6 +190,11 @@ export interface Automation {
   stop(): void;
   /** Zeitpläne, Vorwarnungen, Pause der Bremse, Hotkeys nach einem Serverwechsel; der Hauptprozess ruft es alle 5 s */
   tick(): void;
+  /**
+   * Eine neue Verbindung steht (`onConnected`): Gerätestände, die ab jetzt eintreffen, gelten als frisch. Ohne das
+   * merkte die Automation die Verbindung erst im nächsten Takt und hielte die ersten Stände für älter als sie.
+   */
+  connected(): void;
   /**
    * Ein Smart Alarm hat sich über die Verbindung gemeldet (Broadcast). Nur das löst Regeln für genau diesen Alarm
    * und den Oil-Rig-Timer aus; `entityId` = `null`: Alarm ohne zugeordnetes Gerät.
@@ -653,8 +661,10 @@ export function createAutomation(opts: {
   }
 
   /**
-   * Die einzige Stelle, die schaltet: nacheinander, mit Abstand zur vorigen Schaltung und unter der Obergrenze je
-   * Minute. `check` wird unmittelbar vor dem Senden geprüft (Abbruch der Szene).
+   * Die einzige Stelle, über die Szenen, Regeln und Hotkeys schalten: nacheinander, mit Abstand zur vorigen Schaltung
+   * und unter der Obergrenze je Minute. Der einzelne Klick in „Geräte“ geht daran vorbei direkt an `devices.setSwitch`;
+   * beide Wege laufen durch die gemeinsame Drossel (`throttle.ts`). `check` wird unmittelbar vor dem Senden geprüft
+   * (Abbruch der Szene).
    */
   function request(
     relayId: string,
@@ -1345,6 +1355,9 @@ export function createAutomation(opts: {
       const open = waiters;
       waiters = [];
       for (const w of open) w(false);
+    },
+    connected() {
+      if (!stopped) touch();
     },
     tick() {
       if (stopped) return;

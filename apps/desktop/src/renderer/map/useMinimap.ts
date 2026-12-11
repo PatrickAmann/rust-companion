@@ -1,6 +1,7 @@
 // Stand der Minimap in der Oberfläche (Hauptfenster und Fenster der Minimap): bei `rc:changed` und alle 5 s.
 import { useCallback, useEffect, useState } from 'react';
 import type { MinimapPatch, MinimapState } from '../../shared/api.js';
+import { onChangedReload } from '../changed.js';
 
 const MINIMAP_POLL_MS = 5_000;
 
@@ -19,18 +20,17 @@ export function useMinimap(): MinimapHandle {
     setData(s);
     setError(undefined);
   }, []);
-  const load = useCallback(() => {
-    window.rc.minimap().then(take, fail);
-  }, [take, fail]);
+  const pull = useCallback(() => window.rc.minimap().then(take, fail), [take, fail]);
+  const load = useCallback(() => void pull(), [pull]);
   useEffect(() => {
     load();
-    const off = window.rc.onChanged(load);
+    const off = onChangedReload(pull);
     const timer = setInterval(load, MINIMAP_POLL_MS);
     return () => {
       off();
       clearInterval(timer);
     };
-  }, [load]);
+  }, [load, pull]);
   return {
     data,
     error,

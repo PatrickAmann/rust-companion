@@ -15,10 +15,12 @@ import {
   type EventPage,
   type NotifySettings,
   type TeamMemberSummary,
+  type TimerSummary,
 } from '../shared/api.js';
 import { createChatCommands } from './chatcommands.js';
 import type { DeviceSignal } from './devices.js';
 import { createJournal, type JournalEntry } from './journal.js';
+import { linkState, type LinkState } from './link.js';
 import { createNotifications, type Notifier } from './notify.js';
 import { createPushGate } from './rules.js';
 import { createSettings, createStore } from './settings.js';
@@ -77,6 +79,8 @@ export interface Activity {
   note(e: { relayId: string; kind: EventKind; text: string; data: Record<string, unknown> }): void;
   /** Ansage im Teamchat des aktiven Servers; nur mit der Einstellung „Teamchat“ und Verbindung */
   say(text: string): void;
+  /** Laufende Timer (ohne den übrigen Stand der Ansicht „Alarme & Timer“) */
+  timers(): TimerSummary[];
 }
 
 interface RecentAlarm {
@@ -130,6 +134,8 @@ export function createActivity(opts: {
    * ein Push, der zeitlich zu diesem Broadcast gehört (siehe `createPushGate`); nie ein Push allein wegen seines Titels.
    */
   quietAlarm?: (relayId: string, entityId: string) => boolean;
+  /** Bestätigte Verbindung (siehe `link.ts`); ohne Angabe führt das Modul sie über `connected()` selbst */
+  link?: LinkState;
 }): Activity {
   const { db, servers, now, log, onChange, lastTeam } = opts;
   const store = createStore(db);
@@ -148,9 +154,11 @@ export function createActivity(opts: {
   let teamSnap: { key: string; members: TeamMemberSummary[] } | undefined;
   /** Gemeldeter Stand der Verbindung zum aktiven Server */
   let link: { relayId: string; reported?: 'up' | 'down'; downSince?: number } | undefined;
-  /** Verbindung (`connectionId`), für die `onConnected` kam: erst dann hat der Spielserver geantwortet */
+  /** Verbindung (`connectionId`), für die `onConnected` kam; nur ohne `opts.link` (Tests einzelner Module) */
   let confirmedId: number | undefined;
-  const up = () => servers.connected() && servers.connectionId() === confirmedId;
+  /** Bestätigte Verbindung: eine Fassung für die ganze App (`link.ts`) */
+  const confirmedLink = opts.link ?? linkState(servers, () => confirmedId);
+  const up = () => confirmedLink.connected();
 
   const serverName = (relayId: string): string =>
     printable(db.select().from(serverTable).where(eq(serverTable.relayId, relayId)).get()?.name ?? '', 100) ||
@@ -607,5 +615,6 @@ export function createActivity(opts: {
       record({ relayId: e.relayId, kind: 'tracker', text: e.text, data: { type: e.type } });
     },
     watch,
+    timers: () => timers.list(),
   };
 }

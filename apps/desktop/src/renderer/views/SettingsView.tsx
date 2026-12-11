@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AppInfo, AppState, AutoServerState, NotifySettings, UpdateState } from '../../shared/api.js';
 import { DATE, Notice, Skel, type Actions } from '../ui.js';
+import { onChangedReload } from '../changed.js';
 
 const SWITCHES: { key: keyof NotifySettings; label: string; hint?: string }[] = [
   { key: 'death', label: 'Tod eines Teammitglieds' },
@@ -273,7 +274,7 @@ function RustClient() {
       () => undefined,
     );
     // der Stand (Ordner gefunden, Log vorhanden) ändert sich im Hintergrund
-    return window.rc.onChanged(() => void load());
+    return onChangedReload(load);
   }, []);
   const fail = (e: unknown) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
   const apply = (patch: { enabled?: boolean; rustDir?: string }, done?: string) => {
@@ -460,9 +461,10 @@ export function SettingsView(props: {
                   </button>
                 )}
               </div>
-              <div className="m">
-                Entfernen löscht Token und Zugangsdaten von diesem PC und meldet den Push-Empfang bei Facepunch ab. Die
-                Liste der Server bleibt.
+              <div className="m" data-testid="unlink-note">
+                Entfernen löscht Token, Zugangsdaten und Türcodes von diesem PC und meldet den Push-Empfang bei
+                Facepunch ab. Server, Geräte, Protokoll, Statistik, Marker, Basen, Kameralisten und der
+                Battlemetrics-Token bleiben auf diesem PC.
               </div>
             </>
           ) : (

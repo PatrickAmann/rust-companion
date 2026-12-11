@@ -124,6 +124,8 @@ async function setup() {
     now,
     log: (a, t) => logs.push(`${a}: ${t}`),
     onChange: () => void changes++,
+    // ohne den Abstand der Geräterunde (RCP-0045, dort eigens geprüft): die Tests hier warten in echter Zeit
+    sleep: () => Promise.resolve(),
   });
   let pushes = 0;
   const send = (channel: string, title: string, body: Record<string, unknown>) =>

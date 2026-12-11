@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { ActionResult, CameraImage, CameraLive, CamerasState } from '../shared/api.js';
 import type { Notice } from './ui.js';
+import { onChangedReload } from './changed.js';
 
 const LIST_POLL_MS = 5_000;
 /** Takt, in dem die Live-Ansicht nach dem neuesten Bild fragt (höchstens 10 Bilder je Sekunde) */
@@ -60,7 +61,7 @@ export function useCameras(relayId: string | undefined): CamerasHandle {
     let alive = true;
     const guarded = () => void (alive && load());
     guarded();
-    const off = window.rc.onChanged(guarded);
+    const off = onChangedReload(() => (alive ? load() : undefined));
     const timer = setInterval(guarded, LIST_POLL_MS);
     return () => {
       alive = false;

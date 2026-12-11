@@ -17,6 +17,8 @@ export interface AppInfo {
   platform: string;
   /** Probe-Daten statt Facepunch (nur ungepackt mit `RC_DESKTOP_FAKE=1`) */
   fake: boolean;
+  /** Der Start der App ist nicht ganz gelungen (RCP-0045): fester Text für die Oberfläche, Näheres steht im Log */
+  startError?: string;
 }
 
 /** Ein über Rust+ gekoppelter Server */
@@ -398,6 +400,11 @@ export interface DeviceSummary {
   storage: StorageSummary | null;
   /** Wird gerade geschaltet */
   busy: boolean;
+  /**
+   * Ein anderer Steam-Account als der gekoppelte hat das Gerät gekoppelt (RCP-0045): die App fragt und schaltet es
+   * nicht (`state` ist dann `unknown`), bis es im Spiel neu gekoppelt wird
+   */
+  foreign?: boolean;
 }
 
 export interface DevicesState {

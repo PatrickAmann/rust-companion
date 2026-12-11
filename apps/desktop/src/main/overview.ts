@@ -83,6 +83,8 @@ export function createOverview(opts: {
   infoCurrent(): boolean;
   /** Serverinfo des Servers, wenn sie aus der bestehenden Verbindung stammt (ohne Abfrage) */
   currentInfo(relayId: string): Info | undefined;
+  /** Zeitpunkt der Anfrage, deren Antwort `currentInfo` gerade liefert (Verfall der Türcodes, RCP-0045) */
+  currentInfoAskedAt(relayId: string): number | undefined;
   /** Letzter Team-Stand des Servers, wenn er nicht älter als `maxAge` ist */
   team(relayId: string, maxAge: number): TeamMemberSummary[] | undefined;
 } {
@@ -91,8 +93,8 @@ export function createOverview(opts: {
   const gameTime = createGameTime({ db, servers, now, log, onSample: opts.onGameTime });
   /** Stand je Verbindung: ein Wechsel des Servers oder eine neue Verbindung beginnt von vorn */
   let key: string | undefined;
-  /** `conn`: Verbindung, über die die Serverinfo kam */
-  let info: { at: number; value: Info | null; conn: number | undefined } | undefined;
+  /** `conn`: Verbindung, über die die Serverinfo kam; `askedAt`: Zeitpunkt der Anfrage */
+  let info: { at: number; askedAt: number; value: Info | null; conn: number | undefined } | undefined;
   /** Verbindung, für die die Serverinfo zuletzt angefragt wurde: eine neue Verbindung fragt sofort neu (Wipe) */
   let infoConn: number | undefined;
   let team: { at: number; value: TeamMemberSummary[] | null } | undefined;
@@ -127,9 +129,10 @@ export function createOverview(opts: {
     const jobs: Promise<void>[] = [];
     if (due('info', INFO_MS)) {
       const conn = servers.connectionId();
+      const askedAt = now();
       jobs.push(
         servers.request({ getInfo: {} }).then((res) => {
-          if (same()) info = { at: now(), value: parseInfo(res.info), conn };
+          if (same()) info = { at: now(), askedAt, value: parseInfo(res.info), conn };
         }),
       );
     }
@@ -159,6 +162,10 @@ export function createOverview(opts: {
     currentInfo: (relayId) =>
       key === relayId && info?.value && info.conn !== undefined && info.conn === servers.connectionId()
         ? info.value
+        : undefined,
+    currentInfoAskedAt: (relayId) =>
+      key === relayId && info?.value && info.conn !== undefined && info.conn === servers.connectionId()
+        ? info.askedAt
         : undefined,
     team: (relayId, maxAge) => (key === relayId && team?.value && now() - team.at <= maxAge ? team.value : undefined),
     broadcast(b) {

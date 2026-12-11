@@ -5,15 +5,20 @@ import type { Db } from '@rust-companion/core/db/index.js';
 import { devices as deviceTable } from '@rust-companion/core/db/schema.js';
 import type { Log } from '@rust-companion/core/log.js';
 import { printable } from '@rust-companion/core/rustplus/ports.js';
-import type { ServerLink } from '@rust-companion/core/servers.js';
 import { plainLink, type LinkState } from './link.js';
 import { createStore } from './settings.js';
+import { isThrottled, type ThrottledLink } from './throttle.js';
 import type { DeviceKind, DeviceResult, DevicesState, DeviceSummary, StorageSummary } from '../shared/api.js';
 
 /** Höchstens eine Abfrage je Gerät in dieser Zeit (wie der Geräte-Takt des Bots) */
 export const DEVICE_MS = 60_000;
-/** Frist beim Schalten und beim Nachlesen danach (wie im Bot) */
+/**
+ * Frist beim Schalten und beim Nachlesen danach (wie im Bot). Sie zählt ab dem Auftrag, also samt der Wartezeit in
+ * der Drossel (`throttle.ts`, Klasse 1: höchstens 3 s): der Nutzer wartet nie länger als diese Frist auf eine Antwort.
+ */
 export const SWITCH_WAIT_MS = 8_000;
+/** Abstand zwischen zwei Abfragen der Geräterunde: kein Block, und andere Anfragen kommen dazwischen */
+export const DEVICE_GAP_MS = 400;
 export const ALIAS_MAX = 50;
 /** Höchstzahl verschiedener Gegenstände je Storage Monitor in der Antwort */
 const ITEM_LIMIT = 100;
@@ -127,11 +132,18 @@ export interface DesktopDevices {
 
 export function createDevices(opts: {
   db: Db;
-  servers: ServerLink;
+  servers: ThrottledLink;
   now: () => number;
   log: Log;
   /** Ein Stand hat sich geändert (Oberfläche neu laden) */
   onChange: () => void;
+  /**
+   * Hat ein anderer Steam-Account als der gekoppelte das Gerät gekoppelt (`deviceowners.ts`)? Solche Geräte fragt
+   * und schaltet die App nicht: Rust+ kennt sie für diesen Spieler nicht. Ohne Angabe: keines.
+   */
+  foreign?: (relayId: string, entityId: string) => boolean;
+  /** Wartet zwischen zwei Abfragen der Geräterunde (Tests ersetzen es) */
+  sleep?: (ms: number) => Promise<void>;
   /** Meldungen für das Ereignisprotokoll (RCP-0032) */
   onSignal?: (s: DeviceSignal) => void;
   /** Bestätigte Verbindung (siehe `link.ts`); ohne Angabe der Stand des Kerns */
@@ -139,7 +151,9 @@ export function createDevices(opts: {
 }): DesktopDevices {
   const { db, servers, now, log, onChange } = opts;
   const link = opts.link ?? plainLink(servers);
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => void setTimeout(r, ms).unref()));
   const store = createStore(db);
+  const foreign = (relayId: string, entityId: string) => opts.foreign?.(relayId, entityId) === true;
   /** In der App gewünschter Zustand je Gerät, kurz nach dem Schalten */
   const intents = new Map<string, { on: boolean; at: number }>();
   const entries = new Map<string, Entry>();
@@ -150,6 +164,8 @@ export function createDevices(opts: {
   /** Laufende Abfragerunde; gehört zu genau einer Verbindung */
   let running: { relayId: string; connectionId: number } | undefined;
   let again = false;
+  /** Zeitpunkt der letzten Abfrage aus einer Runde (Abstand zwischen zwei Abfragen) */
+  let roundAskedAt: number | undefined;
 
   const keyOf = (relayId: string, entityId: string) => `${relayId}:${entityId}`;
   const where = (relayId: string, entityId: string) =>
@@ -254,42 +270,58 @@ export function createDevices(opts: {
     return Promise.race([promise, deadline]).finally(() => clearInterval(poll));
   }
 
+  /** Was die Oberfläche von einem Gerät sieht, ohne den Zeitpunkt: nur eine Änderung daran wird gemeldet */
+  const shownOf = (e: Entry | undefined) =>
+    JSON.stringify([e?.stand ?? null, e?.unreachable ?? false, e?.tried ?? false]);
+
   /**
    * Fragt ein Gerät ab und liefert den neuen Stand. `Relay-Fehler` macht es „nicht erreichbar“,
-   * andere Fehler lassen den Stand stehen.
+   * andere Fehler lassen den Stand stehen. `user`: Nachlesen nach dem Schalten (mit Frist und Vorrang).
+   * Verwirft die Drossel die Anfrage, liefert es `'deferred'`: das Gerät bleibt fällig.
    */
   async function fetchOne(
     relayId: string,
     connectionId: number,
     entityId: string,
-    deadline = false,
-  ): Promise<Stand | undefined> {
+    user = false,
+  ): Promise<Stand | 'deferred' | undefined> {
     const key = keyOf(relayId, entityId);
     entryOf(key).askedAt = now();
     let stand: Stand | undefined;
     let gone = false;
+    let deferred = false;
     try {
-      const request = servers.request({ entityId: Number(entityId), getEntityInfo: {} });
-      const res = await (deadline ? withDeadline(request) : request);
+      const request = servers.request({ entityId: Number(entityId), getEntityInfo: {} }, user ? 1 : 3);
+      const res = await (user ? withDeadline(request) : request);
       stand = parseEntity((res.entityInfo as { payload?: unknown } | undefined)?.payload);
     } catch (e) {
       if (isGone(e)) gone = true;
+      // die Drossel meldet Verworfenes selbst (gesammelt)
+      else if (isThrottled(e)) deferred = true;
       else log('devices', `getEntityInfo für ${entityId} fehlgeschlagen: ${String(e)}`);
     }
     // inzwischen anderer Server, neue Verbindung oder Gerät entfernt: Antwort verwerfen
     const row = rowOf(relayId, entityId);
     if (relay !== relayId || !same(relayId, connectionId) || !row) return undefined;
     const entry = entryOf(key);
+    if (deferred) {
+      // nicht gefragt: beim nächsten Lesen wieder fällig
+      if (!user) entry.askedAt = undefined;
+      return 'deferred';
+    }
+    const before = shownOf(entry);
     entry.tried = true;
     if (stand) accept(row, entry, stand);
     else if (gone) markUnreachable(row, entry);
-    onChange();
+    // nur ein geänderter Stand lädt die Oberfläche neu (nicht jede Abfrage, RCP-0045)
+    if (shownOf(entry) !== before) onChange();
     return stand;
   }
 
   /**
-   * Fragt fällige Geräte nacheinander ab; läuft für diese Verbindung schon eine Runde, folgt danach eine weitere.
-   * Eine Runde der vorigen Verbindung (wartet noch auf eine Antwort) hält die neue nicht auf.
+   * Fragt fällige Geräte nacheinander und mit Abstand ab (kein Block); läuft für diese Verbindung schon eine Runde,
+   * folgt danach eine weitere. Eine Runde der vorigen Verbindung (wartet noch auf eine Antwort) hält die neue nicht
+   * auf. Verwirft die Drossel eine Abfrage, endet die Runde; die übrigen Geräte bleiben fällig.
    */
   function refresh(): void {
     const active = sync();
@@ -301,6 +333,7 @@ export function createDevices(opts: {
     }
     const t = now();
     const due = rowsOf(relayId).filter((r) => {
+      if (foreign(relayId, r.entityId)) return false;
       const asked = entries.get(keyOf(relayId, r.entityId))?.askedAt;
       return asked === undefined || t - asked >= DEVICE_MS;
     });
@@ -308,18 +341,30 @@ export function createDevices(opts: {
     const round = { relayId, connectionId };
     running = round;
     again = false;
+    let deferred = false;
     void (async () => {
       for (const row of due) {
         if (!same(relayId, connectionId)) return;
         if (busy.has(keyOf(relayId, row.entityId))) continue;
-        await fetchOne(relayId, connectionId, row.entityId);
+        // Abstand zur vorigen Abfrage einer Runde, auch über das Ende einer Runde hinweg
+        const since = roundAskedAt === undefined ? Infinity : now() - roundAskedAt;
+        if (since >= 0 && since < DEVICE_GAP_MS) {
+          await sleep(DEVICE_GAP_MS - since);
+          if (!same(relayId, connectionId)) return;
+        }
+        roundAskedAt = now();
+        if ((await fetchOne(relayId, connectionId, row.entityId)) === 'deferred') {
+          deferred = true;
+          return;
+        }
       }
     })()
       .catch((e: unknown) => log('devices', `Abfrage fehlgeschlagen: ${String(e)}`))
       .finally(() => {
         if (running !== round) return;
         running = undefined;
-        if (again) {
+        // nach einer verworfenen Abfrage nicht sofort wieder: der nächste Takt (5 s) versucht es
+        if (again && !deferred) {
           again = false;
           refresh();
         }
@@ -331,6 +376,22 @@ export function createDevices(opts: {
     const entry = entries.get(key);
     const kind = KINDS[row.type] ?? 'other';
     const stand = entry?.stand;
+    if (foreign(row.relayId, row.entityId)) {
+      return {
+        entityId: row.entityId,
+        name: printable(row.alias ?? row.name, 60) || row.type,
+        pairedName: printable(row.name, 60),
+        type: printable(row.type, 40),
+        kind,
+        state: 'unknown',
+        on: null,
+        at: null,
+        lastTriggered: kind === 'alarm' ? row.lastTriggered : null,
+        storage: null,
+        busy: false,
+        foreign: true,
+      };
+    }
     return {
       entityId: row.entityId,
       name: printable(row.alias ?? row.name, 60) || row.type,
@@ -411,6 +472,12 @@ export function createDevices(opts: {
       const row = target(relayId, entityId);
       if (!row) return unknown;
       if (row.type !== 'Smart Switch') return { ok: false, text: 'Nur Smart Switches lassen sich schalten.' };
+      if (foreign(relayId, entityId)) {
+        return {
+          ok: false,
+          text: 'Nicht geschaltet: Das Gerät hat ein anderer Account gekoppelt (im Spiel neu koppeln).',
+        };
+      }
       const connectionId = link.connected() ? servers.connectionId() : undefined;
       if (connectionId === undefined) return { ok: false, text: `Nicht geschaltet: ${link.text()}` };
       const key = keyOf(relayId, entityId);
@@ -420,9 +487,19 @@ export function createDevices(opts: {
       onChange();
       try {
         try {
-          await withDeadline(servers.request({ entityId: Number(entityId), setEntityValue: { value: on } }));
+          await withDeadline(servers.request({ entityId: Number(entityId), setEntityValue: { value: on } }, 1));
         } catch (e) {
           const gone = isGone(e);
+          if (isThrottled(e)) {
+            intents.delete(key);
+            return {
+              ok: false,
+              text:
+                e.reason === 'busy'
+                  ? 'Nicht geschaltet: zu viele Anfragen an Rust+, bitte kurz warten.'
+                  : `Nicht geschaltet: ${e.reason === 'changed' ? 'die Verbindung wurde neu aufgebaut' : 'die App wird beendet'}.`,
+            };
+          }
           intents.delete(key);
           const current = rowOf(relayId, entityId);
           if (gone && relay === relayId && same(relayId, connectionId) && current) {
@@ -439,7 +516,8 @@ export function createDevices(opts: {
           };
         }
         // den tatsächlichen Zustand nachlesen, nicht den erhofften anzeigen
-        const actual = (await fetchOne(relayId, connectionId, entityId, true))?.value;
+        const read = await fetchOne(relayId, connectionId, entityId, true);
+        const actual = read === 'deferred' ? undefined : read?.value;
         if (actual === undefined) return { ok: true, text: 'Geschaltet; der neue Zustand ist noch nicht bestätigt.' };
         if (actual !== on) {
           return { ok: false, text: `Geschaltet, aber das Gerät meldet weiter „${actual ? 'an' : 'aus'}“.` };

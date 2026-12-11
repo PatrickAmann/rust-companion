@@ -3,6 +3,7 @@ import { IconX } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ActionResult, AlarmsState, EventEntry, EventKind, TimerSummary } from '../shared/api.js';
 import { CLOCK, STAMP, type Notice } from './ui.js';
+import { onChangedReload } from './changed.js';
 
 const ALARMS_POLL_MS = 5_000;
 const PAGE = 50;
@@ -13,18 +14,17 @@ const NAME_MAX = 40;
 /** Timer, Wipe, ungelesene Alarme: liest bei `rc:changed` und alle 5 s (ein frischer Alarm altert ohne Meldung) */
 export function useAlarms(): { data: AlarmsState | undefined; reload: () => void } {
   const [data, setData] = useState<AlarmsState>();
-  const load = useCallback(() => {
-    window.rc.alarms().then(setData, () => undefined);
-  }, []);
+  const pull = useCallback(() => window.rc.alarms().then(setData, () => undefined), []);
+  const load = useCallback(() => void pull(), [pull]);
   useEffect(() => {
     load();
-    const off = window.rc.onChanged(load);
+    const off = onChangedReload(pull);
     const timer = setInterval(load, ALARMS_POLL_MS);
     return () => {
       off();
       clearInterval(timer);
     };
-  }, [load]);
+  }, [load, pull]);
   return { data, reload: load };
 }
 
@@ -206,33 +206,35 @@ export function useEvents(kinds: EventKind[] | undefined, scope: 'active' | 'all
   const current = useRef(key);
   current.current = key;
 
-  const refresh = useCallback(() => {
-    window.rc.events({ kinds, scope, limit: pageSize }).then(
-      (page) => {
-        if (current.current !== key) return;
-        setState((prev) => {
-          // ohne „mehr laden“ bleibt es bei der ersten Seite; die Liste wächst nicht mit jedem neuen Ereignis
-          if (!prev || prev.key !== key || !prev.extended) {
-            return { key, items: page.events, more: page.more, extended: false };
-          }
-          // nachgeladene ältere Einträge bleiben hinter der frischen ersten Seite stehen
-          const last = page.events.at(-1);
-          const tail = last ? prev.items.filter((e) => e.at < last.at || (e.at === last.at && e.id < last.id)) : [];
-          return {
-            key,
-            items: [...page.events, ...tail],
-            more: tail.length > 0 ? prev.more : page.more,
-            extended: true,
-          };
-        });
-      },
-      () => undefined,
-    );
-  }, [key]);
+  const refresh = useCallback(
+    () =>
+      window.rc.events({ kinds, scope, limit: pageSize }).then(
+        (page) => {
+          if (current.current !== key) return;
+          setState((prev) => {
+            // ohne „mehr laden“ bleibt es bei der ersten Seite; die Liste wächst nicht mit jedem neuen Ereignis
+            if (!prev || prev.key !== key || !prev.extended) {
+              return { key, items: page.events, more: page.more, extended: false };
+            }
+            // nachgeladene ältere Einträge bleiben hinter der frischen ersten Seite stehen
+            const last = page.events.at(-1);
+            const tail = last ? prev.items.filter((e) => e.at < last.at || (e.at === last.at && e.id < last.id)) : [];
+            return {
+              key,
+              items: [...page.events, ...tail],
+              more: tail.length > 0 ? prev.more : page.more,
+              extended: true,
+            };
+          });
+        },
+        () => undefined,
+      ),
+    [key],
+  );
 
   useEffect(() => {
-    refresh();
-    return window.rc.onChanged(refresh);
+    void refresh();
+    return onChangedReload(refresh);
   }, [refresh]);
 
   const shown = state?.key === key ? state : undefined;

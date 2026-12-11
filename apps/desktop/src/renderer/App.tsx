@@ -27,6 +27,7 @@ import { ServersView } from './views/ServersView.js';
 import { SettingsView } from './views/SettingsView.js';
 import { StatsView } from './views/StatsView.js';
 import { TrackerView } from './views/TrackerView.js';
+import { onChangedReload } from './changed.js';
 
 const POLL_MS = 3_000;
 
@@ -95,14 +96,13 @@ export function App() {
   const [update, setUpdate] = useState<UpdateState>();
   /** Stelle, auf der die Karte öffnet (Sprung von einer Basis zu ihrem Marker); jede andere Wahl der Ansicht verwirft sie */
   const [mapFocus, setMapFocus] = useState<{ x: number; y: number }>();
-  const reloadUpdate = useCallback(() => {
-    window.rc.update().then(setUpdate, () => undefined);
-  }, []);
+  const loadUpdate = useCallback(() => window.rc.update().then(setUpdate, () => undefined), []);
+  const reloadUpdate = useCallback(() => void loadUpdate(), [loadUpdate]);
   useEffect(() => {
-    reloadUpdate();
+    void loadUpdate();
     // ein neuer Hinweis meldet sich über `rc:changed`
-    return window.rc.onChanged(reloadUpdate);
-  }, [reloadUpdate]);
+    return onChangedReload(loadUpdate);
+  }, [loadUpdate]);
 
   useEffect(() => {
     // Klick auf eine Benachrichtigung
@@ -125,27 +125,30 @@ export function App() {
     };
   }, []);
 
-  const reload = useCallback(() => {
-    window.rc
-      .state()
-      .then((s) => {
-        setState(s);
-        setError(undefined);
-      })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
-  }, []);
+  const loadState = useCallback(
+    () =>
+      window.rc
+        .state()
+        .then((s) => {
+          setState(s);
+          setError(undefined);
+        })
+        .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))),
+    [],
+  );
+  const reload = useCallback(() => void loadState(), [loadState]);
 
   useEffect(() => {
     window.rc.info().then(setInfo, () => undefined);
     reload();
-    const off = window.rc.onChanged(reload);
+    const off = onChangedReload(loadState);
     // Der Stand der Verbindung ändert sich ohne Meldung (Abbruch, neuer Versuch): regelmäßig nachsehen
     const timer = setInterval(reload, POLL_MS);
     return () => {
       off();
       clearInterval(timer);
     };
-  }, [reload]);
+  }, [reload, loadState]);
 
   const fail = (e: unknown) => setNotice({ ok: false, text: e instanceof Error ? e.message : String(e) });
   const actions: Actions = {
@@ -231,6 +234,11 @@ export function App() {
           </div>
         </nav>
         <main className="content">
+          {info?.startError && (
+            <div className="alertbar" role="alert" data-testid="start-error">
+              {info.startError}
+            </div>
+          )}
           {view === 'servers' ? (
             <ServersView state={state} error={error} notice={notice} actions={actions} />
           ) : view === 'overview' ? (
