@@ -4,7 +4,8 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createBases, type ClipboardPort } from '../apps/desktop/src/main/bases.js';
+import { CLIPBOARD_BLIND_MS, createBases, type ClipboardPort } from '../apps/desktop/src/main/bases.js';
+import { createDesktopCore } from '../apps/desktop/src/main/core.js';
 import { registerBridge, type BridgeDeps } from '../apps/desktop/src/main/bridge.js';
 import { createMapItems } from '../apps/desktop/src/main/mapitems.js';
 import { createStore } from '../apps/desktop/src/main/settings.js';
@@ -19,6 +20,7 @@ import {
 } from '../apps/desktop/src/shared/bases.js';
 import { openDb } from '../packages/core/src/db/index.js';
 import { baseCodes, bases as baseTable, devices } from '../packages/core/src/db/schema.js';
+import type { RustPlusAuth, RustPlusPush, RustPlusRelay } from '../packages/core/src/rustplus/ports.js';
 
 const T0 = Date.UTC(2026, 11, 10, 12, 0, 0);
 const WIPE1 = '111:4000:1000';
@@ -41,20 +43,26 @@ function setup(opts: { db?: ReturnType<typeof openDb>; clipboard?: ClipboardPort
     >,
     lines: [] as string[],
     clip: '',
-    clipFails: false,
+    readFails: false,
+    writeFails: false,
+    clearFails: false,
+    connected: false,
     changes: 0,
     cams: [{ id: 'TOR1', name: 'Tor' }],
   };
   const clipboard: ClipboardPort = {
     read: async () => {
-      if (s.clipFails) throw new Error(`kaputt ${s.clip}`);
+      if (s.readFails) throw new Error(`kaputt ${s.clip}`);
       return s.clip;
     },
     write: async (text) => {
-      if (s.clipFails) throw new Error(`kaputt ${text}`);
+      if (s.writeFails) throw new Error(`kaputt ${text}`);
       s.clip = text;
     },
-    clear: () => void (s.clip = ''),
+    clear: () => {
+      if (s.clearFails) throw new Error(`kaputt ${s.clip}`);
+      s.clip = '';
+    },
   };
   const items = createMapItems({ db, now: () => s.t });
   const bases = createBases({
@@ -64,6 +72,7 @@ function setup(opts: { db?: ReturnType<typeof openDb>; clipboard?: ClipboardPort
     log: (area, text) => void s.lines.push(`${area} ${text}`),
     active: () => s.active,
     wipe: (relayId) => s.wipes[relayId],
+    connected: () => s.connected,
     cameras: (relayId) => (relayId === 'r1' ? s.cams : []),
     clipboard: opts.clipboard === null ? undefined : (opts.clipboard ?? clipboard),
     onChange: () => void s.changes++,
@@ -138,9 +147,22 @@ describe('RCP-0043 Basen', () => {
       ok: false,
       text: expect.stringContaining('gibt es schon'),
     });
-    const long = add('x'.repeat(BASE_NAME_MAX + 20), { note: 'n'.repeat(BASE_NOTE_MAX + 50) });
+    // zu lang: abgelehnt, nicht still gekürzt
+    expect(bases.save(ctx(), null, input('x'.repeat(BASE_NAME_MAX + 1)))).toEqual({
+      ok: false,
+      text: 'Der Name ist zu lang (höchstens 40 Zeichen).',
+    });
+    expect(bases.save(ctx(), null, input('Lang', { note: 'n'.repeat(BASE_NOTE_MAX + 1) }))).toEqual({
+      ok: false,
+      text: 'Die Notiz ist zu lang (höchstens 2000 Zeichen).',
+    });
+    const long = add('x'.repeat(BASE_NAME_MAX), { note: 'n'.repeat(BASE_NOTE_MAX) });
     const saved = bases.state().bases.find((x) => x.id === long)!;
     expect([saved.name.length, saved.note.length]).toEqual([BASE_NAME_MAX, BASE_NOTE_MAX]);
+    expect(bases.saveCode(ctx(), long, null, { label: 'l'.repeat(41), code: CODE_A })).toEqual({
+      ok: false,
+      text: 'Die Bezeichnung ist zu lang (höchstens 40 Zeichen).',
+    });
     for (const bad of [
       null,
       'x',
@@ -378,14 +400,9 @@ describe('RCP-0043 Türcodes als Geheimnisse', () => {
     const broken = setup();
     const id2 = broken.add('Hauptbasis');
     const b = broken.code(id2, 'Haupttor', CODE_B);
-    await broken.bases.copy(broken.ctx(), id2, b);
-    broken.s.clipFails = true;
+    broken.s.writeFails = true;
     expect(await broken.bases.copy(broken.ctx(), id2, b)).toEqual({ ok: false, text: 'Kopieren fehlgeschlagen.' });
-    await broken.bases.stop();
-    expect(broken.s.lines).toEqual([
-      'app Basen: Kopieren fehlgeschlagen (Error)',
-      'app Basen: Zwischenablage nicht geleert (Error)',
-    ]);
+    expect(broken.s.lines).toEqual(['app Basen: Kopieren fehlgeschlagen (Error)']);
   });
 
   it('[AK Log] kein Aufruf schreibt Namen, Notizen, Bezeichnungen oder Codes ins Log', async () => {
@@ -540,8 +557,10 @@ describe('RCP-0043 Quelltext: Codes erreichen weder Log noch Ereignisse noch Ben
     expect(logs.length).toBeGreaterThan(0);
     for (const call of logs) {
       const vars = [...call.matchAll(/\$\{([^}]*)\}/g)].map((m) => m[1]);
-      expect(vars).toEqual(['kind(e)']);
-      expect(call).toMatch(/^'app', `Basen: /);
+      expect(vars.every((v) => v === 'kind(e)')).toBe(true);
+      expect(call).toMatch(/^'app', [`']Basen: /);
+      // keine zusammengesetzten Texte, keine Variablen als Text
+      expect(call).toMatch(/^'app', (`[^`]*`|'[^']*')$/);
     }
     expect(main).toContain("const kind = (e: unknown): string => (e instanceof Error ? e.name : 'Fehler');");
   });
@@ -562,6 +581,7 @@ describe('RCP-0043 Quelltext: Codes erreichen weder Log noch Ereignisse noch Ben
       'log',
       'active',
       'wipe',
+      'connected',
       'cameras',
       'clipboard',
       'onChange',
@@ -627,6 +647,7 @@ describe('RCP-0043 Brücke', () => {
       copy: async (...args) => (calls.push(['copy', ...args]), ok),
       adopt: note('adopt'),
       dropPrevious: note('dropPrevious'),
+      forgetCodes: () => void calls.push(['forgetCodes']),
     };
     registerBridge({ handle: (channel, listener) => void handlers.set(channel, listener) }, {
       bases: opts.withBases === false ? undefined : bases,
@@ -746,5 +767,415 @@ describe('RCP-0043 Brücke', () => {
     expect(calls).toEqual([]);
     const without = bridge({ withBases: false });
     for (const channel of [CHANNELS.bases, ...SECRET_CHANNELS]) expect(without.handlers.has(channel)).toBe(false);
+  });
+});
+
+describe('RCP-0043 Nacharbeit: Lebensdauer alter Türcodes', () => {
+  const codeIds = (db: ReturnType<typeof openDb>) =>
+    db
+      .select({ baseId: baseCodes.baseId })
+      .from(baseCodes)
+      .all()
+      .map((r) => r.baseId);
+  /** Basis samt Code direkt in der Datenbank (ein Wipe, den die App nicht als laufenden kennt) */
+  const plant = (db: ReturnType<typeof openDb>, relayId: string, wipe: string, name: string, value: string) => {
+    const id = db
+      .insert(baseTable)
+      .values({ relayId, wipe, name, createdAt: T0, updatedAt: T0 })
+      .returning({ id: baseTable.id })
+      .get().id;
+    db.insert(baseCodes).values({ baseId: id, label: 'Tür', code: value, createdAt: T0 }).run();
+    return id;
+  };
+
+  it('[M1] ein bestätigter neuer Wipe löscht die Codes früherer Wipes von selbst, auch ohne offene Ansicht', async () => {
+    const { s, db, bases, add, code } = setup();
+    const id = add('Hauptbasis', { note: NOTE });
+    code(id, 'Haupttor', CODE_A);
+    const other = plant(db, 'r2', 'fremd', 'Anderer Server', CODE_B);
+    const changes = s.changes;
+    s.wipes.r1 = { key: WIPE2, mapSize: 4000 };
+    await bases.tick();
+    expect(codeIds(db)).toEqual([other]);
+    // Name und Notiz der alten Basis bleiben zum Übernehmen
+    expect(bases.state()).toMatchObject({ wipe: WIPE2, bases: [], previous: 1, older: 1, known: 'live' });
+    expect(s.lines).toEqual(['app Basen: neuer Wipe erkannt, Türcodes früherer Wipes gelöscht']);
+    expect(s.changes).toBe(changes + 1);
+    await bases.tick();
+    expect(s.lines).toHaveLength(1);
+  });
+
+  it('[M1] ohne Serverinfo wird nichts gelöscht, weder offline noch verbunden', async () => {
+    const { s, db, bases, add, code } = setup();
+    const id = add('Hauptbasis');
+    code(id, 'Haupttor', CODE_A);
+    s.wipes.r1 = undefined;
+    for (const connected of [false, true]) {
+      s.connected = connected;
+      await bases.tick();
+      bases.state();
+      expect(codeIds(db)).toEqual([id]);
+    }
+    expect(s.lines).toEqual([]);
+  });
+
+  it('[M1] gelöscht werden nur Codes der Wipes, die nicht der neu bestätigte sind', async () => {
+    const { s, db, bases, ctx, add, code } = setup();
+    const first = add('Hauptbasis');
+    code(first, 'Haupttor', CODE_A);
+    // der Server meldet kurz einen anderen Wipe: die Codes des bisherigen sind weg (bekannte Schwäche)
+    s.wipes.r1 = { key: WIPE2, mapSize: 4000 };
+    await bases.tick();
+    expect(codeIds(db)).toEqual([]);
+    const second = add('Zwischenstand');
+    code(second, 'Tür', CODE_B);
+    // zurück auf den früheren Wert: der ist jetzt der bestätigte, seine Codes bleiben
+    s.wipes.r1 = { key: WIPE1, mapSize: 4000 };
+    await bases.tick();
+    expect(codeIds(db)).toEqual([]);
+    const z = code(first, 'Neu', CODE_C);
+    await bases.tick();
+    bases.state();
+    expect(bases.reveal(ctx(), first, z)).toEqual({ ok: true, code: CODE_C });
+    // erster Start mit vorhandenen Daten und ohne gemerkten Wipe: nur der bestätigte behält seine Codes
+    const fresh = setup();
+    const keep = plant(fresh.db, 'r1', WIPE1, 'Laufend', CODE_A);
+    plant(fresh.db, 'r1', WIPE2, 'Alt', CODE_B);
+    await fresh.bases.tick();
+    expect(codeIds(fresh.db)).toEqual([keep]);
+  });
+
+  it('[M1] „Alte Basen löschen“ bleibt erreichbar: gleiche Namen, 20 Basen, nach dem Übernehmen', () => {
+    const { s, db, bases, ctx, add } = setup();
+    add('Hauptbasis');
+    add('Außenposten');
+    s.wipes.r1 = { key: WIPE2, mapSize: 4000 };
+    // gleiche Namen neu angelegt: nichts zu übernehmen, aber zwei alte Basen
+    add('Hauptbasis');
+    add('Außenposten');
+    expect(bases.state()).toMatchObject({ previous: 0, older: 2 });
+    expect(bases.dropPrevious(ctx()).ok).toBe(true);
+    expect(bases.state()).toMatchObject({ previous: 0, older: 0 });
+    // 20 Basen erreicht
+    s.wipes.r1 = { key: '333:4000:3000', mapSize: 4000 };
+    for (let i = 0; i < BASES_MAX; i++) add(`Neu ${i}`);
+    expect(bases.state()).toMatchObject({ previous: 0, older: 2 });
+    expect(bases.dropPrevious(ctx()).ok).toBe(true);
+    expect(db.select().from(baseTable).all()).toHaveLength(BASES_MAX);
+    // nach dem Übernehmen
+    const again = setup();
+    again.add('Eins');
+    again.s.wipes.r1 = { key: WIPE2, mapSize: 4000 };
+    expect(again.bases.adopt(again.ctx()).ok).toBe(true);
+    expect(again.bases.state()).toMatchObject({ previous: 0, older: 1 });
+    expect(again.bases.dropPrevious(again.ctx()).ok).toBe(true);
+    expect(again.bases.state().older).toBe(0);
+  });
+
+  it('[M1] „Übernehmen“ löscht alte Codes auch dann, wenn es nichts zu übernehmen gibt', () => {
+    const { db, bases, ctx, add } = setup();
+    add('Hauptbasis');
+    // ein alter Wipe mit Code, den die App nie als laufenden gesehen hat (der gemerkte Wipe stimmt schon)
+    plant(db, 'r1', 'uralt', 'hauptbasis', CODE_A);
+    expect(bases.state()).toMatchObject({ previous: 0, older: 1 });
+    expect(codeIds(db)).toHaveLength(1);
+    expect(bases.adopt(ctx())).toMatchObject({ ok: false, text: expect.stringContaining('nichts zu übernehmen') });
+    expect(codeIds(db)).toEqual([]);
+  });
+
+  it('[N3] der Wipe wird ohne offene Ansicht gemerkt; vor der Serverinfo wird nichts geschrieben und kein Code gezeigt', async () => {
+    const { s, bases, add, code, input } = setup();
+    // nie `state()` aufgerufen: nur der Takt
+    await bases.tick();
+    s.wipes.r1 = undefined;
+    expect(bases.state()).toMatchObject({ wipe: WIPE1, known: 'last' });
+    // offline bleibt der gemerkte Wipe nutzbar
+    const id = add('Hauptbasis');
+    const a = code(id, 'Haupttor', CODE_A);
+    const ctx = { relayId: 'r1', wipe: WIPE1 };
+    expect(bases.reveal(ctx, id, a)).toEqual({ ok: true, code: CODE_A });
+    // verbunden, Serverinfo dieser Verbindung fehlt noch
+    s.connected = true;
+    expect(bases.state()).toMatchObject({ wipe: WIPE1, known: 'pending', bases: [{ name: 'Hauptbasis' }] });
+    const PENDING = { ok: false, text: 'Die Serverinfo fehlt noch. Bitte gleich noch einmal versuchen.' };
+    expect(bases.save(ctx, null, input('Neu'))).toEqual(PENDING);
+    expect(bases.save(ctx, id, input('Anders'))).toEqual(PENDING);
+    expect(bases.saveCode(ctx, id, null, { label: 'x', code: CODE_B })).toEqual(PENDING);
+    expect(bases.removeCode(ctx, id, a)).toEqual(PENDING);
+    expect(bases.remove(ctx, id)).toEqual(PENDING);
+    expect(bases.reveal(ctx, id, a)).toEqual(PENDING);
+    expect(await bases.copy(ctx, id, a)).toEqual(PENDING);
+    expect(bases.adopt(ctx)).toEqual(PENDING);
+    expect(bases.dropPrevious(ctx)).toEqual(PENDING);
+    expect(s.clip).toBe('');
+    // die Serverinfo kommt: derselbe Wipe, alles geht wieder
+    s.wipes.r1 = { key: WIPE1, mapSize: 4000 };
+    expect(bases.state().known).toBe('live');
+    expect(bases.reveal(ctx, id, a)).toEqual({ ok: true, code: CODE_A });
+    // neu gekoppelter Server, verbunden, noch keine Serverinfo: kein Wipe, nichts anzulegen
+    s.active = { relayId: 'r3', name: 'Neu' };
+    expect(bases.state()).toMatchObject({ relayId: 'r3', wipe: null, bases: [] });
+    expect(bases.save({ relayId: 'r3', wipe: WIPE1 }, null, input('A')).ok).toBe(false);
+  });
+
+  it('[M2] `forgetCodes` löscht alle Codes aller Server, Basen bleiben; ein kopierter Code verlässt die Zwischenablage', async () => {
+    const { s, db, bases, ctx, add, code } = setup();
+    const id = add('Hauptbasis', { note: NOTE });
+    const a = code(id, 'Haupttor', CODE_A);
+    plant(db, 'r2', 'fremd', 'Anderer Server', CODE_B);
+    await bases.copy(ctx(), id, a);
+    expect(s.clip).toBe(CODE_A);
+    bases.forgetCodes();
+    expect(codeIds(db)).toEqual([]);
+    expect(db.select().from(baseTable).all()).toHaveLength(2);
+    expect(bases.state().bases).toMatchObject([{ name: 'Hauptbasis', note: NOTE, codes: [] }]);
+    await bases.tick();
+    expect(s.clip).toBe('');
+    expect(s.lines).toEqual([]);
+  });
+
+  it('[M2] Kopplung entfernen und ein anderer Account löschen die Codes; die Erneuerung desselben Accounts nicht', async () => {
+    const db = openDb(':memory:');
+    const logins: Record<string, string> = { a1: '76561190000000011', a2: '76561190000000011', b: '76561190000000022' };
+    const auth = {
+      loginUrl: () => 'https://login.example/',
+      exchange: async (input: string) => ({
+        steamId: logins[input]!,
+        token: `token-${input}`,
+        expiresAt: T0 + 86_400_000,
+      }),
+      steamName: async () => 'Probe',
+      history: async () => [],
+    } as unknown as RustPlusAuth;
+    const push = {
+      register: async () => ({ secret: 'x' }),
+      unregister: async () => undefined,
+      listen: async () => ({ stop: async () => undefined }),
+    } as unknown as RustPlusPush;
+    const relay = {
+      connect: () => ({ request: async () => ({}), close: () => undefined }),
+    } as unknown as RustPlusRelay;
+    const core = createDesktopCore({
+      db,
+      auth,
+      push,
+      relay,
+      log: () => undefined,
+      now: () => T0,
+      onChange: () => undefined,
+    });
+    expect((await core.link(async () => 'a1')).ok).toBe(true);
+    plant(db, 'r1', WIPE1, 'Hauptbasis', CODE_A);
+    // derselbe Steam-Account erneuert die Kopplung
+    expect((await core.link(async () => 'a2')).ok).toBe(true);
+    expect(codeIds(db)).toHaveLength(1);
+    // ein anderer Account
+    expect((await core.link(async () => 'b')).ok).toBe(true);
+    expect(codeIds(db)).toEqual([]);
+    expect(db.select().from(baseTable).all()).toHaveLength(1);
+    // Kopplung entfernen
+    plant(db, 'r1', WIPE1, 'Zweite', CODE_B);
+    expect(await core.unlink()).toBe(true);
+    expect(codeIds(db)).toEqual([]);
+    expect(db.select().from(baseTable).all()).toHaveLength(2);
+    await core.stop();
+  });
+
+  it('[N1] hält eine zweite Verbindung das WAL fest, wartet der Hauptprozess nicht; der nächste Takt leert es', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'rc-0043-'));
+    try {
+      const file = path.join(dir, 'db.sqlite');
+      const { s, db, bases, ctx, add, code } = setup({ db: openDb(file) });
+      const found = (needle: string) =>
+        readdirSync(dir).some((f) => readFileSync(path.join(dir, f)).includes(Buffer.from(needle)));
+      const id = add('Hauptbasis');
+      const a = code(id, 'Haupttor', CODE_A);
+      const b = code(id, 'TC-Raum', CODE_B);
+      const Database = db.$client.constructor as new (file: string) => typeof db.$client;
+      const other = new Database(file);
+      other.exec('BEGIN');
+      other.prepare('SELECT count(*) FROM base_codes').get();
+      const t0 = Date.now();
+      expect(bases.removeCode(ctx(), id, a).ok).toBe(true);
+      expect(bases.removeCode(ctx(), id, b).ok).toBe(true);
+      expect(Date.now() - t0).toBeLessThan(1500);
+      expect(s.lines).toEqual(['app Basen: WAL belegt, das Leeren wird wiederholt']);
+      expect(db.$client.pragma('busy_timeout', { simple: true })).toBe(5000);
+      expect(found(CODE_A)).toBe(true);
+      await bases.tick();
+      expect(s.lines).toHaveLength(1);
+      other.exec('COMMIT');
+      other.close();
+      await bases.tick();
+      expect([found(CODE_A), found(CODE_B)]).toEqual([false, false]);
+      expect(s.lines).toHaveLength(1);
+      db.$client.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('[N2] Zwischenablage, die beim Leeren wirft: erneuter Versuch, blind leeren nur in der ersten Minute, dann aufgeben', async () => {
+    const { s, bases, ctx, add, code } = setup();
+    const id = add('Hauptbasis');
+    const a = code(id, 'Haupttor', CODE_A);
+    // Leeren wirft: der Eintrag bleibt, der nächste Takt versucht es wieder
+    await bases.copy(ctx(), id, a);
+    s.clearFails = true;
+    s.t += CLIPBOARD_MS;
+    await bases.tick();
+    expect(s.clip).toBe(CODE_A);
+    s.clearFails = false;
+    s.t += 5000;
+    await bases.tick();
+    expect(s.clip).toBe('');
+    expect(s.lines).toEqual(['app Basen: Zwischenablage nicht geleert, neuer Versuch folgt (Error)']);
+    // Lesen wirft: in der ersten Minute nach dem Kopieren wird ungeprüft geleert
+    s.lines.length = 0;
+    await bases.copy(ctx(), id, a);
+    s.readFails = true;
+    s.t += CLIPBOARD_MS;
+    await bases.tick();
+    expect(s.clip).toBe('');
+    expect(s.lines).toEqual([]);
+    // Lesen und Leeren werfen bis über die Minute hinaus: danach wird nicht mehr blind geleert, sondern aufgegeben
+    s.readFails = false;
+    await bases.copy(ctx(), id, a);
+    s.readFails = true;
+    s.clearFails = true;
+    s.t += CLIPBOARD_MS;
+    await bases.tick();
+    s.t += CLIPBOARD_BLIND_MS;
+    s.clearFails = false;
+    s.clip = 'etwas anderes';
+    await bases.tick();
+    expect(s.clip).toBe('etwas anderes');
+    expect(s.lines).toEqual([
+      'app Basen: Zwischenablage nicht geleert, neuer Versuch folgt (Error)',
+      'app Basen: Zwischenablage nicht lesbar, Leeren aufgegeben',
+    ]);
+    s.t += 60_000;
+    await bases.tick();
+    expect(s.lines).toHaveLength(2);
+    expect(s.lines.join(' ')).not.toMatch(/\d{4,}/);
+    // ein fehlgeschlagenes Schreiben wird trotzdem nachgeräumt (es könnte halb angekommen sein)
+    s.readFails = false;
+    s.writeFails = true;
+    await bases.copy(ctx(), id, a);
+    s.clip = CODE_A;
+    s.t += CLIPBOARD_MS;
+    await bases.tick();
+    expect(s.clip).toBe('');
+    // nach dem Beenden wird nichts mehr kopiert
+    s.writeFails = false;
+    await bases.stop();
+    expect(await bases.copy(ctx(), id, a)).toEqual({ ok: false, text: 'Die App wird beendet.' });
+    expect(s.clip).toBe('');
+  });
+
+  it('[N4] wirft die Datenbank, ist die Antwort ein fester Text; weder Antwort noch Log enthalten den Code', async () => {
+    const real = openDb(':memory:');
+    let fail: string | undefined;
+    const boom = (name: string) =>
+      function (...args: unknown[]) {
+        if (fail === name) throw new Error(`SQLITE_FULL bei ${CODE_A} ${CODE_B} Haupttor`);
+        return (real as unknown as Record<string, (...a: unknown[]) => unknown>)[name]!.apply(real, args);
+      };
+    const db = Object.assign(Object.create(real) as typeof real, {
+      insert: boom('insert'),
+      update: boom('update'),
+      delete: boom('delete'),
+      select: boom('select'),
+      transaction: boom('transaction'),
+    });
+    const { s, bases, ctx, add, code } = setup({ db });
+    const id = add('Hauptbasis');
+    const a = code(id, 'Haupttor', CODE_B);
+    const c = ctx();
+    const FAILED = { ok: false, text: 'Das hat nicht geklappt (Datenbankfehler).' };
+    const answers: unknown[] = [];
+    fail = 'insert';
+    answers.push(bases.saveCode(c, id, null, { label: 'Haupttor', code: CODE_A }));
+    answers.push(bases.save(c, null, { name: 'Neu' }));
+    fail = 'update';
+    answers.push(bases.saveCode(c, id, a, { label: 'Haupttor', code: CODE_A }));
+    answers.push(bases.save(c, id, { name: 'Hauptbasis', note: 'x' }));
+    fail = 'delete';
+    answers.push(bases.removeCode(c, id, a));
+    bases.forgetCodes();
+    fail = 'transaction';
+    answers.push(bases.remove(c, id));
+    answers.push(bases.dropPrevious(c));
+    for (const r of answers) expect(r).toEqual(FAILED);
+    fail = 'select';
+    expect(bases.reveal(c, id, a)).toEqual(FAILED);
+    expect(await bases.copy(c, id, a)).toEqual(FAILED);
+    expect(s.clip).toBe('');
+    fail = undefined;
+    expect(new Set(s.lines)).toEqual(new Set(['app Basen: Datenbankfehler (Error)']));
+    expect(s.lines.length).toBeGreaterThanOrEqual(9);
+    // danach läuft alles weiter, der alte Wert steht noch
+    expect(bases.reveal(c, id, a)).toEqual({ ok: true, code: CODE_B });
+  });
+
+  it('[Quelltext] `base_codes` gibt es in der App nur in `main/bases.ts`, ohne Umwege an die Spalte mit dem Wert', () => {
+    const root = path.join(import.meta.dirname, '../apps/desktop/src');
+    const files = (dir: string): string[] =>
+      readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() ? files(`${dir}/${e.name}`) : [`${dir}/${e.name}`],
+      );
+    const all = ['main', 'preload', 'renderer', 'shared'].flatMap(files);
+    const using = all.filter((f) => /baseCodes|base_codes/.test(readFileSync(path.join(root, f), 'utf8')));
+    expect(using).toEqual(['main/bases.ts']);
+    const main = readFileSync(path.join(root, 'main/bases.ts'), 'utf8');
+    expect(main).not.toMatch(/db\.query\b|\.query\.baseCodes|getTableColumns|sql\.raw|\.prepare\(|\.exec\(/);
+    // der Tabellenname kommt nur in Kommentaren vor, nie in rohem SQL
+    for (const line of main.split('\n').filter((l) => l.includes('base_codes'))) {
+      expect(line).toMatch(/^\s*(\/\/|\*|\/\*)/);
+    }
+    // `returning` nur mit ausdrücklicher Spaltenliste, und nie mit der Spalte `code`
+    const returning = [...main.matchAll(/\.returning\(([^)]*)\)/g)].map((m) => m[1]!.replace(/\s+/g, ' ').trim());
+    expect(returning.length).toBeGreaterThan(0);
+    for (const cols of returning) expect(cols).toMatch(/^\{ id: (bases|baseCodes)\.id \}$/);
+    // rohes SQL nur für Reihenfolge und Zeilenzahl
+    expect([...main.matchAll(/sql(?:<[^>]*>)?`([^`]*)`/g)].map((m) => m[1])).toEqual(['rowid', 'count(*)']);
+  });
+});
+
+describe('RCP-0043 Nacharbeit: Brücke mit neu erzeugtem Hauptfenster', () => {
+  it('nur das jeweils aktuelle Hauptfenster bekommt einen Code; das alte und die Minimap nicht', () => {
+    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+    const windows = { main: { id: 1 } as object | undefined, minimap: { id: 2 } as object | undefined };
+    const reveals: unknown[] = [];
+    registerBridge({ handle: (channel, listener) => void handlers.set(channel, listener) }, {
+      bases: {
+        reveal: (...args: unknown[]) => (reveals.push(args), { ok: true, code: CODE_A }),
+      },
+      activity: {},
+      map: {},
+      minimap: {},
+      stats: {},
+      cameras: {},
+      autoServer: {},
+      update: {},
+      automation: {},
+      openRelease: () => false,
+      viewer: (event: { sender?: object }) =>
+        event.sender === windows.main ? 'main' : event.sender === windows.minimap ? 'minimap' : undefined,
+      trusted: (event: { sender?: object }) =>
+        !!event.sender && (event.sender === windows.main || event.sender === windows.minimap),
+    } as unknown as BridgeDeps);
+    const ask = (sender: object | undefined) =>
+      handlers.get(CHANNELS.revealBaseCode)!({ sender }, { relayId: 'r1', wipe: WIPE1 }, 1, 1);
+    const first = windows.main;
+    expect(ask(first)).toEqual({ ok: true, code: CODE_A });
+    // das Hauptfenster wird geschlossen und neu erzeugt
+    windows.main = { id: 3 };
+    expect(() => ask(first)).toThrow('Aufruf nicht erlaubt');
+    expect(ask(windows.main)).toEqual({ ok: true, code: CODE_A });
+    expect(ask(windows.minimap)).toEqual({ ok: false, text: 'Nur im Hauptfenster.' });
+    expect(() => ask({ id: 9 })).toThrow('Aufruf nicht erlaubt');
+    expect(() => ask(undefined)).toThrow('Aufruf nicht erlaubt');
+    expect(reveals).toHaveLength(2);
   });
 });

@@ -97,6 +97,13 @@ export interface BasesState {
   bases: BaseSummary[];
   /** Basen des letzten Wipes, die sich übernehmen lassen (Name noch nicht vergeben); 0: nichts zu übernehmen */
   previous: number;
+  /** Basen früherer Wipes dieses Servers, die noch gespeichert sind (ohne Türcodes, sobald der neue Wipe bestätigt ist) */
+  older?: number;
+  /**
+   * Woher der Wipe stammt: `live` aus der bestehenden Verbindung, `last` der zuletzt bestätigte (keine Verbindung),
+   * `pending` verbunden, aber die Serverinfo fehlt noch (dann wird nichts geschrieben und kein Code gezeigt)
+   */
+  known?: 'live' | 'last' | 'pending';
   /** Auswahl für das Formular: eigene Marker dieses Wipes, gekoppelte Geräte, eingetragene Kameras */
   choices: { markers: BaseMarkerRef[]; devices: BaseDeviceRef[]; cameras: BaseCameraRef[] };
 }

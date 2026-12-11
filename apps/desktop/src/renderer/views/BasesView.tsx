@@ -236,11 +236,24 @@ function CodeForm(props: {
   onCancel: () => void;
 }) {
   const [label, setLabel] = useState(props.label);
-  const [code, setCode] = useState('');
-  const value = code.trim();
-  const valid = label.trim() !== '' && (CODE_PATTERN.test(value) || (props.editing && value === ''));
+  // Das Code-Feld ist unkontrolliert: React spiegelte den Wert sonst ins Attribut `value` (und damit ins DOM).
+  // Der Zustand kennt nur, ob die Eingabe gültig ist; gelesen wird der Wert erst beim Absenden, danach geleert.
+  const codeRef = useRef<HTMLInputElement>(null);
+  const [codeOk, setCodeOk] = useState(props.editing);
+  const valid = label.trim() !== '' && codeOk;
+  const onCode = (el: HTMLInputElement) => {
+    const digits = el.value.replace(/\D/g, '');
+    if (digits !== el.value) el.value = digits;
+    setCodeOk(CODE_PATTERN.test(digits) || (props.editing && digits === ''));
+  };
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    const el = codeRef.current;
+    const value = el?.value.trim() ?? '';
+    if (el) el.value = '';
+    setCodeOk(props.editing);
+    if (value !== '' && !CODE_PATTERN.test(value)) return;
+    if (value === '' && !props.editing) return;
     props.onSave(label, value === '' ? null : value);
   };
   return (
@@ -260,14 +273,14 @@ function CodeForm(props: {
         className="input code"
         type="password"
         inputMode="numeric"
-        value={code}
+        ref={codeRef}
         maxLength={CODE_MAX}
         autoComplete="off"
         spellCheck={false}
         placeholder={props.editing ? 'Neuer Code (leer: bleibt)' : `Code (${CODE_MIN}–${CODE_MAX} Ziffern)`}
         aria-label="Code"
         data-testid="code-value"
-        onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+        onChange={(e) => onCode(e.target)}
         onKeyDown={(e) => e.key === 'Escape' && props.onCancel()}
       />
       <button type="submit" className="btn sm pri" disabled={props.busy || !valid} data-testid="code-save">
@@ -304,7 +317,11 @@ function Codes(props: { ctx: BaseContext; base: BaseSummary; busy: boolean; run:
       </h2>
       <div className="k">
         Codes bleiben verdeckt, bis du sie anzeigst, und werden nach {REVEAL_MS / 1000} Sekunden wieder verdeckt. Sie
-        stehen nur in der Datenbank im Datenordner, nie im Log oder in Benachrichtigungen.
+        stehen nur in der Datenbank im Datenordner, nie im Log oder in Benachrichtigungen.{' '}
+        <span data-testid="codes-expire">
+          Codes gelten für einen Wipe: Meldet der Server einen neuen Wipe, löscht die App die alten Codes von selbst,
+          ebenso beim Entfernen der Kopplung.
+        </span>
       </div>
       {base.codes.length === 0 && mode?.kind !== 'add' ? (
         <div className="empty" data-testid="codes-empty">
@@ -396,7 +413,11 @@ function Codes(props: { ctx: BaseContext; base: BaseSummary; busy: boolean; run:
                   aria-label={`${c.label} bearbeiten`}
                   title="Bearbeiten"
                   data-testid="code-edit"
-                  onClick={() => setMode({ kind: 'edit', id: c.id })}
+                  onClick={() => {
+                    // ein angezeigter Code verschwindet sofort, auch eine noch ausstehende Antwort
+                    secrets.hideAll();
+                    setMode({ kind: 'edit', id: c.id });
+                  }}
                 >
                   <IconPencil size={14} stroke={1.75} aria-hidden="true" />
                 </button>
@@ -431,7 +452,13 @@ function Codes(props: { ctx: BaseContext; base: BaseSummary; busy: boolean; run:
         <div className="m">Mehr als {CODES_MAX} Codes je Basis nimmt die App nicht auf.</div>
       ) : (
         <div className="acts flat">
-          <button type="button" className="btn sm" data-testid="code-new" onClick={() => setMode({ kind: 'add' })}>
+          <button
+            type="button"
+            className="btn sm"
+            data-testid="code-new"
+            onClick={() => setMode({ kind: 'add' })}
+            disabled={props.busy}
+          >
             <IconPlus size={14} stroke={1.75} aria-hidden="true" />
             Code hinzufügen
           </button>
@@ -655,20 +682,34 @@ export function BasesView(props: {
   const current = state.bases.find((b) => b.id === selected) ?? state.bases[0];
   const full = state.bases.length >= BASES_MAX;
   const sub = `${state.server ?? ''} · ${state.bases.length} von ${BASES_MAX} in diesem Wipe · Teilen mit dem Team kommt mit dem Companion-Server`;
+  const older = state.older ?? state.previous;
+  const pending = state.known === 'pending';
   return (
     <section data-testid="view-bases">
-      {head(sub, mode === 'view' && !full)}
+      {head(sub, mode === 'view' && !full && !pending)}
+      {pending ? (
+        <div className="alertbar" role="status" data-testid="bases-pending">
+          Die Serverinfo dieser Verbindung fehlt noch. Bis sie da ist, lässt sich nichts ändern und kein Code anzeigen.
+        </div>
+      ) : state.known === 'last' ? (
+        <div className="k" style={{ marginBottom: 12 }} role="status" data-testid="bases-last">
+          Keine Verbindung: letzter bekannter Stand. Ob der Server inzwischen gewipt hat, zeigt erst die nächste
+          Verbindung.
+        </div>
+      ) : null}
       <Notice notice={notice} />
-      {state.previous > 0 ? (
+      {older > 0 ? (
         <div className="panel baseprev" data-testid="bases-previous">
           <div className="grow">
             <div className="devname">
-              Aus dem letzten Wipe {state.previous === 1 ? 'lässt sich 1 Basis' : `lassen sich ${state.previous} Basen`}{' '}
-              übernehmen
+              {state.previous > 0
+                ? `Aus dem letzten Wipe ${state.previous === 1 ? 'lässt sich 1 Basis' : `lassen sich ${state.previous} Basen`} übernehmen`
+                : `${older === 1 ? '1 Basis' : `${older} Basen`} aus früheren Wipes ${older === 1 ? 'ist' : 'sind'} noch gespeichert`}
             </div>
             <div className="k">
-              Übernommen werden Name und Notiz. Türcodes nie: Sie gelten nach dem Wipe nicht mehr und werden dabei
-              gelöscht.
+              {state.previous > 0
+                ? 'Übernommen werden Name und Notiz. Türcodes nie: Sie gelten nach dem Wipe nicht mehr und sind gelöscht.'
+                : 'Nur Name und Notiz; ihre Türcodes sind gelöscht. Zu übernehmen gibt es nichts (Namen schon vergeben oder kein Platz).'}
             </div>
           </div>
           {dropping ? (
@@ -688,15 +729,17 @@ export function BasesView(props: {
             </>
           ) : (
             <>
-              <button
-                type="button"
-                className="btn sm pri"
-                disabled={busy}
-                data-testid="bases-adopt"
-                onClick={() => run(window.rc.adoptBases(ctx))}
-              >
-                Übernehmen
-              </button>
+              {state.previous > 0 ? (
+                <button
+                  type="button"
+                  className="btn sm pri"
+                  disabled={busy}
+                  data-testid="bases-adopt"
+                  onClick={() => run(window.rc.adoptBases(ctx))}
+                >
+                  Übernehmen
+                </button>
+              ) : null}
               <button type="button" className="btn sm" data-testid="bases-drop" onClick={() => setDropping(true)}>
                 Alte Basen löschen
               </button>

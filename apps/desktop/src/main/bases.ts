@@ -70,6 +70,11 @@ export interface DesktopBases {
   dropPrevious(ctx: BaseContext): ActionResult;
   /** Namen der Basen je verknüpftem Marker (Kennzeichen auf der Karte) */
   markerNames(relayId: string, wipe: string): Map<number, string>;
+  /**
+   * Löscht alle Türcodes aller Server (Kopplung entfernt oder ein anderer Account gekoppelt); Basen mit Name und
+   * Notiz bleiben
+   */
+  forgetCodes(): void;
   /** Leert die Zwischenablage, wenn die Frist um ist; der Hauptprozess ruft es alle paar Sekunden */
   tick(): Promise<void>;
   /** Beim Beenden: ein noch nicht geleerter Code verschwindet sofort aus der Zwischenablage */
@@ -81,6 +86,10 @@ const BAD = { ok: false as const, text: 'Ungültige Eingabe.' };
 const CHANGED = { ok: false as const, text: 'Server oder Wipe haben gewechselt. Bitte noch einmal versuchen.' };
 const GONE = { ok: false as const, text: 'Die Basis gibt es nicht mehr.' };
 const CODE_GONE = { ok: false as const, text: 'Den Code gibt es nicht mehr.' };
+const PENDING = { ok: false as const, text: 'Die Serverinfo fehlt noch. Bitte gleich noch einmal versuchen.' };
+const FAILED = { ok: false as const, text: 'Das hat nicht geklappt (Datenbankfehler).' };
+/** So lange nach dem Kopieren wird die Zwischenablage auch ungeprüft geleert, wenn sie sich nicht lesen lässt */
+export const CLIPBOARD_BLIND_MS = 60_000;
 const isEntityId = (v: unknown): v is string => typeof v === 'string' && /^\d{1,20}$/.test(v);
 const isId = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0;
 /** Nur die Art eines Fehlers fürs Log: nie eine Meldung, die Werte enthalten könnte */
@@ -101,6 +110,8 @@ export function createBases(opts: {
   active: () => { relayId: string; name: string } | undefined;
   /** Wipe des Servers aus der bestehenden Verbindung; ohne Verbindung `undefined` (dann gilt der zuletzt bekannte) */
   wipe: (relayId: string) => { key: string; mapSize: number } | undefined;
+  /** Steht die bestätigte Verbindung zum aktiven Server? Ohne Angabe: nein (der gemerkte Wipe gilt dann als letzter Stand) */
+  connected?: () => boolean;
   /** Eingetragene Kameras des Servers (nur Kennung und Name) */
   cameras?: (relayId: string) => { id: string; name: string }[];
   /** Ohne Angabe lässt sich nichts kopieren */
@@ -110,7 +121,10 @@ export function createBases(opts: {
   const { db, store, now, log, onChange } = opts;
   const mapItems = createMapItems({ db, now });
   /** Kopierter Code: nur sein Hash, um die Zwischenablage später damit zu vergleichen */
-  let copied: { hash: string; until: number } | undefined;
+  let copied: { hash: string; at: number; until: number } | undefined;
+  let stopped = false;
+  /** Das WAL ließ sich nicht leeren (eine andere Verbindung liest gerade): `tick()` versucht es wieder */
+  let scrubPending = false;
 
   try {
     // gelöschte und überschriebene Werte nullt SQLite auf dieser Verbindung, statt sie nur freizugeben
@@ -118,41 +132,111 @@ export function createBases(opts: {
   } catch (e) {
     log('app', `Basen: secure_delete nicht gesetzt (${kind(e)})`);
   }
-  /** Leert das WAL: dort stünden sonst ältere Fassungen der Seiten mit gelöschten Codes */
+  /**
+   * Leert das WAL: dort stünden sonst ältere Fassungen der Seiten mit gelöschten Codes. Ohne Wartezeit: Hält eine
+   * andere Verbindung das WAL fest, stünde der Hauptprozess sonst bis zum `busy_timeout` der Verbindung (5 s).
+   * Dann bleibt es bei einem Vermerk, und `tick()` versucht es wieder.
+   */
   function scrub(): void {
+    const client = db.$client;
+    let wait: unknown;
+    let busy = false;
     try {
-      db.$client.pragma('wal_checkpoint(TRUNCATE)');
+      wait = client.pragma('busy_timeout', { simple: true });
+      client.pragma('busy_timeout = 0');
+      const rows = client.pragma('wal_checkpoint(TRUNCATE)') as { busy?: number }[];
+      busy = rows[0]?.busy === 1;
     } catch (e) {
-      log('app', `Basen: WAL nicht geleert (${kind(e)})`);
+      busy = true;
+      if (!scrubPending) log('app', `Basen: WAL nicht geleert (${kind(e)})`);
+    } finally {
+      try {
+        client.pragma(`busy_timeout = ${typeof wait === 'number' && wait >= 0 ? Math.floor(wait) : 5000}`);
+      } catch (e) {
+        log('app', `Basen: busy_timeout nicht zurückgesetzt (${kind(e)})`);
+      }
     }
+    if (busy && !scrubPending) log('app', 'Basen: WAL belegt, das Leeren wird wiederholt');
+    scrubPending = busy;
   }
 
-  /** Wipe des Servers: aus der Verbindung, sonst der zuletzt gemerkte */
-  function wipeOf(relayId: string): { key: string; mapSize: number } | undefined {
-    const known = store.read<Record<string, { key?: unknown; mapSize?: unknown }>>(WIPE_KEY, {});
-    const live = opts.wipe(relayId);
-    const old = known && typeof known === 'object' ? known[relayId] : undefined;
-    if (live) {
-      if (old?.key !== live.key || old.mapSize !== live.mapSize) {
-        store.write(WIPE_KEY, { ...known, [relayId]: { key: live.key, mapSize: live.mapSize } });
+  type Known = Record<string, { key: string; mapSize: number }>;
+  let knownCache: Known | undefined;
+  /** Zuletzt bestätigter Wipe je Server (`rust_state`) */
+  function known(): Known {
+    if (knownCache) return knownCache;
+    const raw = store.read<unknown>(WIPE_KEY, {});
+    const out: Known = {};
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [relayId, v] of Object.entries(raw as Record<string, { key?: unknown; mapSize?: unknown }>)) {
+        if (v && typeof v.key === 'string' && typeof v.mapSize === 'number') {
+          out[relayId] = { key: v.key, mapSize: v.mapSize };
+        }
       }
-      return live;
     }
-    return old && typeof old.key === 'string' && typeof old.mapSize === 'number'
-      ? { key: old.key, mapSize: old.mapSize }
-      : undefined;
+    return (knownCache = out);
   }
-  function current(): (Scope & { name: string }) | undefined {
+  /** Löscht die Türcodes aller Wipes dieses Servers außer `keep`; liefert, ob es welche gab */
+  function purgeOlder(relayId: string, keep: string): boolean {
+    const done = db.transaction((tx) => {
+      const old = tx
+        .select({ id: bases.id })
+        .from(bases)
+        .where(and(eq(bases.relayId, relayId), ne(bases.wipe, keep)))
+        .all()
+        .map((b) => b.id);
+      if (old.length === 0) return 0;
+      return tx.delete(baseCodes).where(inArray(baseCodes.baseId, old)).returning({ id: baseCodes.id }).all().length;
+    });
+    if (done > 0) scrub();
+    return done > 0;
+  }
+  /**
+   * Schreibt den Wipe fort, den die bestehende Verbindung meldet (nur dann liefert `opts.wipe` etwas; nie auf
+   * Verdacht). Ist es ein anderer als der gemerkte, verfallen die Türcodes aller anderen Wipes dieses Servers:
+   * Sie sind nach dem Wipe wertlos und nur noch ein Risiko. Gemerkt wird erst nach dem Löschen; scheitert es,
+   * versucht es der nächste Aufruf wieder.
+   */
+  function sync(): { relayId: string; name: string; live: { key: string; mapSize: number } | undefined } | undefined {
     const active = opts.active();
-    const wipe = active && wipeOf(active.relayId);
-    return active && wipe
-      ? { relayId: active.relayId, name: active.name, wipe: wipe.key, mapSize: wipe.mapSize }
-      : undefined;
+    if (!active) return undefined;
+    const found = opts.wipe(active.relayId);
+    const live = found && { key: found.key, mapSize: found.mapSize };
+    if (!live) return { ...active, live };
+    const old = known()[active.relayId];
+    if (old?.key === live.key && old.mapSize === live.mapSize) return { ...active, live };
+    try {
+      const purged = old?.key !== live.key && purgeOlder(active.relayId, live.key);
+      knownCache = { ...known(), [active.relayId]: live };
+      store.write(WIPE_KEY, knownCache);
+      if (purged) {
+        log('app', 'Basen: neuer Wipe erkannt, Türcodes früherer Wipes gelöscht');
+        onChange();
+      }
+    } catch (e) {
+      knownCache = undefined;
+      log('app', `Basen: Wipe nicht fortgeschrieben (${kind(e)})`);
+    }
+    return { ...active, live };
   }
-  /** Die Anfrage gilt nur, solange Server und Wipe dieselben sind wie beim Lesen */
-  function scopeFor(ctx: BaseContext): Scope | undefined {
+  /**
+   * Server und Wipe, die gerade gelten. `live`: aus der bestehenden Verbindung. `last`: ohne Verbindung der zuletzt
+   * bestätigte. `pending`: verbunden, aber die Serverinfo dieser Verbindung fehlt noch; dann wird nichts geschrieben
+   * und kein Code herausgegeben, denn der gemerkte Wipe könnte überholt sein.
+   */
+  function current(): (Scope & { name: string; known: 'live' | 'last' | 'pending' }) | undefined {
+    const at = sync();
+    if (!at) return undefined;
+    const wipe = at.live ?? known()[at.relayId];
+    if (!wipe) return undefined;
+    const mode = at.live ? 'live' : opts.connected?.() ? 'pending' : 'last';
+    return { relayId: at.relayId, name: at.name, wipe: wipe.key, mapSize: wipe.mapSize, known: mode };
+  }
+  /** Die Anfrage gilt nur, solange Server und Wipe dieselben sind wie beim Lesen, und nicht vor der Serverinfo */
+  function scoped(ctx: BaseContext): { s: Scope } | { no: { ok: false; text: string } } {
     const scope = current();
-    return scope && scope.relayId === ctx.relayId && scope.wipe === ctx.wipe ? scope : undefined;
+    if (!scope || scope.relayId !== ctx.relayId || scope.wipe !== ctx.wipe) return { no: CHANGED };
+    return scope.known === 'pending' ? { no: PENDING } : { s: scope };
   }
   const within = (s: Scope) => and(eq(bases.relayId, s.relayId), eq(bases.wipe, s.wipe));
   const rowsOf = (s: Scope): BaseRow[] => db.select().from(bases).where(within(s)).orderBy(asc(bases.id)).all();
@@ -235,8 +319,16 @@ export function createBases(opts: {
     if (typeof r.name !== 'string' || r.name.length > 10 * BASE_NAME_MAX) return BAD;
     const note = r.note ?? '';
     if (typeof note !== 'string' || note.length > 10 * BASE_NOTE_MAX) return BAD;
-    const name = cleanText(r.name, BASE_NAME_MAX);
+    // zu lange Texte werden abgelehnt, nicht still gekürzt
+    const name = cleanText(r.name, 10 * BASE_NAME_MAX);
     if (!name) return { ok: false, text: 'Bitte einen Namen angeben.' };
+    if ([...name].length > BASE_NAME_MAX) {
+      return { ok: false, text: `Der Name ist zu lang (höchstens ${BASE_NAME_MAX} Zeichen).` };
+    }
+    const cleanNote = cleanText(note, 10 * BASE_NOTE_MAX, true);
+    if ([...cleanNote].length > BASE_NOTE_MAX) {
+      return { ok: false, text: `Die Notiz ist zu lang (höchstens ${BASE_NOTE_MAX} Zeichen).` };
+    }
     const markerId = r.markerId ?? null;
     if (markerId !== null && !isId(markerId)) return BAD;
     if (markerId !== null && markerId !== old?.markerId && !markersOf(s).some((m) => m.id === markerId)) {
@@ -255,7 +347,7 @@ export function createBases(opts: {
       return { ok: false, text: 'Ein gewähltes Gerät ist nicht gekoppelt.' };
     if (!cameras.every((c) => knownCameras.has(c)))
       return { ok: false, text: 'Eine gewählte Kamera ist nicht eingetragen.' };
-    return { ok: true, input: { name, note: cleanText(note, BASE_NOTE_MAX, true), markerId, devices, cameras } };
+    return { ok: true, input: { name, note: cleanNote, markerId, devices, cameras } };
   }
 
   /**
@@ -276,20 +368,53 @@ export function createBases(opts: {
       .set({ updatedAt: Math.max(now(), old.updatedAt + 1) })
       .where(eq(bases.id, baseId))
       .run();
-  /** Leert die Zwischenablage, wenn sie noch den kopierten Code enthält */
+  /**
+   * Leert die Zwischenablage, wenn sie noch den kopierten Code enthält. Vergessen wird der Eintrag erst nach Erfolg;
+   * scheitert das Lesen oder Leeren, versucht es der nächste Takt wieder, bis `CLIPBOARD_BLIND_MS` nach dem Kopieren.
+   * Lässt sich die Zwischenablage nicht lesen, wird sie in dieser Zeit ungeprüft geleert: lieber einmal einen fremden
+   * Inhalt leeren, den der Nutzer in der letzten Minute kopiert hat, als einen Türcode stehen lassen.
+   */
+  let clearing = false;
   async function clearCopied(): Promise<void> {
     const entry = copied;
-    copied = undefined;
     const clip = opts.clipboard;
-    if (!entry || !clip) return;
+    if (!entry || !clip || clearing) return;
+    clearing = true;
+    const blind = now() - entry.at < CLIPBOARD_BLIND_MS;
     try {
-      if (digest(await clip.read()) === entry.hash) await clip.clear();
+      let same: boolean | undefined;
+      try {
+        same = digest(await clip.read()) === entry.hash;
+      } catch {
+        same = undefined;
+      }
+      if (same === true || (same === undefined && blind)) await clip.clear();
+      if (same === undefined && !blind) log('app', 'Basen: Zwischenablage nicht lesbar, Leeren aufgegeben');
+      // ein neuerer Kopiervorgang während des Wartens behält seinen eigenen Eintrag
+      if (copied === entry) copied = undefined;
     } catch (e) {
-      log('app', `Basen: Zwischenablage nicht geleert (${kind(e)})`);
+      if (blind) log('app', `Basen: Zwischenablage nicht geleert, neuer Versuch folgt (${kind(e)})`);
+      else {
+        log('app', `Basen: Zwischenablage nicht geleert, aufgegeben (${kind(e)})`);
+        if (copied === entry) copied = undefined;
+      }
+    } finally {
+      clearing = false;
     }
   }
+  /** Fängt Fehler der Datenbank ab: Die Antwort ist ein fester Text, das Log nennt nur die Art des Fehlers */
+  const safe =
+    <A extends unknown[], R>(fn: (...args: A) => R, failed: R) =>
+    (...args: A): R => {
+      try {
+        return fn(...args);
+      } catch (e) {
+        log('app', `Basen: Datenbankfehler (${kind(e)})`);
+        return failed;
+      }
+    };
 
-  return {
+  const api: DesktopBases = {
     state() {
       const active = opts.active();
       const s = current();
@@ -301,6 +426,8 @@ export function createBases(opts: {
           wipe: null,
           bases: [],
           previous: 0,
+          older: 0,
+          known: 'live',
           choices: empty,
         };
       }
@@ -331,12 +458,20 @@ export function createBases(opts: {
         wipe: s.wipe,
         bases: list,
         previous: Math.min(adoptable(s, rows).length, Math.max(0, BASES_MAX - rows.length)),
+        older:
+          db
+            .select({ n: sql<number>`count(*)` })
+            .from(bases)
+            .where(and(eq(bases.relayId, s.relayId), ne(bases.wipe, s.wipe)))
+            .get()?.n ?? 0,
+        known: s.known,
         choices: { markers, devices, cameras },
       };
     },
     save(ctx, id, input) {
-      const s = scopeFor(ctx);
-      if (!s) return CHANGED;
+      const at = scoped(ctx);
+      if ('no' in at) return at.no;
+      const s = at.s;
       const rows = rowsOf(s);
       const old = id === null ? undefined : rows.find((r) => r.id === id);
       if (id !== null && !old) return GONE;
@@ -371,8 +506,9 @@ export function createBases(opts: {
       return { ok: true, id: saved };
     },
     remove(ctx, id) {
-      const s = scopeFor(ctx);
-      if (!s) return CHANGED;
+      const at = scoped(ctx);
+      if ('no' in at) return at.no;
+      const s = at.s;
       if (!rowOf(s, id)) return GONE;
       db.transaction((tx) => {
         tx.delete(baseCodes).where(eq(baseCodes.baseId, id)).run();
@@ -383,8 +519,9 @@ export function createBases(opts: {
       return { ok: true };
     },
     saveCode(ctx, baseId, codeId, input) {
-      const s = scopeFor(ctx);
-      if (!s) return CHANGED;
+      const at = scoped(ctx);
+      if ('no' in at) return at.no;
+      const s = at.s;
       const base = rowOf(s, baseId);
       if (!base) return GONE;
       if (!input || typeof input !== 'object' || Array.isArray(input)) return BAD;
@@ -392,8 +529,11 @@ export function createBases(opts: {
       if (typeof r.label !== 'string' || r.label.length > 10 * CODE_LABEL_MAX) return BAD;
       const raw = r.code ?? null;
       if (raw !== null && (typeof raw !== 'string' || raw.length > 4 * CODE_MAX)) return BAD;
-      const label = cleanText(r.label, CODE_LABEL_MAX);
+      const label = cleanText(r.label, 10 * CODE_LABEL_MAX);
       if (!label) return { ok: false, text: 'Bitte eine Bezeichnung angeben, z. B. „Haupttor“.' };
+      if ([...label].length > CODE_LABEL_MAX) {
+        return { ok: false, text: `Die Bezeichnung ist zu lang (höchstens ${CODE_LABEL_MAX} Zeichen).` };
+      }
       const code = raw === null ? null : raw.trim();
       if (code !== null && !new RegExp(`^\\d{${CODE_MIN},${CODE_MAX}}$`).test(code)) {
         return { ok: false, text: `Ein Code besteht aus ${CODE_MIN} bis ${CODE_MAX} Ziffern.` };
@@ -416,8 +556,9 @@ export function createBases(opts: {
       return { ok: true };
     },
     removeCode(ctx, baseId, codeId) {
-      const s = scopeFor(ctx);
-      if (!s) return CHANGED;
+      const at = scoped(ctx);
+      if ('no' in at) return at.no;
+      const s = at.s;
       const base = rowOf(s, baseId);
       if (!base) return GONE;
       const done = db
@@ -432,36 +573,55 @@ export function createBases(opts: {
       return { ok: true };
     },
     reveal(ctx, baseId, codeId) {
-      const s = scopeFor(ctx);
-      if (!s) return CHANGED;
+      const at = scoped(ctx);
+      if ('no' in at) return at.no;
+      const s = at.s;
       const code = secretOf(s, baseId, codeId);
       return code === undefined ? CODE_GONE : { ok: true, code };
     },
     async copy(ctx, baseId, codeId) {
-      const s = scopeFor(ctx);
-      if (!s) return CHANGED;
+      const at = scoped(ctx);
+      if ('no' in at) return at.no;
+      const s = at.s;
       const clip = opts.clipboard;
       if (!clip) return { ok: false, text: 'Die Zwischenablage ist nicht verfügbar.' };
-      const code = secretOf(s, baseId, codeId);
+      // beim Beenden wird nichts mehr kopiert: niemand würde die Zwischenablage danach leeren
+      if (stopped) return { ok: false, text: 'Die App wird beendet.' };
+      let code: string | undefined;
+      try {
+        code = secretOf(s, baseId, codeId);
+      } catch (e) {
+        log('app', `Basen: Datenbankfehler (${kind(e)})`);
+        return FAILED;
+      }
       if (code === undefined) return CODE_GONE;
+      // schon vor dem Schreiben vermerkt: scheitert es halb, wird trotzdem geleert
+      const entry = { hash: digest(code), at: now(), until: now() + CLIPBOARD_MS };
+      copied = entry;
       try {
         await clip.write(code);
       } catch (e) {
         log('app', `Basen: Kopieren fehlgeschlagen (${kind(e)})`);
         return { ok: false, text: 'Kopieren fehlgeschlagen.' };
       }
-      copied = { hash: digest(code), until: now() + CLIPBOARD_MS };
+      if (stopped) void clearCopied();
       return {
         ok: true,
         text: `Code kopiert. Die Zwischenablage wird in ${CLIPBOARD_MS / 1000} Sekunden geleert.`,
       };
     },
     adopt(ctx) {
-      const s = scopeFor(ctx);
-      if (!s) return CHANGED;
+      const at = scoped(ctx);
+      if ('no' in at) return at.no;
+      const s = at.s;
       const rows = rowsOf(s);
       const take = adoptable(s, rows).slice(0, Math.max(0, BASES_MAX - rows.length));
-      if (take.length === 0) return { ok: false, text: 'Aus dem letzten Wipe gibt es nichts zu übernehmen.' };
+      // die alten Codes gelten nicht mehr und sind nur noch ein Risiko: auch dann weg, wenn nichts zu übernehmen ist
+      const purged = purgeOlder(s.relayId, s.wipe);
+      if (take.length === 0) {
+        if (purged) onChange();
+        return { ok: false, text: 'Aus dem letzten Wipe gibt es nichts zu übernehmen.' };
+      }
       const t = now();
       db.transaction((tx) => {
         for (const b of take) {
@@ -470,16 +630,7 @@ export function createBases(opts: {
             .values({ relayId: s.relayId, wipe: s.wipe, name: b.name, note: b.note, createdAt: t, updatedAt: t })
             .run();
         }
-        // die alten Codes gelten nicht mehr und sind nur noch ein Risiko
-        const old = tx
-          .select({ id: bases.id })
-          .from(bases)
-          .where(and(eq(bases.relayId, s.relayId), ne(bases.wipe, s.wipe)))
-          .all()
-          .map((b) => b.id);
-        if (old.length > 0) tx.delete(baseCodes).where(inArray(baseCodes.baseId, old)).run();
       });
-      scrub();
       onChange();
       return {
         ok: true,
@@ -487,8 +638,9 @@ export function createBases(opts: {
       };
     },
     dropPrevious(ctx) {
-      const s = scopeFor(ctx);
-      if (!s) return CHANGED;
+      const at = scoped(ctx);
+      if ('no' in at) return at.no;
+      const s = at.s;
       const older = and(eq(bases.relayId, s.relayId), ne(bases.wipe, s.wipe));
       db.transaction((tx) => {
         const old = tx
@@ -514,9 +666,35 @@ export function createBases(opts: {
       for (const r of rows) if (r.markerId !== null) out.set(r.markerId, r.name);
       return out;
     },
+    forgetCodes() {
+      const done = db.delete(baseCodes).returning({ id: baseCodes.id }).all().length;
+      if (done > 0) scrub();
+      // ein eben kopierter Code soll auch nicht in der Zwischenablage bleiben
+      if (copied) copied.until = now();
+      void clearCopied();
+      onChange();
+    },
     async tick() {
+      // auch ohne offene Ansicht: Wipe fortschreiben, alte Codes verfallen lassen
+      safe(sync, undefined)();
+      if (scrubPending) scrub();
       if (copied && now() >= copied.until) await clearCopied();
     },
-    stop: clearCopied,
+    async stop() {
+      stopped = true;
+      if (scrubPending) scrub();
+      await clearCopied();
+    },
+  };
+  return {
+    ...api,
+    save: safe(api.save, FAILED),
+    remove: safe(api.remove, FAILED),
+    saveCode: safe(api.saveCode, FAILED),
+    removeCode: safe(api.removeCode, FAILED),
+    reveal: safe(api.reveal, FAILED),
+    adopt: safe(api.adopt, FAILED),
+    dropPrevious: safe(api.dropPrevious, FAILED),
+    forgetCodes: safe(api.forgetCodes, undefined),
   };
 }

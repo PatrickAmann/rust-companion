@@ -450,6 +450,9 @@ export function SettingsView(props: {
                     <button type="button" className="btn" onClick={() => setConfirm(false)}>
                       Abbrechen
                     </button>
+                    <span className="k" data-testid="unlink-codes-hint">
+                      Gespeicherte Türcodes der Basen werden dabei gelöscht.
+                    </span>
                   </>
                 ) : (
                   <button type="button" className="btn" data-testid="unlink" onClick={() => setConfirm(true)}>

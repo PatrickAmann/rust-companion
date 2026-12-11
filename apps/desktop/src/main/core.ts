@@ -265,6 +265,7 @@ export function createDesktopCore(opts: {
     log,
     active: () => servers.active(),
     wipe: wipeOf,
+    connected: () => link.connected(),
     cameras: (relayId) => {
       const state = cameras.read();
       return state.relayId === relayId ? state.cameras.map((c) => ({ id: c.id, name: c.name })) : [];
@@ -465,6 +466,8 @@ export function createDesktopCore(opts: {
       // Eine Erneuerung desselben Steam-Accounts behält die Spieler-Token
       if (!renewal) tx.delete(serverPlayers).where(eq(serverPlayers.fingerprint, LOCAL_OWNER)).run();
     });
+    // ein anderer Account: die Türcodes des bisherigen gehören nicht ihm (RCP-0043); Basen mit Notiz bleiben
+    if (!renewal) bases.forgetCodes();
     void stopListen();
     // die Verbindung wird mit dem neuen Token neu aufgebaut: vorher abbestellen
     cameras.leaving(false);
@@ -530,6 +533,8 @@ export function createDesktopCore(opts: {
       const row = account();
       if (!row) return false;
       db.delete(accounts).where(eq(accounts.fingerprint, LOCAL_OWNER)).run();
+      // mit der Kopplung gehen die Türcodes (RCP-0043); Basen mit Notiz bleiben
+      bases.forgetCodes();
       cameras.leaving(true);
       servers.forget(LOCAL_OWNER);
       await stopListen();
