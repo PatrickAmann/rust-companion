@@ -24,6 +24,7 @@ import {
   CompanionError,
   MAX_ENTRIES,
   parseCompanionAddress,
+  infoToWire,
   parseInfo,
   parseList,
   type CompanionApi,
@@ -63,7 +64,7 @@ const NOT_HERE =
 type Config = { address: string; token: string };
 type Cache = {
   address: string;
-  info: (CompanionInfo & { name: 'rust-companion' }) | null;
+  info: CompanionInfo | null;
   infoAt: number | null;
   list: CompanionList | null;
   listAt: number | null;
@@ -91,7 +92,7 @@ export function problemText(e: unknown): string {
     case 'unreachable':
       return 'Der Companion-Server ist nicht erreichbar.';
     case 'timeout':
-      return 'Der Companion-Server antwortet nicht (Zeitlimit 10 s).';
+      return 'Der Companion-Server antwortet nicht rechtzeitig.';
     case 'incompatible':
       return `Der Companion-Server spricht eine andere Version der API (${e.detail.code ?? '?'}). Bitte App oder Server aktualisieren.`;
     case 'refused':
@@ -183,7 +184,8 @@ export function createCompanion(opts: {
     const out = { ...empty };
     try {
       if (raw.info && typeof raw.infoAt === 'number') {
-        out.info = { name: 'rust-companion', ...parseInfo(raw.info) };
+        // gespeichert in der Form der API (`infoToWire`): dieselbe Prüfung wie für eine Antwort des Servers
+        out.info = parseInfo(raw.info);
         out.infoAt = raw.infoAt;
       }
     } catch {
@@ -207,7 +209,7 @@ export function createCompanion(opts: {
     return cache;
   };
   const saveCache = () => {
-    if (cache) store.write(CACHE_KEY, cache);
+    if (cache) store.write(CACHE_KEY, { ...cache, info: cache.info ? infoToWire(cache.info) : null });
   };
 
   /** Merkt einen gescheiterten Abruf; ins Log nur, wenn sich die Art ändert */
@@ -229,11 +231,24 @@ export function createCompanion(opts: {
     rejected = false;
   }
 
-  /** Login, Logout, Namenswechsel zwischen zwei aufeinanderfolgenden Listen desselben Battlemetrics-Servers */
+  /**
+   * Der aktive Server der App, wenn der Companion-Server denselben Rust-Server beobachtet (gleicher Name); sonst
+   * gehören seine Spieler nicht zum Server der App (Alarm-Zeilen, Login/Logout).
+   */
+  function sameServer(): { relayId: string; name: string } | undefined {
+    const server = opts.active();
+    const info = cache?.info;
+    return server && info?.server && info.server === server.name ? server : undefined;
+  }
+
+  /**
+   * Login, Logout, Namenswechsel zwischen zwei aufeinanderfolgenden Listen desselben Battlemetrics-Servers; nur, wenn
+   * der Companion-Server denselben Rust-Server beobachtet wie die App (sonst nur `previous` fortschreiben).
+   */
   function announce(next: CompanionList, at: number): void {
     const prev = previous;
     previous = { list: next, at };
-    const server = opts.active();
+    const server = sameServer();
     if (!prev || !server || next.stale || prev.list.stale || at - prev.at > STALE_MS) return;
     const bm = next.battlemetrics.server?.id;
     if (!bm || bm !== prev.list.battlemetrics.server?.id) return;
@@ -280,7 +295,7 @@ export function createCompanion(opts: {
       if (cached.infoAt === null || t - cached.infoAt >= INFO_MS || t < cached.infoAt) {
         const info = await api.info();
         if (mine !== generation || stopped) return;
-        cached.info = { name: 'rust-companion', ...info };
+        cached.info = info;
         cached.infoAt = now();
       }
       const list = await api.tracker();
@@ -414,7 +429,7 @@ export function createCompanion(opts: {
       scrub();
       cache = {
         address: parsed.address,
-        info: { name: 'rust-companion', ...info },
+        info,
         infoAt: now(),
         list: null,
         listAt: null,
@@ -521,6 +536,7 @@ export function createCompanion(opts: {
         remote: {
           address: c.address,
           fetchedAt: s?.fetchedAt ?? null,
+          serverAt: list?.at ?? null,
           problem,
           rejected,
           server: info?.server ?? null,
@@ -538,8 +554,20 @@ export function createCompanion(opts: {
       const known = listState()
         ?.list.groups.flatMap((g) => g.members)
         .find((m) => m.id === playerId);
+      // Antwort eines inzwischen ersetzten oder entfernten Servers: zeigt nichts davon und berührt den neuen nicht
+      const mine = generation;
+      const gone = () => mine !== generation || stopped;
+      const unavailable = (text: string): TrackerHistory => ({
+        id: playerId,
+        name: known?.name ?? `Spieler ${playerId}`,
+        keepDays: KEEP_DAYS,
+        source: 'server',
+        problem: text,
+        ...aggregate([], t, opts.offset),
+      });
       try {
         const h = await make(c.address, c.token).history(playerId);
+        if (gone()) return unavailable(CHANGED);
         const reason = h.sections.length === 0 && h.reason ? { problem: `Companion-Server: ${upper(h.reason)}` } : {};
         return {
           id: playerId,
@@ -550,19 +578,13 @@ export function createCompanion(opts: {
           ...aggregate(h.sections, now(), opts.offset),
         };
       } catch (e) {
+        if (gone()) return unavailable(CHANGED);
         if (e instanceof CompanionError && e.kind === 'refused' && e.detail.code === 'not_found') return null;
         if (e instanceof CompanionError && e.kind === 'unauthorized') {
           failed(e);
           onChange();
         }
-        return {
-          id: playerId,
-          name: known?.name ?? `Spieler ${playerId}`,
-          keepDays: KEEP_DAYS,
-          source: 'server',
-          problem: `Verlauf nicht geladen: ${problemText(e)}`,
-          ...aggregate([], t, opts.offset),
-        };
+        return unavailable(`Verlauf nicht geladen: ${problemText(e)}`);
       }
     },
 
@@ -573,11 +595,11 @@ export function createCompanion(opts: {
       change((api) => api.regroup(playerId, group), 'Der Spieler ist am Companion-Server nicht (mehr) getrackt.'),
 
     alarmLines(relayId, at) {
-      const server = opts.active();
-      const info = current()?.info;
+      current();
+      const server = sameServer();
       const s = listState();
       // nur, wenn der Server denselben Rust-Server beobachtet (Name gleich), sonst passen die Gegner nicht
-      if (!server || server.relayId !== relayId || !info?.server || info.server !== server.name || !s) return [];
+      if (!server || server.relayId !== relayId || !s) return [];
       if (!s.list.battlemetrics.server) return [];
       if (s.at === null || s.list.stale || now() - s.at > STALE_MS) return ['Battlemetrics: keine aktuellen Daten'];
       const parts: string[] = [];
@@ -645,7 +667,14 @@ export function trackerBridge(local: DesktopTracker, companion: DesktopCompanion
     removeToken: () => local.removeToken(),
     search: async (query) => (on() ? { ok: false, text: NO_MAPPING } : local.search(query)),
     assign: async (ref) => (on() ? { ok: false, text: NO_MAPPING } : local.assign(ref)),
-    track: (ref, group) => (on() ? companion.track(ref, group) : local.track(ref, group)),
+    // mit Server nimmt dieser Kanal nur eine BM-Spieler-ID (Tracken aus einer Liste); Namen und SteamIDs gehen nur
+    // über „Spieler hinzufügen“ (`add`), wo `tracker.ts` eine SteamID selbst auflöst
+    track: async (ref, group) =>
+      on()
+        ? /^\d{1,12}$/.test(ref)
+          ? companion.track(ref, group)
+          : { ok: false, text: 'Mit Companion-Server nimmt dieser Weg nur eine Battlemetrics-Spieler-ID.' }
+        : local.track(ref, group),
     add: (input, group) => local.add(input, group),
     pick: (playerId, group) => local.pick(playerId, group),
     untrack: (playerId, groupKey) => (on() ? companion.untrack(playerId) : local.untrack(playerId, groupKey)),

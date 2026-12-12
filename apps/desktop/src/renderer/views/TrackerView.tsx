@@ -1180,7 +1180,8 @@ function RemoteTracker(props: {
             <History
               key={selected}
               playerId={selected}
-              stamp={state.at}
+              // nur ein neuer Stand des Servers lädt den Verlauf neu (nicht jeder Abruf der Liste)
+              stamp={remote.serverAt}
               now={now}
               onClose={() => props.setSelected(undefined)}
             />

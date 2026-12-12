@@ -1316,6 +1316,8 @@ export interface TrackerRemoteState {
   address: string;
   /** Letzte erfolgreiche Antwort mit der Trackerliste (eigene Uhr); `null`: noch keine */
   fetchedAt: number | null;
+  /** Stand des Servers (`at` seiner Liste, Uhr des Servers): ändert sich nur mit einem neuen Abruf dort */
+  serverAt: number | null;
   /** Warum der letzte Abruf scheiterte (nicht erreichbar, Token abgelehnt …); `null`: in Ordnung */
   problem: string | null;
   /** Der Server hat das Geräte-Token abgelehnt */

@@ -141,8 +141,13 @@ export function parseCompanionAddress(raw: string): { ok: true; address: string 
   const bad = (text: string) => ({ ok: false as const, text });
   const text = raw.trim();
   if (!text) return bad('Bitte die Adresse des Companion-Servers eingeben, z. B. https://rc.example.org.');
-  if (text.length > 300 || /[\s\p{C}]/u.test(text)) return bad('Das ist keine Adresse.');
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`;
+  if (text.length > 300 || /[\s\p{C}\\]/u.test(text)) return bad('Das ist keine Adresse.');
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
+  // `scheme:` ohne `//` (z. B. `http:\\host`, `http:/x`, `javascript:…`) nicht umdeuten; `host:port` bleibt erlaubt
+  if (!hasScheme && /^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^:/\\]+:\d+(?:\/|$)/.test(text)) {
+    return bad('Das ist keine Adresse. Bitte in der Form https://rc.example.org eingeben.');
+  }
+  const withScheme = hasScheme ? text : `https://${text}`;
   let url: URL;
   try {
     url = new URL(withScheme);
@@ -196,6 +201,20 @@ function bmServer(v: unknown): CompanionBmServer | null {
 function battlemetrics(v: unknown): CompanionList['battlemetrics'] {
   const o = obj(v);
   return { enabled: bool(o.enabled), server: bmServer(o.server) };
+}
+
+/** `CompanionInfo` in der Form der API zurück (`parseInfo(infoToWire(i))` ergibt `i`): so speichert die App den Stand */
+export function infoToWire(info: CompanionInfo): unknown {
+  return {
+    name: 'rust-companion',
+    version: info.version,
+    api: info.api,
+    device: info.device,
+    piscord: info.piscord,
+    server: info.server === null ? null : { name: info.server },
+    battlemetrics: info.battlemetrics,
+    missing: info.missing,
+  };
 }
 
 export function parseInfo(v: unknown): CompanionInfo {

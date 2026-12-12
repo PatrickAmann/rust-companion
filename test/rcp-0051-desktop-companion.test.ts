@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiServer } from '../apps/bot/src/api.js';
 import { createTokenStore } from '../apps/bot/src/tokens.js';
 import { registerBridge, type BridgeDeps } from '../apps/desktop/src/main/bridge.js';
-import type { CompanionError } from '../apps/desktop/src/main/companion-api.js';
 import {
+  CompanionError,
   companionApi,
   MAX_BYTES,
   parseCompanionAddress,
@@ -128,6 +128,22 @@ describe('RCP-0051 D: Adresse und Abruf (`companion-api.ts`)', () => {
     ]) {
       expect(ok(bad).ok, bad).toBe(false);
     }
+  });
+
+  it('[Nacharbeit 7] `scheme:` ohne `//` und Backslashes werden abgelehnt statt umgedeutet; `host:port` bleibt', () => {
+    for (const bad of [
+      'http:\\\\rc.example.org',
+      'http:/rc.example.org',
+      'https:rc.example.org',
+      'https:/rc.example.org/rc',
+      'file:/etc/passwd',
+      'data:text/plain,x',
+      'https://rc.example.org\\api',
+    ]) {
+      expect(parseCompanionAddress(bad).ok, bad).toBe(false);
+    }
+    expect(parseCompanionAddress('rc.example.org:8443')).toEqual({ ok: true, address: 'https://rc.example.org:8443' });
+    expect(parseCompanionAddress('localhost:8080/rc')).toEqual({ ok: true, address: 'https://localhost:8080/rc' });
   });
 
   it('[AK Abruf] Token nur in der Kopfzeile, keine Weiterleitung, keine Zugangsdaten; Antwort geprüft und bereinigt', async () => {
@@ -650,6 +666,128 @@ describe('RCP-0051 D: Companion-Server in der App (`companion.ts`)', () => {
       const bytes = readFileSync(f);
       expect(bytes.includes(Buffer.from(TOKEN)), f).toBe(false);
     }
+  });
+
+  it('[Nacharbeit 1] Neustart bei nicht erreichbarem Server: Info aus dem gespeicherten Stand (Gerät, Version, Rust-Server, missing), Alarm-Zeilen, keine neue /info-Anfrage', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'rc-0051-app-'));
+    const file = path.join(dir, 'rc.sqlite');
+    const first = setup({ db: openDb(file) });
+    await first.companion.set(ADDRESS, TOKEN);
+    await first.settle();
+    first.db.$client.close();
+    const again = setup({ db: openDb(file) });
+    again.server.mode('down');
+    expect(again.companion.state()).toMatchObject({
+      configured: true,
+      device: 'probe-laptop',
+      version: '0.6.0',
+      server: FAKE_SERVER,
+      piscord: true,
+      missing: [],
+      bm: { enabled: true, server: FAKE_COMPANION.bm },
+      checkedAt: T0,
+    });
+    expect(again.companion.alarmLines('probe-relay-1', again.time.t)[0]).toMatch(
+      /^Getrackte Gegner online: Nachbarn Ost 1 von 2: Hannelore/,
+    );
+    // später, mit altem Stand: „keine aktuellen Daten“ statt nichts
+    again.time.t += 10 * MIN;
+    expect(again.companion.alarmLines('probe-relay-1', again.time.t)).toEqual(['Battlemetrics: keine aktuellen Daten']);
+    again.time.t -= 10 * MIN;
+    await again.companion.tick(true);
+    expect(again.calls).toEqual(['tracker()']);
+    expect(again.companion.state()).toMatchObject({
+      device: 'probe-laptop',
+      problem: 'Der Companion-Server ist nicht erreichbar.',
+    });
+    again.db.$client.close();
+  });
+
+  it('[Nacharbeit 2] Login/Logout nur, wenn der Companion-Server denselben Rust-Server beobachtet; sonst wird nur der Stand fortgeschrieben', async () => {
+    let online = true;
+    const clock = { now: () => T0 };
+    const base = createFakeCompanion(() => clock.now());
+    const s = setup({
+      api: (address, token) => {
+        const inner = base.api(address, token);
+        return {
+          ...inner,
+          async tracker() {
+            const l = await inner.tracker();
+            l.at = s.time.t;
+            l.ageMs = 0;
+            l.groups[0]!.members[0]!.online = online;
+            return l;
+          },
+        };
+      },
+    });
+    clock.now = () => s.time.t;
+    s.active.current = { relayId: 'anderes-relay', name: 'Anderer Server' };
+    await s.companion.set(ADDRESS, TOKEN);
+    await s.settle();
+    online = false;
+    s.time.t += POLL_MS;
+    await s.companion.tick();
+    expect(s.events).toEqual([]);
+    expect(s.companion.alarmLines('anderes-relay', s.time.t)).toEqual([]);
+    // wieder derselbe Server: der Vergleich setzt beim zuletzt gesehenen Stand an (offline → online)
+    s.active.current = { relayId: 'probe-relay-1', name: FAKE_SERVER };
+    online = true;
+    s.time.t += POLL_MS;
+    await s.companion.tick();
+    expect(s.events.map((e) => [e.relayId, e.type, e.text])).toEqual([
+      ['probe-relay-1', 'login', 'Login: Hannelore (Nachbarn Ost)'],
+    ]);
+  });
+
+  it('[Nacharbeit 4] `trackPlayer` mit Server nimmt nur eine BM-Spieler-ID; SteamID oder Text gehen nicht hinaus', async () => {
+    const s = setup();
+    await s.companion.set(ADDRESS, TOKEN);
+    await s.settle();
+    for (const ref of [FAKE_STEAM.one, 'Hannelore', 'https://www.battlemetrics.com/players/900104', '', '12a']) {
+      expect(await s.view.track(ref, ''), ref).toEqual({
+        ok: false,
+        text: 'Mit Companion-Server nimmt dieser Weg nur eine Battlemetrics-Spieler-ID.',
+      });
+    }
+    expect(s.calls.filter((c) => c.startsWith('track('))).toEqual([]);
+    expect(await s.view.track('900104', '')).toMatchObject({ ok: true });
+    expect(s.calls.filter((c) => c.startsWith('track('))).toEqual(['track("900104","")']);
+  });
+
+  it('[Nacharbeit 5] Verlauf: Antwort und 401 eines inzwischen ersetzten Servers berühren den neuen nicht', async () => {
+    let release: (() => void) | undefined;
+    const base = createFakeCompanion(() => T0);
+    const s = setup({
+      api: (address, token) => {
+        const inner = base.api(address, token);
+        return {
+          ...inner,
+          history: async (id: string) => {
+            await new Promise<void>((r) => (release = r));
+            if (token === TOKEN) throw new CompanionError('unauthorized', { status: 401 });
+            return inner.history(id);
+          },
+        };
+      },
+    });
+    await s.companion.set(ADDRESS, TOKEN);
+    await s.settle();
+    const pending = s.view.history('900101');
+    await s.settle();
+    // derweil ein anderes Token hinterlegen
+    expect(await s.companion.set(ADDRESS, 'rc_probe-zweites-token-0123456789')).toMatchObject({ ok: true });
+    await s.settle();
+    release!();
+    const h = await pending;
+    expect(h).toMatchObject({
+      source: 'server',
+      since: null,
+      problem: 'Der Companion-Server wurde inzwischen geändert. Bitte erneut versuchen.',
+    });
+    expect(s.companion.state()).toMatchObject({ rejected: false, problem: null });
+    expect(s.view.state().remote).toMatchObject({ rejected: false, problem: null });
   });
 
   it('[AK Verlauf] Verlauf vom Server, mit der Aggregation der App; nicht getrackt: null', async () => {
