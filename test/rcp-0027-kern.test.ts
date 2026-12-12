@@ -81,15 +81,20 @@ describe('RCP-0027 Kern ohne Piscord und ohne Zeichenbibliothek', () => {
   it('[AK Aufteilung] Prozess, Konfiguration, PiscordChat und Zeichner liegen im Bot', () => {
     const files = readdirSync(path.join(root, 'apps/bot/src')).sort();
     // RCP-0051: API, Geräte-Token, leerer Chat und der Prozess (`service.ts`, früher `main.ts`) liegen ebenfalls im Bot
+    // RCP-0052: Anmeldung per Steam, Rückfrage bei Steam, Team-Beziehung und Nutzer des Companion-Servers auch
     expect(files).toEqual([
       'api.ts',
       'config.ts',
+      'login.ts',
       'main.ts',
       'mapimage.ts',
       'null-chat.ts',
       'piscord-chat.ts',
       'service.ts',
+      'steam-openid.ts',
+      'teams.ts',
       'tokens.ts',
+      'users.ts',
     ]);
   });
 

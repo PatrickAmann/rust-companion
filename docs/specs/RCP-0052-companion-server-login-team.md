@@ -94,6 +94,143 @@ Es gibt am Server keinen festen „Team-Raum“ (Rust+ liefert keine Team-Kennun
 - Wer aus dem Team entfernt wird, verliert die Beziehung zu einem Mitglied erst, wenn dessen App das nächste Mal meldet. Zu Mitgliedern, deren App danach nicht läuft, bleibt sie bis dahin bestehen (höchstens 30 Tage).
 - Der Bot als Teilnehmer meldet selbst und laufend; ist er im Team, endet die Beziehung zu ihm binnen Sekunden.
 
+## API: Antworten (Serverseite, Stand der Umsetzung)
+
+Vertrag für die App (Abschnitt D). Gilt nur, wenn der Server mit `RC_API_PUBLIC_URL` und `RC_API_JOIN_CODE` läuft; sonst verhält er sich genau wie in RCP-0051 (alle Wege unten ohne Token: 401 wie jeder andere Pfad; `/api/v1/me` und `/api/v1/team` mit Token der Kommandozeile: 404). JSON-Antworten und Fehlerform wie in RCP-0051 (`{ "error", "text" }`), Zeiten in ms seit Epoche.
+
+**Pfade und Reverse-Proxy:** Der Server sieht Pfade immer ab der Wurzel (`/api/…`, `/auth/…`). Läuft er unter einem Unterpfad (`RC_API_PUBLIC_URL=https://host/rc`), schneidet der Proxy `/rc` ab (Caddy `handle_path /rc/*`, nginx `location /rc/ { proxy_pass http://127.0.0.1:8787/; }`); so war es für die App schon mit RCP-0051 nötig. Den Pfadteil nutzt der Server nur für die Adressen, die er selbst baut (`return_to`, `realm`, Weiterleitung auf `/auth/done`, Pfad des Cookies). Die App nimmt als Basis immer die eingetragene Adresse samt Pfad.
+
+**Kopfzeilen unter `/auth/` und auf `/api/v1/auth…`:** `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`; Seiten als `text/html; charset=utf-8`. Diese Wege brauchen kein Token und belasten den Eimer je Adresse (RCP-0051: 120 Vorrat, 2 je Sekunde; darüber 429 mit `Retry-After`).
+
+**`GET /api/v1/auth`** (ohne Token) → 200
+
+```json
+{ "name": "rust-companion", "api": 1, "login": { "steam": true } }
+```
+
+Ohne Anmeldung: 401 wie jeder Pfad ohne Token. Die App erkennt daran, ob sie „Mit Steam anmelden“ anbieten kann (401: nur Token von Hand).
+
+**`GET /auth/steam/start?challenge=<base64url(sha256(verifier))>`** (ohne Token; `verifier` 32 Zufallsbytes, base64url ohne `=`, 43 Zeichen; `challenge` ebenso 43 Zeichen)
+
+- 302 nach `https://steamcommunity.com/openid/login?openid.ns=http://specs.openid.net/auth/2.0&openid.mode=checkid_setup&openid.return_to=<public>/auth/steam/return?state=<state>&openid.realm=<public>&openid.identity=…identifier_select&openid.claimed_id=…identifier_select` mit `Set-Cookie: rc_login=<zufällig>; Path=<pfad>/auth/; Max-Age=600; HttpOnly; SameSite=Lax; Secure` (`Secure` nur bei `https://`).
+- 400 Seite „Anmeldung fehlgeschlagen …“ (Challenge fehlt oder falsche Form), 503 Seite mit `Retry-After: 60` (200 Vorgänge offen).
+
+**`GET /auth/steam/return?state=…&openid.…`** (Steam leitet hierher; die App tut nichts)
+
+- 302 nach `<public>/auth/done?state=<state>` und `Set-Cookie: rc_login=; …; Max-Age=0`, im Erfolg wie im Fehler (Vorgang bekannt). Unbekannter oder abgelaufener `state`: 400 Seite „Anmeldung fehlgeschlagen. Bitte in der App erneut versuchen.“
+
+**`GET /auth/done?state=…`** → 200 Seite „Anmeldung abgeschlossen, dieses Fenster schließt sich.“ (Steam hat bestätigt) oder „Anmeldung fehlgeschlagen. Bitte in der App erneut versuchen.“ (sonst; keine Einzelheiten). Die App erkennt das Erreichen dieser Adresse, nimmt `state` aus ihr und schließt das Fenster; ob die Anmeldung gelang, sagt erst `POST /api/v1/auth/token`.
+
+**`POST /api/v1/auth/token`** (ohne Token) mit `{ "state": "…", "verifier": "…", "device": "Laptop", "joinCode": "…" }` (`joinCode` nur beim ersten Mal; `device` 1 bis 32 druckbare Zeichen nach Bereinigung, Eingabe höchstens 200)
+
+- 200 `{ "token": "rc_…", "steamId": "76561198000000001", "device": "Laptop" }`
+- 403 `{ "error": "join_code", "text": "Beitrittscode nötig (nur bei der ersten Anmeldung)", "attemptsLeft": 3 }` bzw. `"text": "Beitrittscode falsch"` mit `attemptsLeft` 2, 1 und beim dritten falschen `"Beitrittscode falsch; bitte neu anmelden"`, `attemptsLeft: 0` (danach ist der Vorgang weg). Ein fehlender Code zählt nicht als Versuch.
+- 403 `{ "error": "login_failed", "text": "Anmeldung ungültig oder abgelaufen; bitte neu anmelden" }`: Vorgang unbekannt, abgelaufen (10 min ab Start), schon eingelöst, nicht von Steam bestätigt oder falscher `verifier` (verbraucht den Vorgang).
+- 403 `{ "error": "blocked", "text": "Dieser Steam-Account ist am Companion-Server gesperrt" }`
+- 409 `{ "error": "too_many_devices", … }` (20 Geräte je Steam-Account)
+- 429 `rate_limited` mit `Retry-After` (falsche Beitrittscodes insgesamt 20 je Stunde erreicht; der Vorgang bleibt), 400 `bad_request`, 413, 415.
+
+**`GET /api/v1/info`** (mit Token) wie RCP-0051, zusätzlich `"login": { "steam": true }`; ohne Anmeldung fehlt das Feld (kein `"steam": false`, damit die Antwort ohne die neuen Variablen genau die aus RCP-0051 bleibt). `device` ist bei Geräten von Nutzern der beim Anmelden übergebene Name.
+
+**`GET /api/v1/me`** → 200
+
+```json
+{
+  "steamId": "76561198000000001",
+  "device": { "id": 2, "name": "Laptop" },
+  "devices": [
+    { "id": 2, "name": "Laptop", "createdAt": 1797069600000, "lastUsed": 1797069660000, "current": true },
+    { "id": 3, "name": "PC", "createdAt": 1797069660000, "lastUsed": null, "current": false }
+  ],
+  "teams": [
+    {
+      "server": "Mein Rust-Server",
+      "reportedAt": 1797069600000,
+      "ageMs": 60000,
+      "valid": true,
+      "members": 3,
+      "teammates": 1
+    }
+  ],
+  "tracker": { "allowed": true }
+}
+```
+
+`teams`: eigene letzte Meldung je Rust-Server, jüngste zuerst (höchstens 50), `valid` = jünger als 30 Tage, `teammates` = Zahl der Teilnehmer mit Team-Beziehung. `tracker.allowed`: darf `/api/v1/tracker…` nutzen (Team-Beziehung zum Haupt-Account des Bots auf dessen aktivem Server). Token der Kommandozeile: `{ "steamId": null, "device": { "id": 1, "name": "laptop" }, "devices": [], "teams": [], "tracker": { "allowed": true } }`.
+
+**`DELETE /api/v1/me/devices/<id>`** → 200 `{ "result": "revoked", "device": { "id": 3, "name": "PC" } }`; auch das fragende Gerät („Abmelden“, danach 401). 404 `not_found` für fremde, widerrufene und unbekannte Nummern (gleiche Antwort). Token der Kommandozeile: 403 `{ "error": "no_user", "text": "Token von der Kommandozeile gehört keinem Steam-Account" }`. Zählt zur Grenze für Änderungen je Token.
+
+**`PUT /api/v1/team`** mit
+
+```json
+{
+  "server": { "relay": "<Relay-ID>", "name": "Mein Rust-Server" },
+  "members": [
+    { "steamId": "76561198000000001", "name": "Alice" },
+    { "steamId": "76561198000000002", "name": "Bob" }
+  ],
+  "leader": "76561198000000001"
+}
+```
+
+- 200 mit derselben Form wie `GET /api/v1/team` (Stand nach dem Speichern).
+- 422 `{ "error": "wrong_account", "text": "Deine SteamID steht nicht in der Meldung: in der App ist ein anderer Steam-Account gekoppelt als angemeldet" }`
+- 400 `bad_request`: `server` fehlt, `relay` nicht 1 bis 128 druckbare ASCII-Zeichen ohne Leerzeichen, `name` kein Text oder über 200 Zeichen, `members` leer oder über 64, `steamId` keine SteamID64 (`7656` + 13 Ziffern), doppelte SteamID, `members[].name` kein Text oder über 200, `leader` weder weggelassen/`null`/`""`/`"0"` noch ein gemeldetes Mitglied.
+- 403 `no_user` (Token der Kommandozeile), 413 (Rumpf über 16 KiB), 415, 429 `rate_limited` (je Nutzer 20 Meldungen Vorrat, eine je 30 s Nachschub; zählt nicht zur Grenze für Änderungen).
+
+**`GET /api/v1/team?relay=<Relay-ID>`** → 200
+
+```json
+{
+  "server": "Mein Rust-Server",
+  "report": { "at": 1797069600000, "ageMs": 60000, "valid": true, "members": 2 },
+  "validDays": 30,
+  "teammates": [
+    { "steamId": "76561198000000002", "name": "Bob", "lastSeen": 1797069650000, "bot": false, "leader": false },
+    { "steamId": "76561198000000009", "name": "Dora", "lastSeen": 1797069655000, "bot": true, "leader": true }
+  ]
+}
+```
+
+- Ohne eigene Meldung für diesen Server: `"server": null, "report": null, "teammates": []`. Über 30 Tage alt: `valid: false`, `teammates: []`.
+- `teammates`: nur Teilnehmer mit Team-Beziehung (sonst nichts über andere, auch nicht ihre Zahl), nach Namen sortiert. `name` ist der Name im Spiel aus der Meldung des Teilnehmers selbst (beim Bot aus dessen Team-Stand). `lastSeen`: späteres von „Gerät zuletzt benutzt“ und „zuletzt gemeldet“; beim Bot der Zeitpunkt seines Team-Stands. `bot: true`: der Haupt-Account des Bots (meldet sich der Haupt-Account auch selbst per Steam an, steht er einmal mit `bot: true`). `leader`: Leader laut eigener Meldung.
+- 400 (`relay` fehlt, doppelt oder falsche Form), 403 `no_user`. Die Relay-ID steht in keiner Antwort.
+
+**`/api/v1/tracker…`** (RCP-0051) mit dem Gerät eines Nutzers ohne Team-Beziehung zum Haupt-Account des Bots auf dessen aktivem Rust-Server: 403 `{ "error": "no_team", "text": "Kein gemeinsames Team mit dem Rust+-Account des Servers auf dessen aktivem Rust-Server" }` (alle fünf Endpunkte, vor jeder anderen Prüfung des Wegs). Token der Kommandozeile wie bisher.
+
+## Umsetzung Serverseite
+
+2026-12-13, Abschnitte A, B, C, im Arbeitsverzeichnis des Branches `claude/desktop-app` (nicht committet). Abschnitt D (App) fehlt; die Spec bleibt `active`.
+
+- **Neu:** `apps/bot/src/login.ts` (`createLogin`: Start, Rücksprung samt allen Prüfungen, `done`, Token; `parsePublicUrl`; `DEFAULT_LOGIN_LIMITS`) · `apps/bot/src/steam-openid.ts` (Port `SteamOpenId`, echte Rückfrage `steamOpenId(fetch)`, `isValidResponse`) · `apps/bot/src/users.ts` (`createUserStore`, `runUserCli`, `userCommand`, `STEAM_ID_RE`) · `apps/bot/src/teams.ts` (`createTeams` mit `report`, `own`, `ownAll`, `teammates`, `withBot`, `botStand`; `loadTeamKey`; `TEAM_VALID_MS`, `BOT_STAND_MAX_MS`, `TEAM_MEMBERS_MAX`, `TEAM_SERVERS_MAX`) · Tabellen `api_users`, `api_team_reports`, Spalte `api_tokens.user_id`, Migration `packages/core/drizzle/0015_clumsy_lethal_legion.sql` (nur `CREATE TABLE`, `CREATE INDEX`, `ALTER TABLE … ADD`) · Tests `test/rcp-0052-companion-login.test.ts`, `test/rcp-0052-companion-team.test.ts`, `test/rcp-0052-companion-login-process.test.ts`, Hilfen `test/helpers/companion-login.ts`.
+- **Geändert:** `apps/bot/src/api.ts` (Option `account`; Wege ohne Token; `/me`, `/me/devices/<id>`, `/team`; Zugriffsregel Tracker; `info.login`; Eimer je Token nach Token-ID statt Name) · `apps/bot/src/tokens.ts` (`verify` liefert `userId`, Geräte gesperrter Nutzer gelten nie; `issue`; `token add|list|revoke` nur für Token ohne Nutzer; „zuletzt gesehen“ des Nutzers geht mit `last_used`; `withDataDb` für beide Kommandozeilen) · `apps/bot/src/config.ts` (`RC_API_PUBLIC_URL`, `RC_API_JOIN_CODE`, `login`, `loginMissing`) · `apps/bot/src/service.ts` (Aufbau mit Anmeldung, `team.key`, Team-Takt auch ohne Piscord bei eingeschalteter Anmeldung, Logzeile) · `apps/bot/src/main.ts` (`user …`) · `packages/core/src/team.ts` (additiv: `current()`, Stand merkt die SteamID der Verbindung) · `packages/core/src/app.ts` (additiv: `App.team` (`AppTeam`)) · `test/rcp-0027-kern.test.ts` (Liste der Dateien in `apps/bot/src` um die vier neuen ergänzt; der Auftrag legt sie in den Bot) · `deploy/README.md` · `CLAUDE.md` · `docs/PLAN.md`.
+- **Festlegungen:**
+  - **Pfadteil der öffentlichen Adresse:** Der Proxy schneidet ihn ab (siehe „API: Antworten“). Grund: RCP-0051 setzte das schon voraus (der Server kennt nur `/api/v1/…`); ein zweiter Weg (Pfad durchreichen) wäre mehrdeutig, sobald der Pfadteil selbst mit `/api` oder `/auth` beginnt. `RC_API_PUBLIC_URL`: nur `https://` (`http://` für 127.0.0.1, localhost, [::1]), ohne Zugangsdaten, `?`, `#`, Kodierung, `.`/`..` im Pfad; Pfad aus `[A-Za-z0-9._~-]`, Schrägstrich am Ende fällt weg. `RC_API_JOIN_CODE`: 8 bis 128 druckbare Zeichen (getrimmt); falsche Form: Exit 2, die Meldung nennt den Wert nicht. Eine der beiden ohne `RC_API_LISTEN`: Exit 2. Nur eine gesetzt: Anmeldung aus, Logzeile `api: Anmeldung per Steam aus (<fehlende> fehlt)`. Mit beiden: `api: Anmeldung per Steam an, öffentliche Adresse <Adresse>`.
+  - **Zusätzlich zur Spec: Cookie bindet den Vorgang an den Browser.** Ohne Bindung könnte ein Angreifer einen Vorgang starten (er kennt `state` aus der Weiterleitung und den eigenen `verifier`), dem Opfer die Steam-Adresse schicken und nach dessen Anmeldung das Token für dessen SteamID einlösen. Der Start setzt `rc_login` (32 Zufallsbytes, gespeichert nur als SHA-256), der Rücksprung verlangt es (Vergleich in konstanter Zeit). `SameSite=Lax` reicht, weil Steam per Weiterleitung (GET, oberste Ebene) zurückkommt. Für die App: Das Login-Fenster muss Cookies annehmen (eine Sitzung im Speicher tut das).
+  - **Prüfungen des Rücksprungs** (in dieser Reihenfolge; jede Ablehnung ohne Rückfrage bei Steam): Vorgang bekannt, nicht abgelaufen, noch nicht zurückgekehrt (ein zweiter Rücksprung ändert nichts und fragt Steam nicht); Cookie; kein `openid.*`-Feld und kein `state` doppelt; `openid.ns` = OpenID 2.0, `mode` = `id_res`; `op_endpoint` = `https://steamcommunity.com/openid/login`; `return_to` gleich der selbst gebauten Adresse samt `state`; `claimed_id` passt auf `^https://steamcommunity\.com/openid/id/(7656\d{13})$` und `identity` ist gleich; `signed` enthält `op_endpoint`, `claimed_id`, `identity`, `return_to`, `response_nonce`, `assoc_handle`, und `sig`, `assoc_handle` sind da (sonst prüfte Steam die übrigen Felder nicht mit); Nonce höchstens 5 min alt, höchstens 60 s in der Zukunft, nie zuvor gesehen (gemerkt bis sicher abgelaufen, höchstens 5000, voll = Ablehnung). Danach `check_authentication`: alle `openid.*`-Felder, `mode` ersetzt, POST, 10 s, `redirect: 'error'`, Antwort höchstens 64 KiB, gültig nur mit einer Zeile genau `is_valid:true`. Eine Ablehnung macht den Vorgang ungültig.
+  - **Zugelassen wird erst beim Einlösen** (`POST /api/v1/auth/token`), nie beim Rücksprung: Bis Steam bestätigt hat, ist jede Antwort für zugelassene und unbekannte Accounts gleich.
+  - **Beitrittscode:** Vergleich der SHA-256 beider Codes mit `timingSafeEqual`. Ein fehlender Code zählt nicht als Versuch (die App darf zuerst ohne fragen). Drei falsche je Vorgang, insgesamt 20 falsche je Stunde (gleitend); ist die Grenze erreicht, wird gar nicht mehr verglichen (429). Nie im Log; im Log steht nur der Grund `beitrittscode`.
+  - **Geräte:** Name des Geräts aus der App (bereinigt, 32 Zeichen, nicht eindeutig), höchstens 20 je Nutzer. Im Log nur `Nutzer #<id>` und `Gerät #<id>` (der Name ist eine Eingabe der App). Die Tabelle der Token ist dieselbe; `token add|list|revoke` betrifft nur Token der Kommandozeile, Geräte von Nutzern verwaltet `user …` und `DELETE /api/v1/me/devices/<id>`. Ohne Anmeldung (Variablen wieder entfernt) gelten Geräte von Nutzern nicht (401), die Zeilen bleiben.
+  - **Sperren:** `user block <SteamID>` setzt `blocked_at` und widerruft alle Geräte in einer Transaktion; `verify` lässt Geräte gesperrter Nutzer zusätzlich nie gelten. `user unblock` hebt nur die Sperre auf: die Zulassung bleibt (keine neue Eingabe des Codes), die Geräte bleiben widerrufen. Unbekannte SteamIDs lassen sich nicht vorab sperren (Exit 1). Gesperrte Nutzer haben und sind keine Teamkollegen.
+  - **Team-Meldung:** gespeichert je Nutzer und Relay-ID nur die letzte (Zeitpunkt, Servername höchstens 100 Zeichen, HMAC-SHA-256 aller gemeldeten SteamIDs samt der eigenen, HMAC des Leaders, eigener Name höchstens 64 Zeichen). **Namen anderer Mitglieder speichert der Server gar nicht**, auch nicht die angemeldeter: der Name eines Teamkollegen kommt aus dessen eigener Meldung (Abweichung vom Wortlaut „Name aus der eigenen Meldung“; gleicher Inhalt, weil beide aus Rust+ stammen, und es bleibt kein Name eines Dritten liegen). Höchstens 50 Server je Nutzer (darüber fällt die älteste Meldung weg).
+  - **HMAC-Schlüssel:** `team.key` im Datenordner, 32 Zufallsbytes, beim ersten Start mit Anmeldung angelegt (`O_EXCL`, 0600, bei jedem Start auf 0600 gesetzt), sonst nie. Nicht lesbar oder falsche Länge: Exit 2. Gegenseitigkeit: die Meldung von U enthält `HMAC(V.steamId)` und die von V `HMAC(U.steamId)`; ein später angemeldeter Nutzer wird in alten Meldungen erkannt, weil seine SteamID erst mit der Anmeldung bekannt ist und der HMAC dann passt. Wer den Schlüssel löscht, macht alle Meldungen wertlos (die Apps melden binnen 15 min neu). Den Schlüssel sichern wie `bot.key`.
+  - **Schnittstelle für RCP-0053 bis RCP-0055:** `Teams.teammates(userId, relayId): Teammate[]` (`userId: number | null` – `null` nur für den Haupt-Account des Bots ohne eigene Anmeldung –, `steamId`, `name`, `lastSeen`, `bot`, `leader`) und `Teams.withBot(userId)`. Daten, die über Piscord angelegt werden, gehören dem Bot (`userId: null`, `bot: true`).
+  - **Bot als Teilnehmer:** `App.team.current()` (Kern, additiv) liefert den letzten Stand von `getTeamInfo`/`teamChanged` samt der SteamID des Accounts der Verbindung, über die er kam, solange er zum aktiven Server gehört. Gilt im Bot höchstens 2 min (`BOT_STAND_MAX_MS`): Takt 15 s, ein Abbruch samt Wiederverbinden (5/15/60 s) reißt die Beziehung nicht sofort ab, ein Austritt aus dem Team (neuer Stand ohne den Nutzer) beendet sie sofort. Ohne gekoppelten Account oder ohne Verbindung kommt kein neuer Stand; nach 2 min gibt es keine Beziehung zum Bot mehr. Nach einem Serverwechsel sofort keine (der Kern verwirft den Stand). Der Stand wird nicht gespeichert. Mit Anmeldung läuft der Team-Takt (15 s) auch ohne Piscord; ohne Chat sendet `team.ts` nichts (`withoutChat`). Mit Piscord ändert sich nichts.
+  - **Zugriffsregel Tracker:** Steam-Geräte nur, wenn `withBot` gilt: frischer Stand des Bots enthält die SteamID des Nutzers und die gültige Meldung des Nutzers für denselben Server enthält den Haupt-Account. Ist der Nutzer selbst der Haupt-Account, gilt sie immer.
+  - **`/api/v1/info`** nennt die Anmeldung nur, wenn sie an ist (`login: { steam: true }`), damit die Antwort ohne die neuen Variablen unverändert bleibt; vor der Anmeldung fragt die App `GET /api/v1/auth` (ohne Token).
+  - **Log** (Bereich `api`): `Nutzer #<n> mit Beitrittscode zugelassen`, `Nutzer #<n> angemeldet (Gerät #<m>)`, `Nutzer #<n>: Gerät #<m> abgemeldet`, Änderungen am Tracker als `Nutzer #<n> (Gerät #<m>): getrackt …`; abgelehnte Anmeldungen gesammelt höchstens einmal je Minute: `<k> Anmeldung(en) abgelehnt (<Gründe>)` mit festen Kennungen (`challenge`, `state`, `state_benutzt`, `cookie`, `doppelt`, `modus`, `endpunkt`, `return_to`, `claimed_id`, `signatur`, `nonce_zeit`, `nonce_doppelt`, `nonce_speicher`, `steam_ungueltig`, `steam_nicht_erreichbar`, `token_state`, `verifier`, `gesperrt`, `beitrittscode`, `beitrittscode_grenze`, `zu_viele_geraete`, `voll`). Nie: SteamID, Code, Token, `state`, `verifier`, Gerätename, Adresse.
+  - **Speicher im Arbeitsspeicher:** Vorgänge (höchstens 200, 10 min), Nonces (höchstens 5000), Zeitpunkte falscher Codes (eine Stunde); ein Neustart verwirft offene Anmeldungen.
+- **Tests:** `test/rcp-0052-companion-login.test.ts` (16): ganzer Ablauf samt Adresse zu Steam, Cookie, Kopfzeilen, Seite, Token, zweiter Login ohne Code, Log ohne Geheimnisse; `/api/v1/auth`; 16 abgelehnte Varianten der Antwort (falscher Endpunkt, fremde und falsche `claimed_id`, `identity` ≠ `claimed_id`, `return_to` eines anderen Vorgangs und eines anderen Hosts, `cancel`, Namensraum, unsigniert, ohne Signatur, alter/künftiger/kaputter Nonce, ohne/fremdes Cookie, doppeltes Feld) ohne Rückfrage bei Steam und mit gleicher Seite, `is_valid:false` und Steam nicht erreichbar; Nonce zweimal, `state` doppelt/unbekannt/abgelaufen, falscher Prüfwert, Formen, 200 offene Vorgänge; Beitrittscode (fehlt, falsch, drei Versuche, Grenze je Stunde, zugelassener Account unberührt, nie im Log, Quelltext des Vergleichs); gleiche Antworten für zugelassene und unbekannte Accounts vor der Bestätigung; Sperren/Entsperren und `user list`; Grenzen je Adresse, Geräte je Nutzer, Gerätename; Betrieb hinter einem echten kleinen Proxy unter `/rc`; `/me` (Nutzer und Token der Kommandozeile), eigene Geräte widerrufen (fremd = unbekannt, Abmelden, `no_user`); ohne Anmeldung wie RCP-0051 (auch Geräte von Nutzern aus früherer Zeit 401); Konfiguration; die echte `companionApi` der App liest `/info` mit `login`; echte Rückfrage mit gestelltem `fetch`; `return_to`/`realm` nur aus der Konfiguration (Quelltext). `test/rcp-0052-companion-team.test.ts` (8): Meldung samt Prüfungen und Grenzen (eigene ID fehlt 422, 64/65 Mitglieder, doppelt, Leader, Rumpf 16 KiB, je Nutzer 429, `no_user`); HMAC (keine Klartext-SteamID und kein fremder Name in der Tabelle, später angemeldeter Nutzer erkannt, anderer Schlüssel erkennt nichts); `team.key` 0600; Beziehung einseitig/beidseitig/andere Relay-ID/30 Tage genau/Austritt/gesperrt, nichts über andere Teams; `/me` je Server; Bot als Teilnehmer und Zugriffsregel (403 `no_team` für alle fünf Tracker-Wege, CLI unverändert, einseitig, anderer Server, Stand über 2 min, Austritt, der Haupt-Account selbst), Bot und gleicher Nutzer einmal; der Kern liefert über eine gestellte Relay-Verbindung ohne Piscord das Team des Haupt-Accounts, nach Serverwechsel nicht mehr. `test/rcp-0052-companion-login-process.test.ts` (5, `dist/main.js`): Start mit Anmeldung (Logzeile, `team.key` 0600, `/api/v1/auth`, Weiterleitung zu Steam, Code nie im Log), Konfigurationsfehler ohne den Code in der Meldung, nur eine Variable, ohne die Variablen keine Zeile und kein `team.key`, `user list|block|unblock` mit Exit-Codes.
+
+## Offen / nicht geprüft (Serverseite)
+
+- Steam-OpenID am echten Steam: nicht gelaufen (gestelltes Steam). Insbesondere ungeprüft: dass Steam `return_to` Zeichen für Zeichen zurückgibt (der Server vergleicht genau), dass `signed` die sechs verlangten Felder enthält, die Form von `response_nonce` und die Antwort von `check_authentication`.
+- Kein Reverse-Proxy mit HTTPS ausprobiert (nur ein kleiner Proxy im Test, ohne TLS); ob Steam mit einem `realm` ohne Schrägstrich am Ende und mit Unterpfad umgeht, ist ungeprüft.
+- Wer ohne Token in kurzer Zeit 200 Anmeldungen startet, sperrt neue Anmeldungen für bis zu 10 min (Grenze je Adresse hinter dem Proxy für alle gemeinsam). Bewusst so: begrenzter Speicher geht vor.
+- Ob die Relay-ID je Rust-Server für alle Accounts dieselbe ist (siehe oben).
+- Uhrabweichung zwischen Server und Steam beim Nonce: ±60 s in die Zukunft, 5 min in die Vergangenheit; mit NTP unkritisch.
+- Ein gesperrter Nutzer bleibt mit seinen Meldungen in der Datenbank (sie zählen nicht). Löschen eines Nutzers samt Meldungen gibt es noch nicht.
+
 ## Offen / nicht geprüft
 
 - Steam-OpenID am echten Steam (nicht automatisiert testbar; Tests mit gestelltem Steam).

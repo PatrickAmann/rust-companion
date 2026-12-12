@@ -1003,6 +1003,8 @@ describe('RCP-0051 D: echte App-Umsetzung gegen den echten Server', () => {
     expect(h.sections).toEqual([{ online: true, start: time.t - MIN, end: time.t }]);
     // dieselbe Strecke durch die App: Aggregation wie bisher
     const s = setup({ api: (a, t) => companionApi(a, t) });
+    // dieselbe Uhr wie der Server: mit der festen Uhr `T0` lägen seine Abschnitte ab diesem Zeitpunkt in der Zukunft
+    s.time.t = time.t + 1000;
     expect(await s.companion.set(address, added.token)).toMatchObject({ ok: true });
     await s.settle();
     await vi.waitFor(() => expect(s.view.state().remote?.fetchedAt).not.toBeNull());

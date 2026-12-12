@@ -102,13 +102,15 @@ Run the installer again (`install.sh` or `install.sh --version <x.y.z>`). It rep
 
 ## Configuration
 
-| Variable         | Meaning                                                                                            |
-| ---------------- | -------------------------------------------------------------------------------------------------- |
-| `RC_PISCORD_URL` | WebSocket URL of the Piscord instance; without it the service runs without chat (needs the API)    |
-| `RC_DATA_DIR`    | data directory with `bot.key` and `rust-companion.sqlite` (required)                               |
-| `RC_BOT_CODE`    | bot code for the first start only                                                                  |
-| `RC_BM_TOKEN`    | Battlemetrics API token; enables the Battlemetrics module (optional)                               |
-| `RC_API_LISTEN`  | `<host>:<port>` for the companion server API, e.g. `127.0.0.1:8787` (optional, default: no listen) |
+| Variable            | Meaning                                                                                                                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `RC_PISCORD_URL`    | WebSocket URL of the Piscord instance; without it the service runs without chat (needs the API)                                                                          |
+| `RC_DATA_DIR`       | data directory with `bot.key` and `rust-companion.sqlite` (required)                                                                                                     |
+| `RC_BOT_CODE`       | bot code for the first start only                                                                                                                                        |
+| `RC_BM_TOKEN`       | Battlemetrics API token; enables the Battlemetrics module (optional)                                                                                                     |
+| `RC_API_LISTEN`     | `<host>:<port>` for the companion server API, e.g. `127.0.0.1:8787` (optional, default: no listen)                                                                       |
+| `RC_API_PUBLIC_URL` | public address of the API behind the reverse proxy, e.g. `https://companion.example.org` (only with `RC_API_LISTEN`; with `RC_API_JOIN_CODE` enables sign-in with Steam) |
+| `RC_API_JOIN_CODE`  | join code new Steam accounts need once, 8 to 128 printable characters (secret; only with `RC_API_LISTEN`)                                                                |
 
 At least one of `RC_PISCORD_URL` and `RC_API_LISTEN` is required; with neither, the service exits with code 2 (it would have nothing to do).
 
@@ -122,7 +124,8 @@ Back up and protect these files (directory mode `0700`):
 
 - `<RC_DATA_DIR>/bot.key`: the bot's identity in Piscord. Losing it means creating the bot anew.
 - `<RC_DATA_DIR>/rust-companion.sqlite`: contains the Rust+ tokens and push credentials of linked accounts and the server player tokens. Stop the service before copying the file, or use `sqlite3 <file> ".backup <target>"` while it runs.
-- `/etc/rust-companion/<instance>.env`: contains the bot code until it is removed.
+- `/etc/rust-companion/<instance>.env`: contains the bot code until it is removed, and the join code (`RC_API_JOIN_CODE`).
+- `<RC_DATA_DIR>/team.key` (only with sign-in with Steam): key for the hashed team reports. Losing it makes all stored team reports useless until the apps report again (within 15 minutes).
 
 ## Linking Rust+ accounts
 
@@ -137,12 +140,12 @@ The bot does not create channels. Create channels in Piscord (e.g. `rust-info`, 
 With `RC_API_LISTEN` the service serves a JSON API for the desktop app: the tracked players (the same list as `!rust tracked`), their online/offline history, and tracking, untracking and regrouping. Without the variable nothing listens, exactly as before. The service records the history of tracked players on every successful Battlemetrics poll (every 60 s, needs `RC_BM_TOKEN`), whether or not the API is on; it keeps 90 days.
 
 - Listen on loopback only (`127.0.0.1:<port>` or `[::1]:<port>`) and put a reverse proxy in front that does TLS. The service speaks plain HTTP and never redirects; there is no CORS (the app calls it from its main process, not from a browser).
-- Every request needs `Authorization: Bearer <device token>`. Missing, wrong and revoked tokens get the same `401`.
+- Every request needs `Authorization: Bearer <device token>` (except the sign-in with Steam, when it is on). Missing, wrong and revoked tokens get the same `401`.
 - Limits: requests with a valid device token: 60 per minute per token (burst 60), additionally 10 changes per minute per token. Requests without a valid token: 120 per minute per client address (burst 120); only these count against and are slowed by the per-address limit, so a client without a token cannot lock out devices with a valid token, even behind a reverse proxy where every request comes from the proxy's address. `429` with `Retry-After` above the limits. Request body at most 4 KiB (`application/json` only), headers 8 KiB, 5 s for the headers and 10 s to receive the whole request, connections idle for 30 s close (longer than the 15 s a Battlemetrics request may take while tracking), at most 64 connections. A response to a request whose body was not read closes the connection.
 - The API never returns Rust+ tokens, player tokens, push credentials, the Battlemetrics token or SteamIDs. Changes are logged with the name of the device token (`api: <name>: getrackt <BM player ID> …`), never with the token. Rejected requests are only counted in the log (at most one line per minute), without addresses.
 - If the port is in use, the service logs `api: Lauschen auf … fehlgeschlagen (EADDRINUSE), beende` and exits with 1 (systemd retries).
 
-Endpoints (all under `/api/v1`, JSON): `GET /info`, `GET /tracker`, `GET /tracker/<bmPlayerId>/history?from=<ms>`, `POST /tracker` (`{"ref": "<BM ID, BM URL or name>", "group": "<optional>"}`; a plain number is always a Battlemetrics player ID), `DELETE /tracker/<bmPlayerId>`, `PATCH /tracker/<bmPlayerId>` (`{"group": "<name or empty>"}`). The exact response shapes are in `docs/specs/RCP-0051-companion-server-tracker.md`.
+Endpoints (all under `/api/v1`, JSON): `GET /info`, `GET /tracker`, `GET /tracker/<bmPlayerId>/history?from=<ms>`, `POST /tracker` (`{"ref": "<BM ID, BM URL or name>", "group": "<optional>"}`; a plain number is always a Battlemetrics player ID), `DELETE /tracker/<bmPlayerId>`, `PATCH /tracker/<bmPlayerId>` (`{"group": "<name or empty>"}`). The exact response shapes are in `docs/specs/RCP-0051-companion-server-tracker.md`. With sign-in with Steam (below) also `GET /auth` and `POST /auth/token` (no device token needed, like the pages under `/auth/` outside `/api/v1`), `GET /me`, `DELETE /me/devices/<id>`, `GET /team?relay=<id>` and `PUT /team`; shapes in `docs/specs/RCP-0052-companion-server-login-team.md`.
 
 Linking Rust+ accounts (`!rust link`) and assigning the Battlemetrics server (`!rust bm`) still happen in Piscord only. A server that never was connected to Piscord therefore has no active Rust server yet; it runs and the API answers, and `GET /api/v1/info` lists what is missing (`missing`: `rustServer`, `battlemetrics`, `bmServer`).
 
@@ -171,7 +174,7 @@ companion.example.org {
 }
 ```
 
-Example for nginx (certificates from your usual setup):
+Example for nginx (certificates from your usual setup). Sign-in with Steam needs `/auth/` as well as `/api/`:
 
 ```nginx
 server {
@@ -183,13 +186,76 @@ server {
     location /api/ {
         proxy_pass http://127.0.0.1:8787;
         proxy_set_header Host $host;
-        client_max_body_size 8k;
+        client_max_body_size 20k;
+    }
+    location /auth/ {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host $host;
+        client_max_body_size 1k;
     }
 }
 ```
 
-Then add `RC_API_LISTEN=127.0.0.1:8787` to `/etc/rust-companion/<instance>.env` and restart the instance. Each instance needs its own port. In the desktop app, enter `https://companion.example.org` and a device token.
+Then add `RC_API_LISTEN=127.0.0.1:8787` to `/etc/rust-companion/<instance>.env` and restart the instance. Each instance needs its own port. In the desktop app, enter `https://companion.example.org` and a device token (or sign in with Steam, see below).
+
+**Under a sub-path** (several instances on one host name): the proxy must strip the prefix, the service always sees `/api/...` and `/auth/...`. Set `RC_API_PUBLIC_URL` to the address including the prefix, and enter the same address in the app.
+
+```
+companion.example.org {
+	handle_path /rc/* {
+		reverse_proxy 127.0.0.1:8787
+	}
+}
+```
+
+```nginx
+    location /rc/ {
+        proxy_pass http://127.0.0.1:8787/;   # trailing slash: nginx strips /rc
+        proxy_set_header Host $host;
+        client_max_body_size 20k;
+    }
+```
+
+with `RC_API_PUBLIC_URL=https://companion.example.org/rc`. A proxy that passes `/rc/...` through unchanged does not work (the service answers `401`/`404`).
 
 ### Running without Piscord
 
 Leave out `RC_PISCORD_URL` and set `RC_API_LISTEN`. The service then has no chat: no channels, no commands, no messages, and it skips everything that only produces chat output (info, team, events, devices, map image and game time). It keeps checking the Rust+ links, keeps the relay connection of the active server and polls Battlemetrics. It never sends, edits or deletes chat messages and leaves the stored channel assignments and message references untouched, so the cards in Piscord continue where they were when Piscord is configured again (link-expiry reminders are not marked as sent while running without Piscord). `RC_BOT_CODE` and `bot.key` are not needed. Accounts and the Battlemetrics server mapping that were set up while the service was connected to Piscord stay in the database and keep working.
+
+### Sign-in with Steam (optional)
+
+With `RC_API_PUBLIC_URL` and `RC_API_JOIN_CODE` (both, in addition to `RC_API_LISTEN`) members sign in from the desktop app with their Steam account instead of getting a device token from you. The first sign-in of a Steam account needs the join code; you hand it out to your own circle. Afterwards each sign-in creates a new device token for that account.
+
+```sh
+RC_API_LISTEN=127.0.0.1:8787
+RC_API_PUBLIC_URL=https://companion.example.org
+RC_API_JOIN_CODE=<at least 8 characters, e.g. from: openssl rand -base64 18>
+```
+
+- `RC_API_PUBLIC_URL` is the address the reverse proxy serves the API under, exactly as members enter it in the app (`https://` only; `http://` only for `127.0.0.1`/`localhost`). Steam sends members back to `<RC_API_PUBLIC_URL>/auth/steam/return`, so the proxy must forward `/auth/` (see the examples above). The service builds every address it hands out from this variable, never from the request.
+- If only one of the two variables is set, sign-in stays off (`api: Anmeldung per Steam aus (<variable> fehlt)` in the log) and the API behaves as without them. A malformed value stops the service with exit code 2; the error never shows the join code. Changing the join code only affects Steam accounts that have not signed in yet.
+- New network target: `https://steamcommunity.com/openid/login` (one request per sign-in, to confirm Steam's answer).
+- Limits: at most 200 sign-ins in progress (10 minutes each), 3 wrong join codes per sign-in and 20 wrong join codes per hour in total, 20 devices per Steam account. Sign-in requests count against the per-address limit for requests without a token.
+- On start the service logs `api: Anmeldung per Steam an, öffentliche Adresse <address>` and creates `team.key` in the data directory (mode `0600`).
+
+Managing members (run as the service user, like `token`):
+
+```sh
+sudo -u rust-companion env RC_DATA_DIR=/var/lib/rust-companion/<instance> \
+  /usr/local/bin/node /opt/rust-companion/dist/main.js user list
+sudo -u rust-companion env RC_DATA_DIR=/var/lib/rust-companion/<instance> \
+  /usr/local/bin/node /opt/rust-companion/dist/main.js user block 7656119xxxxxxxxxx
+sudo -u rust-companion env RC_DATA_DIR=/var/lib/rust-companion/<instance> \
+  /usr/local/bin/node /opt/rust-companion/dist/main.js user unblock 7656119xxxxxxxxxx
+```
+
+`user list` shows SteamID, admission time, last seen, status and the device names. `user block` blocks the account and revokes all its devices at once; it cannot sign in again. `user unblock` lifts the block; the account then signs in again without the join code, its old devices stay revoked. Members can sign out devices themselves from the app. `token list`/`token revoke` only cover tokens created with `token add`. Exit codes as for `token`.
+
+What the service stores about members (table names in `rust-companion.sqlite`):
+
+- `api_users`: the Steam account (SteamID64 confirmed by Steam), admitted at, last seen, blocked at.
+- `api_tokens`: per device its name (chosen by the app), the SHA-256 of the token, created, last used, revoked.
+- `api_team_reports`: per member and Rust server only the latest team report from the app: the server name, the time, the member's own in-game name, and the SteamIDs of the reported team members **only as HMAC-SHA-256** with `team.key` (no names of other members, no positions). It is used to find out who is in a team with whom: two members count as a team on a Rust server only if each one's latest report contains the other and both are younger than 30 days. A member's SteamID is only returned to the member and to members they are in such a team with.
+- Not stored, never logged: join code, tokens, Steam's sign-in answer. The log names members only by internal number (`Nutzer #3`, `Gerät #7`).
+
+Devices of Steam accounts can use the tracker list (`/api/v1/tracker...`) only while the member is in a team with the Rust+ account of the service (its main account, on its active server); otherwise `403 no_team`. With Piscord this is the account linked via `!rust link`; the service reads its team every 15 seconds (also without Piscord while sign-in is on). Device tokens from `token add` keep full access as before.

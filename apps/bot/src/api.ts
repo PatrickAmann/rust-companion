@@ -2,13 +2,22 @@
 // Jede Anfrage braucht ein Geräte-Token (`Authorization: Bearer …`). Die Trackerliste ist dieselbe wie in Piscord.
 // Nie in Antworten oder im Log: Rust+-Token, Spieler-Token, Push-Zugangsdaten, Battlemetrics-Token, SteamIDs,
 // Geräte-Token.
+// RCP-0052 (nur mit `account`, also `RC_API_PUBLIC_URL` und `RC_API_JOIN_CODE`): Anmeldung per Steam unter `/auth/`
+// und `POST /api/v1/auth/token` ohne Token, eigene Geräte (`/api/v1/me`), Team-Meldung (`/api/v1/team`). SteamIDs
+// gehen nur an den Nutzer selbst und an Teilnehmer mit Team-Beziehung; im Log nie, Nutzer dort nur als Nummer.
+// Der Reverse-Proxy reicht Pfade ohne den Pfadteil von `RC_API_PUBLIC_URL` weiter: der Server sieht immer `/api/…`
+// und `/auth/…`; den Pfadteil braucht er nur für die Adressen, die er selbst baut (Rücksprung, Cookie).
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { AppTracker } from '@rust-companion/core/app.js';
 import type { BmTrackOutcome } from '@rust-companion/core/bm.js';
 import { GAP_MS, KEEP_DAYS } from '@rust-companion/core/bmhistory.js';
 import type { Log } from '@rust-companion/core/log.js';
+import { printable } from '@rust-companion/core/rustplus/ports.js';
+import type { AuthPage, Login } from './login.js';
+import { TEAM_MEMBERS_MAX, TEAM_VALID_MS, type Teams } from './teams.js';
 import type { TokenStore } from './tokens.js';
+import { STEAM_ID_RE, type UserStore } from './users.js';
 
 export const API_VERSION = 1;
 const DAY = 24 * 3_600_000;
@@ -40,6 +49,10 @@ export interface ApiLimits {
   /** höchstens so viele Einträge der Trackerliste und Abschnitte im Verlauf */
   trackedMax: number;
   sectionsMax: number;
+  /** Rumpf einer Team-Meldung (RCP-0052: bis 64 Mitglieder mit Namen) */
+  teamBodyBytes: number;
+  /** Team-Meldungen je Nutzer (RCP-0052; statt der Grenze für Änderungen) */
+  teamReportsPerUser: { burst: number; perSec: number };
 }
 
 export const DEFAULT_LIMITS: ApiLimits = {
@@ -55,6 +68,8 @@ export const DEFAULT_LIMITS: ApiLimits = {
   maxConnections: 64,
   trackedMax: 500,
   sectionsMax: 5000,
+  teamBodyBytes: 16 * 1024,
+  teamReportsPerUser: { burst: 20, perSec: 1 / 30 },
 };
 
 export interface ApiServer {
@@ -97,12 +112,51 @@ class HttpError extends Error {
 
 const UNAUTHORIZED = { error: 'unauthorized', text: 'Geräte-Token fehlt oder ist ungültig' };
 const PLAYER_ID = '(\\d{1,12})';
-const ROUTES: { re: RegExp; methods: string[]; name: string }[] = [
+const ROUTES: { re: RegExp; methods: string[]; name: string; account?: true }[] = [
   { re: /^\/api\/v1\/info$/, methods: ['GET'], name: 'info' },
   { re: /^\/api\/v1\/tracker$/, methods: ['GET', 'POST'], name: 'tracker' },
   { re: new RegExp(`^/api/v1/tracker/${PLAYER_ID}$`), methods: ['DELETE', 'PATCH'], name: 'player' },
   { re: new RegExp(`^/api/v1/tracker/${PLAYER_ID}/history$`), methods: ['GET'], name: 'history' },
+  // RCP-0052, nur mit Anmeldung per Steam
+  { re: /^\/api\/v1\/me$/, methods: ['GET'], name: 'me', account: true },
+  { re: /^\/api\/v1\/me\/devices\/(\d{1,12})$/, methods: ['DELETE'], name: 'device', account: true },
+  { re: /^\/api\/v1\/team$/, methods: ['GET', 'PUT'], name: 'team', account: true },
 ];
+/** Wege ohne Token (RCP-0052, nur mit Anmeldung per Steam) und ihre Methode */
+const PUBLIC: Record<string, string> = {
+  '/api/v1/auth': 'GET',
+  '/api/v1/auth/token': 'POST',
+  '/auth/steam/start': 'GET',
+  '/auth/steam/return': 'GET',
+  '/auth/done': 'GET',
+};
+/** Kopfzeilen jeder Antwort unter `/auth/` und auf `/api/v1/auth…` */
+const AUTH_HEADERS: Record<string, string> = {
+  'Cache-Control': 'no-store',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+};
+/** Relay-ID eines Rust-Servers, wie die App sie meldet: druckbares ASCII ohne Leerzeichen */
+const RELAY_RE = /^[\x21-\x7e]{1,128}$/;
+const NO_USER = { error: 'no_user', text: 'Token von der Kommandozeile gehört keinem Steam-Account' };
+const NO_TEAM = {
+  error: 'no_team',
+  text: 'Kein gemeinsames Team mit dem Rust+-Account des Servers auf dessen aktivem Rust-Server',
+};
+
+/** Ein geprüftes Geräte-Token: Token der Kommandozeile (`userId` `null`) oder Gerät eines Nutzers */
+interface Who {
+  id: number;
+  name: string;
+  userId: number | null;
+}
+
+const escapeHtml = (text: string) =>
+  text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const page = (text: string) =>
+  `<!doctype html>\n<html lang="de"><head><meta charset="utf-8"><title>rust-companion</title></head><body><p>${escapeHtml(text)}</p></body></html>\n`;
 
 /** Status und Fehlerkennung je Ergebnis des Kerns, das keine Änderung ist */
 const OUTCOME_STATUS: Record<string, number> = {
@@ -125,13 +179,16 @@ export function createApiServer(opts: {
   log: Log;
   now?: () => number;
   limits?: Partial<ApiLimits>;
+  /** Anmeldung per Steam, Nutzer und Teams (RCP-0052); ohne: wie RCP-0051 (Geräte von Nutzern gelten dann nicht) */
+  account?: { login: Login; users: UserStore; teams: Teams };
 }): ApiServer {
-  const { tracker, tokens, version, log } = opts;
+  const { tracker, tokens, version, log, account } = opts;
   const now = opts.now ?? Date.now;
   const limits = { ...DEFAULT_LIMITS, ...opts.limits };
   const byAddress = buckets(limits.perAddress, now);
   const byToken = buckets(limits.perToken, now);
   const writesByToken = buckets(limits.writesPerToken, now);
+  const teamByUser = buckets(limits.teamReportsPerUser, now);
   let rejected = 0;
   let rejectedLogged = -Infinity;
   /** Anfragen, deren Rumpf ganz gelesen wurde */
@@ -140,6 +197,27 @@ export function createApiServer(opts: {
   const unread = (req: http.IncomingMessage) =>
     !consumed.has(req) &&
     (req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) > 0);
+
+  /** Antwort unter `/auth/`: Weiterleitung oder schlichte Seite, immer mit `AUTH_HEADERS` */
+  function sendPage(res: http.ServerResponse, p: AuthPage): void {
+    if (res.headersSent) return void res.destroy();
+    const cookie = p.cookie ? { 'Set-Cookie': p.cookie } : {};
+    const close = unread(res.req) ? { Connection: 'close' } : {};
+    if (p.kind === 'redirect') {
+      res.writeHead(302, { ...AUTH_HEADERS, Location: p.location, 'Content-Length': '0', ...cookie, ...close });
+      return void res.end();
+    }
+    const html = page(p.text);
+    res.writeHead(p.status, {
+      ...AUTH_HEADERS,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': String(Buffer.byteLength(html)),
+      ...p.headers,
+      ...cookie,
+      ...close,
+    });
+    res.end(html);
+  }
 
   function send(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
     let text = JSON.stringify(body);
@@ -160,14 +238,14 @@ export function createApiServer(opts: {
   }
 
   /** Liest den Rumpf als JSON-Objekt; nur `application/json`, höchstens `bodyBytes` */
-  function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  function readJson(req: http.IncomingMessage, max = limits.bodyBytes): Promise<Record<string, unknown>> {
     const type = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
     if (type !== 'application/json') {
       return Promise.reject(new HttpError(415, 'unsupported_media_type', 'Nur Content-Type: application/json'));
     }
     const declared = Number(req.headers['content-length'] ?? 0);
-    const tooLarge = () => new HttpError(413, 'too_large', `Rumpf höchstens ${limits.bodyBytes} Byte`);
-    if (declared > limits.bodyBytes) return Promise.reject(tooLarge());
+    const tooLarge = () => new HttpError(413, 'too_large', `Rumpf höchstens ${max} Byte`);
+    if (declared > max) return Promise.reject(tooLarge());
     return new Promise((resolve, reject) => {
       const parts: Buffer[] = [];
       let size = 0;
@@ -175,7 +253,7 @@ export function createApiServer(opts: {
       req.on('data', (chunk: Buffer) => {
         if (done) return;
         size += chunk.length;
-        if (size > limits.bodyBytes) {
+        if (size > max) {
           done = true;
           req.pause();
           return reject(tooLarge());
@@ -235,6 +313,8 @@ export function createApiServer(opts: {
       server: server ? { name: server.name } : null,
       battlemetrics: { enabled: tracker.enabled, server: mapping },
       missing,
+      // RCP-0052: nur mit Anmeldung per Steam (fehlt das Feld, gibt es keine)
+      ...(account && { login: { steam: true } }),
     };
   }
 
@@ -310,24 +390,151 @@ export function createApiServer(opts: {
     send(res, status, { error: r.code, text: r.text }, r.code === 'limited' ? { 'Retry-After': '60' } : {});
   }
 
-  async function route(req: http.IncomingMessage, res: http.ServerResponse, device: string): Promise<void> {
+  /** Bezeichnung des Geräts im Log: Name des Tokens der Kommandozeile, bei Nutzern nur Nummern (RCP-0052) */
+  const label = (who: Who) => (who.userId === null ? who.name : `Nutzer #${who.userId} (Gerät #${who.id})`);
+
+  /** Steam-Account des Geräts; Token der Kommandozeile haben keinen */
+  function userOf(who: Who) {
+    if (who.userId === null || !account) throw new HttpError(403, NO_USER.error, NO_USER.text);
+    const user = account.users.byId(who.userId);
+    if (!user) throw new HttpError(403, NO_USER.error, NO_USER.text);
+    return user;
+  }
+
+  function teamView(userId: number, relayId: string) {
+    const own = account!.teams.own(userId, relayId);
+    const t = now();
+    return {
+      server: own ? own.serverName : null,
+      report: own
+        ? { at: own.reportedAt, ageMs: Math.max(0, t - own.reportedAt), valid: own.valid, members: own.members }
+        : null,
+      validDays: TEAM_VALID_MS / (24 * 3_600_000),
+      teammates: account!.teams.teammates(userId, relayId).map((m) => ({
+        steamId: m.steamId,
+        name: m.name,
+        lastSeen: m.lastSeen,
+        bot: m.bot,
+        leader: m.leader,
+      })),
+    };
+  }
+
+  function me(who: Who) {
+    const t = now();
+    if (who.userId === null) {
+      return {
+        steamId: null,
+        device: { id: who.id, name: who.name },
+        devices: [],
+        teams: [],
+        tracker: { allowed: true },
+      };
+    }
+    const user = userOf(who);
+    return {
+      steamId: user.steamId,
+      device: { id: who.id, name: who.name },
+      devices: account!.users.devices(user.id).map((d) => ({ ...d, current: d.id === who.id })),
+      teams: account!.teams.ownAll(user.id).map((r) => ({
+        server: r.serverName,
+        reportedAt: r.reportedAt,
+        ageMs: Math.max(0, t - r.reportedAt),
+        valid: r.valid,
+        members: r.members,
+        teammates: account!.teams.teammates(user.id, r.relayId).length,
+      })),
+      tracker: { allowed: account!.teams.withBot(user.id) },
+    };
+  }
+
+  /** Prüft eine Team-Meldung (RCP-0052); wirft 400 mit Grund */
+  function teamInput(body: Record<string, unknown>) {
+    const bad = (text: string) => new HttpError(400, 'bad_request', text);
+    const server = body.server;
+    if (!server || typeof server !== 'object' || Array.isArray(server)) throw bad('„server“ fehlt');
+    const { relay, name } = server as Record<string, unknown>;
+    if (typeof relay !== 'string' || !RELAY_RE.test(relay)) throw bad('„server.relay“: 1 bis 128 Zeichen');
+    if (typeof name !== 'string' || name.length > 200)
+      throw bad('„server.name“ muss Text mit höchstens 200 Zeichen sein');
+    const members = body.members;
+    if (!Array.isArray(members) || members.length < 1 || members.length > TEAM_MEMBERS_MAX) {
+      throw bad(`„members“: 1 bis ${TEAM_MEMBERS_MAX} Mitglieder`);
+    }
+    const list = members.map((m: unknown) => {
+      const o = (m && typeof m === 'object' && !Array.isArray(m) ? m : {}) as Record<string, unknown>;
+      if (typeof o.steamId !== 'string' || !STEAM_ID_RE.test(o.steamId)) throw bad('„members[].steamId“: SteamID64');
+      if (typeof o.name !== 'string' || o.name.length > 200) throw bad('„members[].name“: Text, höchstens 200 Zeichen');
+      return { steamId: o.steamId, name: printable(o.name, 64) };
+    });
+    if (new Set(list.map((m) => m.steamId)).size !== list.length) throw bad('„members“: SteamID doppelt');
+    let leader: string | null = null;
+    if (body.leader !== undefined && body.leader !== null && body.leader !== '' && body.leader !== '0') {
+      if (typeof body.leader !== 'string' || !list.some((m) => m.steamId === body.leader)) {
+        throw bad('„leader“: SteamID eines gemeldeten Mitglieds, "0" oder weglassen');
+      }
+      leader = body.leader;
+    }
+    return { relayId: relay, serverName: printable(name, 100) || 'Rust-Server', members: list, leader };
+  }
+
+  function relayParam(query: URLSearchParams): string {
+    const relay = query.get('relay');
+    if (relay === null || query.getAll('relay').length !== 1 || !RELAY_RE.test(relay)) {
+      throw new HttpError(400, 'bad_request', '„relay“ fehlt (Relay-ID des Rust-Servers)');
+    }
+    return relay;
+  }
+
+  async function route(req: http.IncomingMessage, res: http.ServerResponse, who: Who): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const method = req.method ?? 'GET';
-    const found = ROUTES.map((r) => ({ r, m: r.re.exec(url.pathname) })).find((x) => x.m);
+    const found = ROUTES.filter((r) => !r.account || account)
+      .map((r) => ({ r, m: r.re.exec(url.pathname) }))
+      .find((x) => x.m);
     if (!found) throw new HttpError(404, 'not_found', 'unbekannter Pfad');
     if (!found.r.methods.includes(method)) {
       throw new HttpError(405, 'method_not_allowed', 'Methode nicht erlaubt', { Allow: found.r.methods.join(', ') });
     }
+    const name = found.r.name;
+    // RCP-0052: Geräte per Steam angemeldeter Nutzer nutzen die Trackerliste nur mit Team-Beziehung zum Bot
+    if ((name === 'tracker' || name === 'player' || name === 'history') && who.userId !== null) {
+      if (!account?.teams.withBot(who.userId)) throw new HttpError(403, NO_TEAM.error, NO_TEAM.text);
+    }
+    if (name === 'team' && method === 'PUT') {
+      const user = userOf(who);
+      const wait = teamByUser.take(String(user.id));
+      if (wait) throw new HttpError(429, 'rate_limited', 'zu viele Team-Meldungen', { 'Retry-After': seconds(wait) });
+      const input = teamInput(await readJson(req, limits.teamBodyBytes));
+      if (account!.teams.report(user.id, user.steamId, input) === 'wrong_account') {
+        throw new HttpError(
+          422,
+          'wrong_account',
+          'Deine SteamID steht nicht in der Meldung: in der App ist ein anderer Steam-Account gekoppelt als angemeldet',
+        );
+      }
+      return send(res, 200, teamView(user.id, input.relayId));
+    }
     const write = method !== 'GET';
     if (write) {
-      const wait = writesByToken.take(device);
+      const wait = writesByToken.take(String(who.id));
       if (wait) throw new HttpError(429, 'rate_limited', 'zu viele Änderungen', { 'Retry-After': seconds(wait) });
     }
     const id = found.m![1];
-    if (found.r.name === 'info') return send(res, 200, info(device));
-    if (found.r.name === 'history') return send(res, 200, history(id!, url.searchParams));
-    if (found.r.name === 'tracker' && method === 'GET') return send(res, 200, trackerList());
-    if (found.r.name === 'tracker') {
+    const device = label(who);
+    if (name === 'info') return send(res, 200, info(who.name));
+    if (name === 'me') return send(res, 200, me(who));
+    if (name === 'team') return send(res, 200, teamView(userOf(who).id, relayParam(url.searchParams)));
+    if (name === 'device') {
+      const user = userOf(who);
+      const revoked = account!.users.revokeDevice(user.id, Number(id));
+      if (!revoked) throw new HttpError(404, 'not_found', 'kein eigenes, aktives Gerät mit dieser Nummer');
+      log('api', `Nutzer #${user.id}: Gerät #${revoked.id} abgemeldet`);
+      return send(res, 200, { result: 'revoked', device: { id: revoked.id, name: revoked.name } });
+    }
+    if (name === 'history') return send(res, 200, history(id!, url.searchParams));
+    if (name === 'tracker' && method === 'GET') return send(res, 200, trackerList());
+    if (name === 'tracker') {
       const body = await readJson(req);
       const ref = field(body, 'ref', 200)?.trim();
       const group = field(body, 'group', 200) ?? '';
@@ -344,15 +551,84 @@ export function createApiServer(opts: {
 
   const seconds = (ms: number) => String(Math.max(1, Math.ceil(ms / 1000)));
 
+  /** Wege ohne Token (RCP-0052): Anmeldung per Steam; belasten den Eimer der Adresse wie Anfragen ohne Token */
+  async function publicRoute(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
+    const { login } = account!;
+    const isPage = url.pathname.startsWith('/auth/');
+    const wait = byAddress.take(req.socket.remoteAddress ?? '');
+    if (wait) {
+      if (isPage) {
+        return sendPage(res, {
+          kind: 'page',
+          status: 429,
+          text: 'Zu viele Anfragen. Bitte später erneut versuchen.',
+          headers: { 'Retry-After': seconds(wait) },
+        });
+      }
+      return send(
+        res,
+        429,
+        { error: 'rate_limited', text: 'zu viele Anfragen' },
+        {
+          ...AUTH_HEADERS,
+          'Retry-After': seconds(wait),
+        },
+      );
+    }
+    const method = req.method ?? 'GET';
+    const allowed = PUBLIC[url.pathname]!;
+    if (method !== allowed) {
+      if (isPage) {
+        return sendPage(res, {
+          kind: 'page',
+          status: 405,
+          text: 'Methode nicht erlaubt.',
+          headers: { Allow: allowed },
+        });
+      }
+      return send(
+        res,
+        405,
+        { error: 'method_not_allowed', text: 'Methode nicht erlaubt' },
+        {
+          ...AUTH_HEADERS,
+          Allow: allowed,
+        },
+      );
+    }
+    if (url.pathname === '/auth/steam/start') return sendPage(res, login.start(url.searchParams));
+    if (url.pathname === '/auth/steam/return')
+      return sendPage(res, await login.ret(url.searchParams, req.headers.cookie));
+    if (url.pathname === '/auth/done') return sendPage(res, login.done(url.searchParams));
+    if (url.pathname === '/api/v1/auth') {
+      return send(res, 200, { name: 'rust-companion', api: API_VERSION, login: { steam: true } }, AUTH_HEADERS);
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = await readJson(req);
+    } catch (e) {
+      if (e instanceof HttpError) return send(res, e.status, { error: e.code, text: e.text }, AUTH_HEADERS);
+      throw e;
+    }
+    const r = login.token(body);
+    return send(res, r.status, r.body, { ...AUTH_HEADERS, ...r.headers });
+  }
+
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     // Rumpf, der nicht gelesen wurde: `send` schließt die Verbindung nach der Antwort (`unread`)
     try {
       if ((req.url ?? '').length > limits.urlBytes) throw new HttpError(414, 'uri_too_long', 'Adresse zu lang');
+      if (account) {
+        const url = new URL(req.url ?? '/', 'http://localhost');
+        if (Object.hasOwn(PUBLIC, url.pathname)) return await publicRoute(req, res, url);
+      }
       // erst das Token: gültige Token laufen nur über ihren eigenen Eimer, nie über den der Adresse. Immer dieselbe
       // Arbeit: ohne Kopfzeile wird ein leeres Token geprüft.
       const header = req.headers.authorization ?? '';
       const presented = /^Bearer +(\S+)$/i.exec(header)?.[1] ?? '';
-      const who = tokens.verify(presented);
+      const verified = tokens.verify(presented);
+      // Geräte von Nutzern gelten nur mit eingeschalteter Anmeldung (RCP-0052)
+      const who = verified && (verified.userId === null || account) ? verified : undefined;
       if (!who) {
         // nur Anfragen ohne gültiges Token belasten den Eimer der Adresse
         const wait = byAddress.take(req.socket.remoteAddress ?? '');
@@ -366,11 +642,11 @@ export function createApiServer(opts: {
         }
         return send(res, 401, UNAUTHORIZED, { 'WWW-Authenticate': 'Bearer' });
       }
-      const tokenWait = byToken.take(who.name);
+      const tokenWait = byToken.take(String(who.id));
       if (tokenWait) {
         throw new HttpError(429, 'rate_limited', 'zu viele Anfragen', { 'Retry-After': seconds(tokenWait) });
       }
-      await route(req, res, who.name);
+      await route(req, res, who);
     } catch (e) {
       if (e instanceof HttpError) return send(res, e.status, { error: e.code, text: e.text }, e.headers);
       log('api', `Anfrage fehlgeschlagen: ${e instanceof Error ? e.name : 'Fehler'}`);

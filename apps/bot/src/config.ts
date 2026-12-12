@@ -1,3 +1,5 @@
+import { parsePublicUrl, type PublicUrl } from './login.js';
+
 export interface Config {
   /** WebSocket-Adresse von Piscord; ohne sie läuft der Server ohne Chat (RCP-0051) */
   piscordUrl?: string;
@@ -7,7 +9,18 @@ export interface Config {
   bmToken?: string;
   /** Adresse der API des Servers (`RC_API_LISTEN`, RCP-0051); ohne sie lauscht der Bot auf nichts */
   apiListen?: { host: string; port: number };
+  /**
+   * Anmeldung per Steam (RCP-0052): nur mit `RC_API_LISTEN`, `RC_API_PUBLIC_URL` und `RC_API_JOIN_CODE`.
+   * Der Beitrittscode ist ein Geheimnis: nie im Log, nie in einer Fehlermeldung.
+   */
+  login?: { publicUrl: PublicUrl; joinCode: string };
+  /** gesetzt, wenn genau eine der beiden Variablen der Anmeldung fehlt (Name der fehlenden) */
+  loginMissing?: 'RC_API_PUBLIC_URL' | 'RC_API_JOIN_CODE';
 }
+
+/** Länge des Beitrittscodes */
+export const JOIN_CODE_MIN = 8;
+export const JOIN_CODE_MAX = 128;
 
 export class ConfigError extends Error {}
 
@@ -38,11 +51,36 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   }
   const dataDir = env.RC_DATA_DIR?.trim();
   if (!dataDir) throw new ConfigError('RC_DATA_DIR fehlt (Datenordner für bot.key und rust-companion.sqlite)');
+  const rawUrl = env.RC_API_PUBLIC_URL?.trim() || undefined;
+  const joinCode = env.RC_API_JOIN_CODE?.trim() || undefined;
+  if ((rawUrl || joinCode) && !apiListen) {
+    throw new ConfigError('RC_API_PUBLIC_URL und RC_API_JOIN_CODE gelten nur mit RC_API_LISTEN');
+  }
+  const publicUrl = rawUrl === undefined ? undefined : parsePublicUrl(rawUrl);
+  if (rawUrl !== undefined && !publicUrl) {
+    throw new ConfigError(
+      `RC_API_PUBLIC_URL muss https://<host>[/<pfad>] sein (http:// nur für 127.0.0.1/localhost; ohne ?, # und Zugangsdaten), ist aber "${rawUrl}"`,
+    );
+  }
+  // Inhalt des Codes nie in der Meldung
+  if (
+    joinCode !== undefined &&
+    (joinCode.length < JOIN_CODE_MIN || joinCode.length > JOIN_CODE_MAX || /\p{C}/u.test(joinCode))
+  ) {
+    throw new ConfigError(
+      `RC_API_JOIN_CODE muss ${JOIN_CODE_MIN} bis ${JOIN_CODE_MAX} druckbare Zeichen haben (der Wert steht hier bewusst nicht)`,
+    );
+  }
+  const login = publicUrl && joinCode ? { publicUrl, joinCode } : undefined;
+  const loginMissing =
+    login || (!publicUrl && !joinCode) ? undefined : publicUrl ? 'RC_API_JOIN_CODE' : 'RC_API_PUBLIC_URL';
   return {
     ...(piscordUrl && { piscordUrl }),
     dataDir,
     botCode: env.RC_BOT_CODE?.trim() || undefined,
     bmToken: env.RC_BM_TOKEN?.trim() || undefined,
     ...(apiListen && { apiListen }),
+    ...(login && { login }),
+    ...(loginMissing && { loginMissing }),
   };
 }

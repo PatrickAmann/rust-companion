@@ -417,4 +417,43 @@ export const apiTokens = sqliteTable('api_tokens', {
   createdAt: integer('created_at').notNull(),
   lastUsed: integer('last_used'),
   revokedAt: integer('revoked_at'),
+  /** Nutzer des Geräts (`api_users.id`, RCP-0052); `null`: Token von der Kommandozeile (RCP-0051) */
+  userId: integer('user_id'),
 });
+
+/**
+ * Per Steam angemeldete und mit dem Beitrittscode zugelassene Nutzer des Companion-Servers (RCP-0052, Bot).
+ * `steamId` ist die von Steam bestätigte SteamID64 des Nutzers selbst.
+ */
+export const apiUsers = sqliteTable('api_users', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  steamId: text('steam_id').notNull().unique(),
+  /** zugelassen am (ms seit Epoche) */
+  admittedAt: integer('admitted_at').notNull(),
+  /** zuletzt gesehen: Anmeldung, Anfrage eines Geräts (höchstens einmal je Minute geschrieben) */
+  lastSeen: integer('last_seen'),
+  /** gesperrt seit; `null`: nicht gesperrt */
+  blockedAt: integer('blocked_at'),
+});
+
+/**
+ * Letzte Team-Meldung je Nutzer und Rust-Server (RCP-0052, Bot). `members` enthält die SteamIDs aller gemeldeten
+ * Mitglieder nur als HMAC-SHA-256 (hex) mit dem Schlüssel des Servers (`team.key` im Datenordner), nie im Klartext;
+ * Namen fremder Mitglieder stehen nirgends, nur der eigene Name des Meldenden (`selfName`).
+ */
+export const apiTeamReports = sqliteTable(
+  'api_team_reports',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    userId: integer('user_id').notNull(),
+    relayId: text('relay_id').notNull(),
+    serverName: text('server_name').notNull(),
+    /** ms seit Epoche */
+    reportedAt: integer('reported_at').notNull(),
+    members: text('members', { mode: 'json' }).$type<string[]>().notNull(),
+    /** HMAC des Leaders; `null`: kein Leader gemeldet */
+    leader: text('leader'),
+    selfName: text('self_name').notNull(),
+  },
+  (t) => [unique().on(t.userId, t.relayId), index('api_team_reports_relay_idx').on(t.relayId)],
+);

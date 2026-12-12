@@ -31,6 +31,8 @@ interface Snapshot {
   at: number;
   leader: string;
   members: Member[];
+  /** SteamID des Accounts der Verbindung, über die der Stand kam (RCP-0052) */
+  steamId?: string;
 }
 
 interface Stored {
@@ -50,6 +52,22 @@ export interface Team {
   connected(): void;
   /** Der aktive Server wurde gewechselt: der gemerkte Stand gilt nicht mehr */
   switched(): void;
+  /**
+   * Letzter übernommener Stand (RCP-0052, nur lesend): Server, Zeitpunkt, Leader und Mitglieder mit SteamID und
+   * Namen; `undefined` ohne Stand. Ändert nichts am Verhalten des Moduls.
+   */
+  current(): TeamStand | undefined;
+}
+
+/** Stand des Teams aus `getTeamInfo` bzw. `teamChanged` (RCP-0052) */
+export interface TeamStand {
+  relayId: string;
+  /** Zeitpunkt des Stands (ms) */
+  at: number;
+  leader: string;
+  members: { steamId: string; name: string }[];
+  /** SteamID des Accounts der Verbindung, über die der Stand kam; `undefined`, wenn unbekannt */
+  steamId: string | undefined;
 }
 
 /** Planquadrat wie auf der Karte im Spiel („K14“); `undefined` außerhalb der Karte */
@@ -172,7 +190,7 @@ export function createTeam(opts: {
     const lines = prev ? await events(prev, parsed.members, parsed.leader, at) : [];
     // Ein Serverwechsel während der Auswertung macht das Ergebnis hinfällig
     if (epoch !== started) return;
-    snap = { relayId, at, leader: parsed.leader, members: parsed.members };
+    snap = { relayId, at, leader: parsed.leader, members: parsed.members, steamId: servers.playerId() };
     const channelId = channelFor('team');
     if (lines.length === 0 || channelId === undefined) return;
     try {
@@ -291,6 +309,14 @@ export function createTeam(opts: {
   }
 
   return {
+    current: () =>
+      snap && {
+        relayId: snap.relayId,
+        at: snap.at,
+        leader: snap.leader,
+        members: snap.members.map((m) => ({ steamId: m.steamId, name: m.name })),
+        steamId: snap.steamId,
+      },
     connected: () => mapSizes.clear(),
     switched() {
       epoch += 1;

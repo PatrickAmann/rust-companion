@@ -6,7 +6,11 @@ import { createApp } from '@rust-companion/core/app.js';
 import { BattlemetricsApi } from '@rust-companion/core/battlemetrics/api.js';
 import type { ChatPort } from '@rust-companion/core/chat.js';
 import { createApiServer } from './api.js';
-import { ConfigError, loadConfig } from './config.js';
+import { ConfigError, loadConfig, type Config } from './config.js';
+import { createLogin } from './login.js';
+import { steamOpenId } from './steam-openid.js';
+import { createTeams, loadTeamKey } from './teams.js';
+import { createUserStore } from './users.js';
 import { openDb } from '@rust-companion/core/db/index.js';
 import { log } from '@rust-companion/core/log.js';
 import { renderMap } from './mapimage.js';
@@ -25,7 +29,7 @@ const DEVICES_INTERVAL_MS = 60_000;
 const MAP_INTERVAL_MS = 5 * 60_000;
 const TIME_INTERVAL_MS = 30_000;
 
-let config;
+let config: Config;
 try {
   config = loadConfig(process.env);
 } catch (e) {
@@ -85,7 +89,10 @@ const infoTick = () => app.infoTick().catch((e: unknown) => log('info', `Aktuali
 const infoTimer = withChat ? setInterval(() => void infoTick(), INFO_INTERVAL_MS) : undefined;
 
 const teamTick = () => app.teamTick().catch((e: unknown) => log('team', `Aktualisierung fehlgeschlagen: ${String(e)}`));
-const teamTimer = withChat ? setInterval(() => void teamTick(), TEAM_INTERVAL_MS) : undefined;
+// RCP-0052: mit Anmeldung per Steam liest der Bot das Team seines Haupt-Accounts auch ohne Piscord (Bot als
+// Teilnehmer); ohne Chat sendet das Modul nichts (`withoutChat`)
+const teamFeed = withChat || config.login !== undefined;
+const teamTimer = teamFeed ? setInterval(() => void teamTick(), TEAM_INTERVAL_MS) : undefined;
 
 const eventsTick = () => app.eventsTick().catch((e: unknown) => log('events', `Abfrage fehlgeschlagen: ${String(e)}`));
 const eventsTimer = withChat ? setInterval(() => void eventsTick(), EVENTS_INTERVAL_MS) : undefined;
@@ -100,8 +107,47 @@ const mapTimer = withChat ? setInterval(() => void mapTick(), MAP_INTERVAL_MS) :
 const timeTick = () => app.timeTick().catch((e: unknown) => log('time', `Abfrage fehlgeschlagen: ${String(e)}`));
 const timeTimer = withChat ? setInterval(() => void timeTick(), TIME_INTERVAL_MS) : undefined;
 
+/** Anmeldung per Steam, Nutzer und Teams (RCP-0052); nur mit `RC_API_PUBLIC_URL` und `RC_API_JOIN_CODE` */
+function accountOf(login: NonNullable<Config['login']>) {
+  let key: Buffer;
+  try {
+    key = loadTeamKey(config.dataDir);
+  } catch (e) {
+    const code = (e as { code?: unknown }).code;
+    process.stderr.write(
+      `Konfigurationsfehler: team.key im Datenordner nicht nutzbar (${typeof code === 'string' ? code : 'Fehler'})\n`,
+    );
+    process.exit(2);
+  }
+  const tokens = createTokenStore(db);
+  const users = createUserStore(db);
+  const teams = createTeams({ db, key, bot: () => app.team.current() });
+  return {
+    tokens,
+    account: {
+      users,
+      teams,
+      login: createLogin({
+        publicUrl: login.publicUrl,
+        joinCode: login.joinCode,
+        users,
+        tokens,
+        steam: steamOpenId(),
+        log,
+      }),
+    },
+  };
+}
+const withAccount = config.apiListen && config.login ? accountOf(config.login) : undefined;
 const api = config.apiListen
-  ? createApiServer({ tracker: app.tracker, tokens: createTokenStore(db), version, piscord: withChat, log })
+  ? createApiServer({
+      tracker: app.tracker,
+      tokens: withAccount?.tokens ?? createTokenStore(db),
+      version,
+      piscord: withChat,
+      log,
+      ...(withAccount && { account: withAccount.account }),
+    })
   : undefined;
 
 let stopping = false;
@@ -143,7 +189,11 @@ log('app', `rust-companion ${version} startet${withChat ? '' : ' (ohne Piscord)'
 if (api && config.apiListen) {
   const { host, port } = config.apiListen;
   api.listen(host, port).then(
-    (actual) => log('api', `lauscht auf ${host}:${actual}`),
+    (actual) => {
+      log('api', `lauscht auf ${host}:${actual}`);
+      if (config.login) log('api', `Anmeldung per Steam an, öffentliche Adresse ${config.login.publicUrl.base}`);
+      else if (config.loginMissing) log('api', `Anmeldung per Steam aus (${config.loginMissing} fehlt)`);
+    },
     (e: unknown) => {
       if (stopping) return;
       const code = (e as { code?: unknown }).code;
@@ -156,7 +206,10 @@ app.start().then(
   () => {
     log('app', 'bereit');
     if (bmTimer) void bmPoll();
-    if (!withChat) return;
+    if (!withChat) {
+      if (teamFeed) void teamTick();
+      return;
+    }
     void infoTick();
     void teamTick();
     void devicesTick();

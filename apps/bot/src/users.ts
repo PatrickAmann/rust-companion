@@ -1,0 +1,184 @@
+// Nutzer des Companion-Servers (RCP-0052): per Steam angemeldete, mit dem Beitrittscode zugelassene Steam-Accounts
+// (`api_users`) und ihre Geräte (`api_tokens` mit `user_id`). Kommandozeile `user list|block|unblock`.
+// SteamIDs stehen nie im Log; die Kommandozeile zeigt sie dem Betreiber auf dem Host.
+import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm';
+import type { Db } from '@rust-companion/core/db/index.js';
+import { apiTokens, apiUsers } from '@rust-companion/core/db/schema.js';
+import { withDataDb } from './tokens.js';
+
+/** SteamID64 eines Einzel-Accounts */
+export const STEAM_ID_RE = /^7656\d{13}$/;
+
+export type UserRow = typeof apiUsers.$inferSelect;
+
+export interface DeviceInfo {
+  id: number;
+  name: string;
+  createdAt: number;
+  lastUsed: number | null;
+}
+
+export interface UserStore {
+  byId(id: number): UserRow | undefined;
+  bySteamId(steamId: string): UserRow | undefined;
+  /** Lässt einen Steam-Account zu (neue Zeile); gibt es ihn schon, die bestehende Zeile */
+  admit(steamId: string): UserRow;
+  /** „zuletzt gesehen“ jetzt */
+  seen(id: number): void;
+  /** nicht widerrufene Geräte des Nutzers, älteste zuerst */
+  devices(userId: number): DeviceInfo[];
+  /** Widerruft ein eigenes, nicht widerrufenes Gerät; `undefined`, wenn es kein solches gibt */
+  revokeDevice(userId: number, deviceId: number): DeviceInfo | undefined;
+  /** Sperrt den Account und widerruft alle seine Geräte; `undefined` ohne Nutzer */
+  block(steamId: string): { devices: number } | undefined;
+  /** Hebt die Sperre auf (widerrufene Geräte bleiben widerrufen); `false` ohne gesperrten Nutzer */
+  unblock(steamId: string): boolean;
+  list(): (UserRow & { devices: DeviceInfo[] })[];
+}
+
+export function createUserStore(db: Db, now: () => number = Date.now): UserStore {
+  const devices = (userId: number): DeviceInfo[] =>
+    db
+      .select({
+        id: apiTokens.id,
+        name: apiTokens.name,
+        createdAt: apiTokens.createdAt,
+        lastUsed: apiTokens.lastUsed,
+      })
+      .from(apiTokens)
+      .where(and(eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)))
+      .orderBy(asc(apiTokens.id))
+      .all();
+  const bySteamId = (steamId: string) => db.select().from(apiUsers).where(eq(apiUsers.steamId, steamId)).get();
+
+  return {
+    byId: (id) => db.select().from(apiUsers).where(eq(apiUsers.id, id)).get(),
+    bySteamId,
+    admit(steamId) {
+      const t = now();
+      db.insert(apiUsers).values({ steamId, admittedAt: t, lastSeen: t }).onConflictDoNothing().run();
+      return bySteamId(steamId)!;
+    },
+    seen(id) {
+      db.update(apiUsers).set({ lastSeen: now() }).where(eq(apiUsers.id, id)).run();
+    },
+    devices,
+    revokeDevice(userId, deviceId) {
+      const device = devices(userId).find((d) => d.id === deviceId);
+      if (!device) return undefined;
+      db.update(apiTokens)
+        .set({ revokedAt: now() })
+        .where(and(eq(apiTokens.id, deviceId), eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)))
+        .run();
+      return device;
+    },
+    block(steamId) {
+      const user = bySteamId(steamId);
+      if (!user) return undefined;
+      const t = now();
+      return db.transaction((tx) => {
+        if (user.blockedAt === null) tx.update(apiUsers).set({ blockedAt: t }).where(eq(apiUsers.id, user.id)).run();
+        const revoked = tx
+          .update(apiTokens)
+          .set({ revokedAt: t })
+          .where(and(eq(apiTokens.userId, user.id), isNull(apiTokens.revokedAt)))
+          .run();
+        return { devices: revoked.changes };
+      });
+    },
+    unblock(steamId) {
+      const done = db
+        .update(apiUsers)
+        .set({ blockedAt: null })
+        .where(and(eq(apiUsers.steamId, steamId), isNotNull(apiUsers.blockedAt)))
+        .run();
+      return done.changes > 0;
+    },
+    list() {
+      return db
+        .select()
+        .from(apiUsers)
+        .orderBy(asc(apiUsers.id))
+        .all()
+        .map((u) => ({ ...u, devices: devices(u.id) }));
+    },
+  };
+}
+
+const USAGE = [
+  'Aufruf:',
+  '  node dist/main.js user list                listet die zugelassenen Steam-Accounts mit ihren Geräten',
+  '  node dist/main.js user block <SteamID>     sperrt den Account und widerruft seine Geräte',
+  '  node dist/main.js user unblock <SteamID>   hebt die Sperre auf (Geräte bleiben widerrufen)',
+  'Datenordner: RC_DATA_DIR',
+].join('\n');
+
+const iso = (ms: number | null) => (ms === null ? '-' : new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z'));
+/** Gerätenamen sind Eingaben der App: in der Tabelle ohne Tabulator und Zeilenumbruch */
+const cell = (text: string) => text.replace(/[\p{C}\s]+/gu, ' ').trim();
+
+/** Kommandozeile `user list|block|unblock` gegen eine offene Datenbank; Exit-Code wie `runTokenCli` */
+export function runUserCli(
+  args: string[],
+  store: UserStore,
+  out: (line: string) => void,
+  err: (line: string) => void,
+): number {
+  const [command, steamId, ...rest] = args;
+  if (command === 'list' && steamId === undefined) {
+    const rows = store.list();
+    if (rows.length === 0) {
+      err('keine Nutzer');
+      return 0;
+    }
+    out(['SteamID', 'zugelassen', 'zuletzt gesehen', 'Status', 'Geräte'].join('\t'));
+    for (const u of rows) {
+      const status = u.blockedAt === null ? 'aktiv' : `gesperrt ${iso(u.blockedAt)}`;
+      const names = u.devices.map((d) => cell(d.name)).join(', ');
+      out(
+        [
+          u.steamId,
+          iso(u.admittedAt),
+          iso(u.lastSeen),
+          status,
+          `${u.devices.length}${names ? ` (${names})` : ''}`,
+        ].join('\t'),
+      );
+    }
+    return 0;
+  }
+  if ((command === 'block' || command === 'unblock') && steamId !== undefined && rest.length === 0) {
+    if (!STEAM_ID_RE.test(steamId)) {
+      err('SteamID: 17 Ziffern, beginnt mit 7656');
+      return 2;
+    }
+    if (command === 'block') {
+      const r = store.block(steamId);
+      if (!r) {
+        err('Kein Nutzer mit dieser SteamID');
+        return 1;
+      }
+      err(`Nutzer gesperrt, ${r.devices} Gerät(e) widerrufen`);
+      return 0;
+    }
+    if (!store.unblock(steamId)) {
+      err('Kein gesperrter Nutzer mit dieser SteamID');
+      return 1;
+    }
+    err('Sperre aufgehoben; frühere Geräte bleiben widerrufen, eine neue Anmeldung braucht keinen Beitrittscode');
+    return 0;
+  }
+  err(USAGE);
+  return 2;
+}
+
+/** `node dist/main.js user …` gegen den Datenordner `RC_DATA_DIR` (Prüfungen wie `token …`) */
+export function userCommand(
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  out: (line: string) => void,
+  err: (line: string) => void,
+  uid: number | undefined = process.getuid?.(),
+): number {
+  return withDataDb(env, err, uid, (db) => runUserCli(args, createUserStore(db), out, err));
+}

@@ -80,9 +80,30 @@ export interface AppTracker {
   regroup(playerId: string, group: string): BmTrackOutcome;
 }
 
+/** Team des Haupt-Accounts auf dem aktiven Server, nur lesend (RCP-0052, Bot als Teilnehmer am Companion-Server) */
+export interface AppTeam {
+  /**
+   * Letzter Stand von `getTeamInfo`/`teamChanged` (`teamTick`), wenn er zum aktiven Server gehört; `steamId` ist der
+   * Account der Verbindung, über die er kam (Haupt-Account). Ohne Stand `undefined`. Der Stand bleibt nach einem
+   * Abbruch der Verbindung stehen, bis der nächste kommt oder der Server gewechselt wird: das Alter sagt `at`.
+   */
+  current():
+    | {
+        relayId: string;
+        serverName: string;
+        steamId: string;
+        at: number;
+        leader: string;
+        members: { steamId: string; name: string }[];
+      }
+    | undefined;
+}
+
 export interface App {
   /** Tracker ohne Chat (RCP-0051, API des Servers) */
   readonly tracker: AppTracker;
+  /** Team des Haupt-Accounts (RCP-0052) */
+  readonly team: AppTeam;
   start(): Promise<void>;
   stop(): Promise<void>;
   /** Prüft die Abläufe der Kopplungen (Erinnerung, Ablauf); `main.ts` ruft sie alle 10 min auf */
@@ -883,8 +904,18 @@ export function createApp(opts: AppOptions): App {
     for (const send of messages) await send();
   }
 
+  const appTeam: AppTeam = {
+    current() {
+      const server = servers.active();
+      const stand = team.current();
+      if (!server || !stand?.steamId || stand.relayId !== server.relayId) return undefined;
+      return { ...stand, serverName: server.name, steamId: stand.steamId };
+    },
+  };
+
   return {
     tracker,
+    team: appTeam,
     async start() {
       startedAt = now();
       await chat.connect();

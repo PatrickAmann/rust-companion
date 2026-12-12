@@ -1,11 +1,13 @@
 // Geräte-Token der API (RCP-0051): anlegen, auflisten, widerrufen, prüfen. Gespeichert wird nur der SHA-256 des
 // Tokens; das Token selbst steht nur einmal in der Ausgabe von `token add`, nie im Log und nie in der Datenbank.
+// RCP-0052: Geräte per Steam angemeldeter Nutzer stehen in derselben Tabelle mit `user_id`; `token add|list|revoke`
+// betrifft nur Token von der Kommandozeile (ohne Nutzer), Geräte der Nutzer verwaltet `users.ts`.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { openDb, type Db } from '@rust-companion/core/db/index.js';
-import { apiTokens } from '@rust-companion/core/db/schema.js';
+import { apiTokens, apiUsers } from '@rust-companion/core/db/schema.js';
 
 /** Name eines Geräte-Tokens: steht im Log, deshalb nur einfache Zeichen */
 export const TOKEN_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
@@ -21,26 +23,38 @@ export interface TokenInfo {
 }
 
 export interface TokenStore {
-  /** Legt ein Token an; liefert es genau hier im Klartext */
+  /** Legt ein Token der Kommandozeile an; liefert es genau hier im Klartext */
   add(name: string): { ok: true; token: string } | { ok: false; text: string };
+  /** Token der Kommandozeile (ohne Nutzer) */
   list(): TokenInfo[];
-  /** Widerruft das nicht widerrufene Token dieses Namens */
+  /** Widerruft das nicht widerrufene Token der Kommandozeile dieses Namens */
   revoke(name: string): boolean;
+  /** Legt ein Geräte-Token für einen Nutzer an (RCP-0052); liefert es genau hier im Klartext */
+  issue(userId: number, name: string): { id: number; token: string };
   /**
    * Prüft ein vorgelegtes Token gegen alle nicht widerrufenen, immer mit derselben Arbeit (Hash, Vergleich in
    * konstanter Zeit mit jedem gespeicherten Hash, kein frühes Ende). Liefert den Namen oder `undefined`.
+   * `userId` ist der Nutzer des Geräts (RCP-0052), `null` bei Token der Kommandozeile; Geräte gesperrter Nutzer gelten nie.
    */
-  verify(presented: string): { id: number; name: string } | undefined;
+  verify(presented: string): { id: number; name: string; userId: number | null } | undefined;
   /** Schreibt vorgemerkte „zuletzt benutzt“ sofort (sonst kurz nach der Anfrage, außerhalb des Anfragepfads) */
   flushUsage(): void;
 }
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest();
 
+/** Neues Geräte-Token: `rc_` plus 32 Zufallsbytes (base64url) und sein gespeicherter Hash (hex) */
+export function newToken(): { token: string; hash: string } {
+  const token = TOKEN_PREFIX + randomBytes(32).toString('base64url');
+  return { token, hash: sha256(token).toString('hex') };
+}
+
 export function createTokenStore(db: Db, now: () => number = Date.now): TokenStore {
   const lastTouch = new Map<number, number>();
   /** vorgemerkte „zuletzt benutzt“ je Token-ID */
   const pending = new Map<number, number>();
+  /** Nutzer je vorgemerktem Token (RCP-0052: „zuletzt gesehen“ des Nutzers geht mit) */
+  const pendingUser = new Map<number, number>();
   let scheduled = false;
 
   /**
@@ -58,7 +72,10 @@ export function createTokenStore(db: Db, now: () => number = Date.now): TokenSto
       client.pragma('busy_timeout = 0');
       for (const [id, t] of [...pending]) {
         db.update(apiTokens).set({ lastUsed: t }).where(eq(apiTokens.id, id)).run();
+        const userId = pendingUser.get(id);
+        if (userId !== undefined) db.update(apiUsers).set({ lastSeen: t }).where(eq(apiUsers.id, userId)).run();
         pending.delete(id);
+        pendingUser.delete(id);
         lastTouch.set(id, t);
       }
     } catch {
@@ -71,21 +88,38 @@ export function createTokenStore(db: Db, now: () => number = Date.now): TokenSto
       }
     }
   }
-  const active = () => db.select().from(apiTokens).where(isNull(apiTokens.revokedAt)).orderBy(asc(apiTokens.id)).all();
+  /** nicht widerrufene Token; die Geräte gesperrter Nutzer zählen nicht (sie sind beim Sperren ohnehin widerrufen) */
+  const active = () =>
+    db
+      .select({ id: apiTokens.id, name: apiTokens.name, hash: apiTokens.hash, userId: apiTokens.userId })
+      .from(apiTokens)
+      .leftJoin(apiUsers, eq(apiUsers.id, apiTokens.userId))
+      .where(and(isNull(apiTokens.revokedAt), isNull(apiUsers.blockedAt)))
+      .orderBy(asc(apiTokens.id))
+      .all();
+  const cliOnly = isNull(apiTokens.userId);
 
   return {
     add(name) {
       if (!TOKEN_NAME_RE.test(name)) {
         return { ok: false, text: 'Name: 1 bis 32 Zeichen aus Buchstaben, Ziffern, „.“, „_“ und „-“' };
       }
-      if (active().some((t) => t.name === name)) {
+      if (active().some((t) => t.userId === null && t.name === name)) {
         return { ok: false, text: `Ein Token mit dem Namen „${name}“ gibt es schon (vorher widerrufen)` };
       }
-      const token = TOKEN_PREFIX + randomBytes(32).toString('base64url');
-      db.insert(apiTokens)
-        .values({ name, hash: sha256(token).toString('hex'), createdAt: now() })
-        .run();
+      const { token, hash } = newToken();
+      db.insert(apiTokens).values({ name, hash, createdAt: now() }).run();
       return { ok: true, token };
+    },
+
+    issue(userId, name) {
+      const { token, hash } = newToken();
+      const row = db
+        .insert(apiTokens)
+        .values({ name, hash, createdAt: now(), userId })
+        .returning({ id: apiTokens.id })
+        .get();
+      return { id: row.id, token };
     },
 
     list() {
@@ -97,6 +131,7 @@ export function createTokenStore(db: Db, now: () => number = Date.now): TokenSto
           revokedAt: apiTokens.revokedAt,
         })
         .from(apiTokens)
+        .where(cliOnly)
         .orderBy(asc(apiTokens.id))
         .all();
     },
@@ -105,7 +140,7 @@ export function createTokenStore(db: Db, now: () => number = Date.now): TokenSto
       const done = db
         .update(apiTokens)
         .set({ revokedAt: now() })
-        .where(and(eq(apiTokens.name, name), isNull(apiTokens.revokedAt)))
+        .where(and(eq(apiTokens.name, name), isNull(apiTokens.revokedAt), cliOnly))
         .run();
       return done.changes > 0;
     },
@@ -113,17 +148,18 @@ export function createTokenStore(db: Db, now: () => number = Date.now): TokenSto
     verify(presented) {
       // jede Anfrage liest die Tabelle neu: ein Widerruf von der Kommandozeile gilt ab der nächsten Anfrage
       const digest = sha256(presented);
-      let found: { id: number; name: string } | undefined;
+      let found: { id: number; name: string; userId: number | null } | undefined;
       for (const row of active()) {
         const stored = Buffer.from(row.hash, 'hex');
         const same = stored.length === digest.length && timingSafeEqual(stored, digest);
-        if (same && !found) found = { id: row.id, name: row.name };
+        if (same && !found) found = { id: row.id, name: row.name, userId: row.userId };
       }
       if (found) {
         const t = now();
         const last = lastTouch.get(found.id);
         if (last === undefined || t - last >= TOUCH_MS || t < last) {
           pending.set(found.id, t);
+          if (found.userId !== null) pendingUser.set(found.id, found.userId);
           if (!scheduled) {
             scheduled = true;
             setTimeout(flushUsage, 0).unref();
@@ -205,6 +241,19 @@ export function tokenCommand(
   /** Benutzer-ID des Aufrufers (Tests); Standard `process.getuid()` */
   uid: number | undefined = process.getuid?.(),
 ): number {
+  return withDataDb(env, err, uid, (db) => runTokenCli(args, createTokenStore(db), out, err));
+}
+
+/**
+ * Öffnet die Datenbank im Datenordner `RC_DATA_DIR` für eine Kommandozeile (`token …`, `user …`) mit denselben
+ * Prüfungen (Besitzer, als root nichts anlegen) und ruft `run`. Liefert den Exit-Code.
+ */
+export function withDataDb(
+  env: NodeJS.ProcessEnv,
+  err: (line: string) => void,
+  uid: number | undefined,
+  run: (db: Db) => number,
+): number {
   const dataDir = env.RC_DATA_DIR?.trim();
   if (!dataDir) {
     err('Konfigurationsfehler: RC_DATA_DIR fehlt (Datenordner mit rust-companion.sqlite)');
@@ -247,7 +296,7 @@ export function tokenCommand(
     return 1;
   }
   try {
-    return runTokenCli(args, createTokenStore(db), out, err);
+    return run(db);
   } catch (e) {
     err(`Datenbank nicht nutzbar (${codeOf(e)}); später erneut versuchen`);
     return 1;
