@@ -20,13 +20,19 @@ export interface ApiLimits {
   responseBytes: number;
   /** Länge von Pfad und Abfrage */
   urlBytes: number;
-  /** Anfragen je Adresse (vor der Prüfung des Tokens): Vorrat und Nachschub je Sekunde */
+  /**
+   * Anfragen ohne gültiges Token je Adresse: Vorrat und Nachschub je Sekunde. Gültige Token belasten den Eimer nie und
+   * werden von ihm nie gebremst (hinter dem Reverse-Proxy haben alle dieselbe Adresse).
+   */
   perAddress: { burst: number; perSec: number };
   /** Anfragen je Geräte-Token */
   perToken: { burst: number; perSec: number };
   /** schreibende Anfragen je Geräte-Token (zusätzlich) */
   writesPerToken: { burst: number; perSec: number };
-  /** Zeit für die Kopfzeilen, für die ganze Anfrage, Leerlauf einer Verbindung */
+  /**
+   * Zeit für die Kopfzeilen, für das Empfangen der ganzen Anfrage, Leerlauf einer Verbindung. Der Leerlauf deckt auch
+   * die Bearbeitung ab (Tracken per ID fragt Battlemetrics mit 15 s Frist) und muss deshalb länger sein.
+   */
   headersTimeoutMs: number;
   requestTimeoutMs: number;
   idleMs: number;
@@ -45,7 +51,7 @@ export const DEFAULT_LIMITS: ApiLimits = {
   writesPerToken: { burst: 10, perSec: 1 / 6 },
   headersTimeoutMs: 5_000,
   requestTimeoutMs: 10_000,
-  idleMs: 10_000,
+  idleMs: 30_000,
   maxConnections: 64,
   trackedMax: 500,
   sectionsMax: 5000,
@@ -128,6 +134,12 @@ export function createApiServer(opts: {
   const writesByToken = buckets(limits.writesPerToken, now);
   let rejected = 0;
   let rejectedLogged = -Infinity;
+  /** Anfragen, deren Rumpf ganz gelesen wurde */
+  const consumed = new WeakSet<http.IncomingMessage>();
+  /** Hat die Anfrage einen Rumpf, der nicht (ganz) gelesen wurde? Dann schließt die Verbindung nach der Antwort. */
+  const unread = (req: http.IncomingMessage) =>
+    !consumed.has(req) &&
+    (req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) > 0);
 
   function send(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
     let text = JSON.stringify(body);
@@ -142,6 +154,7 @@ export function createApiServer(opts: {
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
       ...headers,
+      ...(unread(res.req) && { Connection: 'close' }),
     });
     res.end(text);
   }
@@ -172,6 +185,7 @@ export function createApiServer(opts: {
       req.on('end', () => {
         if (done) return;
         done = true;
+        consumed.add(req);
         let value: unknown;
         try {
           value = JSON.parse(Buffer.concat(parts).toString('utf8'));
@@ -331,19 +345,18 @@ export function createApiServer(opts: {
   const seconds = (ms: number) => String(Math.max(1, Math.ceil(ms / 1000)));
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    // Rumpf, der nicht gelesen wird: nach der Antwort die Verbindung schließen
-    const close = { Connection: 'close' };
+    // Rumpf, der nicht gelesen wurde: `send` schließt die Verbindung nach der Antwort (`unread`)
     try {
-      if ((req.url ?? '').length > limits.urlBytes) throw new HttpError(414, 'uri_too_long', 'Adresse zu lang', close);
-      const wait = byAddress.take(req.socket.remoteAddress ?? '');
-      if (wait) {
-        throw new HttpError(429, 'rate_limited', 'zu viele Anfragen', { 'Retry-After': seconds(wait), ...close });
-      }
-      // immer dieselbe Arbeit: ohne Kopfzeile wird ein leeres Token geprüft
+      if ((req.url ?? '').length > limits.urlBytes) throw new HttpError(414, 'uri_too_long', 'Adresse zu lang');
+      // erst das Token: gültige Token laufen nur über ihren eigenen Eimer, nie über den der Adresse. Immer dieselbe
+      // Arbeit: ohne Kopfzeile wird ein leeres Token geprüft.
       const header = req.headers.authorization ?? '';
       const presented = /^Bearer +(\S+)$/i.exec(header)?.[1] ?? '';
       const who = tokens.verify(presented);
       if (!who) {
+        // nur Anfragen ohne gültiges Token belasten den Eimer der Adresse
+        const wait = byAddress.take(req.socket.remoteAddress ?? '');
+        if (wait) throw new HttpError(429, 'rate_limited', 'zu viele Anfragen', { 'Retry-After': seconds(wait) });
         rejected += 1;
         const t = now();
         if (t - rejectedLogged >= 60_000) {
@@ -351,20 +364,17 @@ export function createApiServer(opts: {
           rejected = 0;
           rejectedLogged = t;
         }
-        return send(res, 401, UNAUTHORIZED, { 'WWW-Authenticate': 'Bearer', ...close });
+        return send(res, 401, UNAUTHORIZED, { 'WWW-Authenticate': 'Bearer' });
       }
       const tokenWait = byToken.take(who.name);
       if (tokenWait) {
-        throw new HttpError(429, 'rate_limited', 'zu viele Anfragen', { 'Retry-After': seconds(tokenWait), ...close });
+        throw new HttpError(429, 'rate_limited', 'zu viele Anfragen', { 'Retry-After': seconds(tokenWait) });
       }
       await route(req, res, who.name);
     } catch (e) {
-      if (e instanceof HttpError) {
-        const keep = e.status === 413 || e.status === 415 || e.status === 405 ? close : {};
-        return send(res, e.status, { error: e.code, text: e.text }, { ...keep, ...e.headers });
-      }
+      if (e instanceof HttpError) return send(res, e.status, { error: e.code, text: e.text }, e.headers);
       log('api', `Anfrage fehlgeschlagen: ${e instanceof Error ? e.name : 'Fehler'}`);
-      send(res, 500, { error: 'internal', text: 'interner Fehler' }, close);
+      send(res, 500, { error: 'internal', text: 'interner Fehler' });
     }
   }
 

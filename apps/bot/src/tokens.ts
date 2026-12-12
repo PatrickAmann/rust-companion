@@ -31,12 +31,46 @@ export interface TokenStore {
    * konstanter Zeit mit jedem gespeicherten Hash, kein frühes Ende). Liefert den Namen oder `undefined`.
    */
   verify(presented: string): { id: number; name: string } | undefined;
+  /** Schreibt vorgemerkte „zuletzt benutzt“ sofort (sonst kurz nach der Anfrage, außerhalb des Anfragepfads) */
+  flushUsage(): void;
 }
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest();
 
 export function createTokenStore(db: Db, now: () => number = Date.now): TokenStore {
   const lastTouch = new Map<number, number>();
+  /** vorgemerkte „zuletzt benutzt“ je Token-ID */
+  const pending = new Map<number, number>();
+  let scheduled = false;
+
+  /**
+   * Schreibt `last_used` außerhalb des Anfragepfads und ohne auf eine Schreibsperre zu warten (`busy_timeout` 0 nur
+   * für diese Anweisung): hält gerade ein anderer Prozess (die Kommandozeile) die Sperre, bleibt der Wert vorgemerkt
+   * und geht beim nächsten Mal mit. Fehler blockieren nie eine Antwort und führen nie zu 500.
+   */
+  function flushUsage(): void {
+    scheduled = false;
+    if (pending.size === 0) return;
+    const client = db.$client;
+    let before: unknown;
+    try {
+      before = client.pragma('busy_timeout', { simple: true });
+      client.pragma('busy_timeout = 0');
+      for (const [id, t] of [...pending]) {
+        db.update(apiTokens).set({ lastUsed: t }).where(eq(apiTokens.id, id)).run();
+        pending.delete(id);
+        lastTouch.set(id, t);
+      }
+    } catch {
+      // gesperrt oder geschlossen: beim nächsten Mal
+    } finally {
+      try {
+        if (typeof before === 'number') client.pragma(`busy_timeout = ${before}`);
+      } catch {
+        // Datenbank geschlossen
+      }
+    }
+  }
   const active = () => db.select().from(apiTokens).where(isNull(apiTokens.revokedAt)).orderBy(asc(apiTokens.id)).all();
 
   return {
@@ -89,12 +123,17 @@ export function createTokenStore(db: Db, now: () => number = Date.now): TokenSto
         const t = now();
         const last = lastTouch.get(found.id);
         if (last === undefined || t - last >= TOUCH_MS || t < last) {
-          lastTouch.set(found.id, t);
-          db.update(apiTokens).set({ lastUsed: t }).where(eq(apiTokens.id, found.id)).run();
+          pending.set(found.id, t);
+          if (!scheduled) {
+            scheduled = true;
+            setTimeout(flushUsage, 0).unref();
+          }
         }
       }
       return found;
     },
+
+    flushUsage,
   };
 }
 
@@ -163,31 +202,62 @@ export function tokenCommand(
   env: NodeJS.ProcessEnv,
   out: (line: string) => void,
   err: (line: string) => void,
+  /** Benutzer-ID des Aufrufers (Tests); Standard `process.getuid()` */
+  uid: number | undefined = process.getuid?.(),
 ): number {
   const dataDir = env.RC_DATA_DIR?.trim();
   if (!dataDir) {
     err('Konfigurationsfehler: RC_DATA_DIR fehlt (Datenordner mit rust-companion.sqlite)');
     return 2;
   }
+  const asOwner = 'bitte als Besitzer des Datenordners ausführen (z. B. sudo -u rust-companion …)';
+  let owner: number | undefined;
+  try {
+    owner = statSync(dataDir).uid;
+  } catch (e) {
+    if ((e as { code?: unknown }).code !== 'ENOENT') {
+      err(`Konfigurationsfehler: RC_DATA_DIR "${dataDir}" ist nicht lesbar (${codeOf(e)})`);
+      return 2;
+    }
+  }
+  // als root keinen Datenordner und keine Datenbank anlegen: der Dienst-Benutzer könnte sie nicht öffnen
+  if (owner === undefined && uid === 0) {
+    err(
+      `Konfigurationsfehler: RC_DATA_DIR "${dataDir}" fehlt; als root wird er nicht angelegt. Dienst einmal starten oder ${asOwner}`,
+    );
+    return 2;
+  }
+  // als anderer Benutzer (etwa root) angelegte Dateien der Datenbank könnte der Dienst nicht mehr öffnen
+  if (owner !== undefined && uid !== undefined && owner !== uid) {
+    err(`Konfigurationsfehler: RC_DATA_DIR "${dataDir}" gehört einem anderen Benutzer; ${asOwner}`);
+    return 2;
+  }
   try {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     chmodSync(dataDir, 0o700);
   } catch (e) {
-    err(`Konfigurationsfehler: RC_DATA_DIR "${dataDir}" ist nicht nutzbar: ${(e as Error).message}`);
+    err(`Konfigurationsfehler: RC_DATA_DIR "${dataDir}" ist nicht nutzbar (${codeOf(e)})`);
     return 2;
   }
-  // als anderer Benutzer (etwa root) angelegte Dateien der Datenbank könnte der Dienst nicht mehr öffnen
-  const uid = process.getuid?.();
-  if (uid !== undefined && statSync(dataDir).uid !== uid) {
-    err(
-      `Konfigurationsfehler: RC_DATA_DIR "${dataDir}" gehört einem anderen Benutzer; bitte als dessen Besitzer ausführen (z. B. sudo -u rust-companion …)`,
-    );
-    return 2;
+  let db: Db;
+  try {
+    db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
+  } catch (e) {
+    err(`Datenbank nicht nutzbar (${codeOf(e)}); später erneut versuchen`);
+    return 1;
   }
-  const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
   try {
     return runTokenCli(args, createTokenStore(db), out, err);
+  } catch (e) {
+    err(`Datenbank nicht nutzbar (${codeOf(e)}); später erneut versuchen`);
+    return 1;
   } finally {
     db.$client.close();
   }
+}
+
+/** Kurze Fehlerart ohne Meldungstext (Pfade, Inhalte) */
+function codeOf(e: unknown): string {
+  const code = (e as { code?: unknown }).code;
+  return typeof code === 'string' ? code : e instanceof Error ? e.name : 'Fehler';
 }

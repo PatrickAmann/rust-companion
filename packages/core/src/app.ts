@@ -8,7 +8,7 @@ import { cardModes, fitCards, lineField } from './cards.js';
 import { helpCards, helpText } from './help.js';
 import type { Battlemetrics } from './battlemetrics/ports.js';
 import { createBm, type BmTrackedState, type BmTrackOutcome } from './bm.js';
-import { createBmHistory, type BmSection } from './bmhistory.js';
+import { CONFIRM_MS, createBmHistory, type BmSection } from './bmhistory.js';
 import { channelRoles, accounts, serverPlayers } from './db/schema.js';
 import { createInfo } from './info.js';
 import { createPlayers } from './players.js';
@@ -50,6 +50,12 @@ export interface AppOptions {
   timeZone?: string;
   /** bekommt fertige Zeilen `<ISO-Zeitstempel> <bereich>: <text>` */
   log?: (line: string) => void;
+  /**
+   * Betrieb ohne Chat (RCP-0051, Server ohne Piscord): `channelFor` liefert nie einen Kanal, also sendet, bearbeitet
+   * und löscht kein Modul Nachrichten in Kanälen und keines fasst gemerkte Nachrichten an; gemerkte Kanalzuordnungen
+   * bleiben stehen. Erinnerungen vor dem Ablauf einer Kopplung gelten nicht als zugestellt. Standard: aus.
+   */
+  withoutChat?: boolean;
 }
 
 /** Zugriff auf Tracker und Verlauf ohne Chat, für die API des Servers (RCP-0051) */
@@ -183,7 +189,8 @@ export function createApp(opts: AppOptions): App {
   });
 
   // Verlauf der getrackten Spieler bei jedem erfolgreichen Abruf (RCP-0051, gleiche Fassung wie die Desktop-App)
-  const history = opts.bm ? createBmHistory({ db, now }) : undefined;
+  // dauerhaft laufend: nach einer langen Pause gilt die neue Zeit, sobald Abrufe sie einen Tag lang bestätigen
+  const history = opts.bm ? createBmHistory({ db, now, confirmMs: CONFIRM_MS }) : undefined;
   const battlemetrics = createBm({
     db,
     bm: opts.bm,
@@ -632,6 +639,7 @@ export function createApp(opts: AppOptions): App {
   }
 
   function channelFor(role: ChannelRole): number | undefined {
+    if (opts.withoutChat) return undefined;
     const row = db.select().from(channelRoles).where(eq(channelRoles.role, role)).get();
     const channels = chat.channels();
     if (row && (!welcomed || channels.some((c) => c.id === row.channelId))) return row.channelId;
@@ -858,7 +866,7 @@ export function createApp(opts: AppOptions): App {
             `Deine Rust+-Kopplung (${account.steamName}) ist abgelaufen. Mit \`!rust link\` koppelst du neu.`,
           ).catch(failed('Ablauf-DM')),
         );
-      } else if (account.expiresAt - t <= REMINDER_MS && !account.reminded) {
+      } else if (account.expiresAt - t <= REMINDER_MS && !account.reminded && !opts.withoutChat) {
         messages.push(async () => {
           try {
             await sendDm(

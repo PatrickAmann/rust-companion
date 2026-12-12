@@ -16,6 +16,11 @@ export const KEEP_DAYS = 90;
  */
 export const PLAUSIBLE_MS = 7 * 24 * 3_600_000;
 const DAY = 24 * 3_600_000;
+/**
+ * Standard des Bots für `confirmMs`: so lange müssen erfolgreiche Abrufe jenseits der glaubwürdigen Zeit ohne
+ * Rücksprung weiterlaufen, bis sie gilt (RCP-0051, Nacharbeit)
+ */
+export const CONFIRM_MS = 24 * 3_600_000;
 
 export interface BmSection {
   online: boolean;
@@ -40,8 +45,18 @@ export interface BmHistory {
   sections(playerId: string, bmId: string, from: number, max: number): { sections: BmSection[]; truncated: boolean };
 }
 
-export function createBmHistory(opts: { db: Db; now: () => number }): BmHistory {
-  const { db, now } = opts;
+export function createBmHistory(opts: {
+  db: Db;
+  now: () => number;
+  /**
+   * Läuft der Prozess dauerhaft (Bot), bliebe `plausible` nach einer Pause über `PLAUSIBLE_MS` bis zum Neustart falsch
+   * und die Aufbewahrung liefe nie. Mit `confirmMs` gilt eine neue Zeit, sobald erfolgreiche Abrufe so lange ohne
+   * Rücksprung jenseits der bekannten Zeit weitergelaufen sind. Ohne Angabe (Desktop-App, die oft neu startet und
+   * dabei die Zeit aus `bm_observed` übernimmt) nie: dort schützt der Lauf vor jeder vorgestellten Uhr.
+   */
+  confirmMs?: number;
+}): BmHistory {
+  const { db, now, confirmMs } = opts;
   let lastPrune = -Infinity;
   /** Letzte Zeit, der das Modul traut: größtes Ende einer Beobachtung, danach in Schritten bis `PLAUSIBLE_MS` */
   let trusted: number | null =
@@ -49,6 +64,26 @@ export function createBmHistory(opts: { db: Db; now: () => number }): BmHistory 
       .select({ end: sql<number | null>`max(${bmObserved.end})` })
       .from(bmObserved)
       .get()?.end ?? null;
+
+  /** Erster erfolgreicher Abruf jenseits von `trusted + PLAUSIBLE_MS` (Kandidat für eine neue bekannte Zeit) */
+  let candidate: number | undefined;
+  /**
+   * Bestätigt eine neue Zeit nach erfolgreichen Abrufen (nur mit `confirmMs`). Ein Sprung der Uhr, der vor Ablauf
+   * berichtigt wird, löscht so nichts; ein Neustart übernähme die neue Zeit ohnehin sofort (größtes Ende in
+   * `bm_observed`).
+   */
+  function confirm(at: number): void {
+    if (confirmMs === undefined) return;
+    if (trusted === null || at <= trusted + PLAUSIBLE_MS) {
+      candidate = undefined;
+      return;
+    }
+    if (candidate === undefined || at < candidate) candidate = at;
+    else if (at - candidate >= confirmMs) {
+      trusted = at;
+      candidate = undefined;
+    }
+  }
 
   function plausible(t: number): boolean {
     if (trusted !== null && t > trusted + PLAUSIBLE_MS) return false;
@@ -101,6 +136,7 @@ export function createBmHistory(opts: { db: Db; now: () => number }): BmHistory 
           tx.insert(bmObserved).values({ bmId: s.bmId, bmPlayerId: id, online, start, end: s.at }).run();
         }
       });
+      confirm(s.at);
     },
 
     prune() {

@@ -715,12 +715,14 @@ describe('RCP-0051 B: Zugang und Grenzen', () => {
   it('[AK B] Grenzen: Anfragen je Adresse, je Token, Änderungen je Token (429 mit Retry-After)', async () => {
     const env = boot();
     const a = await api(env, { limits: { perAddress: { burst: 3, perSec: 1 } } });
+    // Nacharbeit nach Review: nur Anfragen ohne gültiges Token belasten und bremsen den Eimer der Adresse
     for (let i = 0; i < 3; i++) expect((await a.call('GET', '/api/v1/info', { auth: null })).status).toBe(401);
-    const blocked = await a.call('GET', '/api/v1/info');
+    const blocked = await a.call('GET', '/api/v1/info', { auth: null });
     expect(blocked.status).toBe(429);
     expect(blocked.res.headers.get('retry-after')).toBe('1');
-    env.time.t += 1000;
     expect((await a.call('GET', '/api/v1/info')).status).toBe(200);
+    env.time.t += 1000;
+    expect((await a.call('GET', '/api/v1/info', { auth: null })).status).toBe(401);
 
     const b = await api(boot(), { limits: { perToken: { burst: 2, perSec: 0.5 } } });
     expect((await b.call('GET', '/api/v1/info')).status).toBe(200);
@@ -788,6 +790,7 @@ describe('RCP-0051 C: Geräte-Token', () => {
     expect(JSON.stringify(rows)).not.toContain(token);
     expect(rows[0]!.hash).toMatch(/^[0-9a-f]{64}$/);
     expect(store.verify(token)).toMatchObject({ name: 'laptop' });
+    store.flushUsage();
     expect(env.db.select().from(apiTokens).get()!.lastUsed).toBe(T0);
     // doppelter Name, falscher Name, falscher Aufruf
     expect(

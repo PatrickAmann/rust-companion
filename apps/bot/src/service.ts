@@ -70,6 +70,8 @@ const app = createApp({
   a2s: new UdpA2s(),
   renderMap,
   version,
+  // ohne Piscord: kein Modul sendet oder fasst gemerkte Nachrichten an (gemerkte Zuordnungen bleiben)
+  withoutChat: !withChat,
 });
 const tickTimer = setInterval(() => {
   app.tick().catch((e: unknown) => log('app', `Prüfung der Kopplungen fehlgeschlagen: ${String(e)}`));
