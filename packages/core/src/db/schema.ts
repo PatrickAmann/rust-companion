@@ -404,3 +404,17 @@ export const fightAssignments = sqliteTable(
   },
   (t) => [index('fight_assignments_relay_idx').on(t.relayId, t.opponent)],
 );
+
+/**
+ * Geräte-Token der API des Servers (RCP-0051, Bot): nur der SHA-256 des Tokens (hex), nie das Token selbst.
+ * Widerrufene Token bleiben mit `revokedAt` stehen; Namen sind unter den nicht widerrufenen eindeutig.
+ */
+export const apiTokens = sqliteTable('api_tokens', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  hash: text('hash').notNull().unique(),
+  /** ms seit Epoche */
+  createdAt: integer('created_at').notNull(),
+  lastUsed: integer('last_used'),
+  revokedAt: integer('revoked_at'),
+});

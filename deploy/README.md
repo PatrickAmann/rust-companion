@@ -1,6 +1,6 @@
 # Installing rust-companion on a Piscord host
 
-rust-companion runs as one systemd service per Piscord instance, `rust-companion@<instance>`, next to `piscord@<instance>`. It only connects outward to Piscord (on the same host e.g. `ws://127.0.0.1:<port>/ws`).
+rust-companion runs as one systemd service per Piscord instance, `rust-companion@<instance>`, next to `piscord@<instance>`. By default it only connects outward to Piscord (on the same host e.g. `ws://127.0.0.1:<port>/ws`). Optionally it also serves a small HTTP API for the desktop app (the "companion server", see [Companion server API](#companion-server-api-optional)); it can then also run without Piscord.
 
 It is shipped as a release tarball on [GitHub Releases](https://github.com/PatrickAmann/rust-companion/releases). The host needs no pnpm, git or build tools.
 
@@ -102,12 +102,15 @@ Run the installer again (`install.sh` or `install.sh --version <x.y.z>`). It rep
 
 ## Configuration
 
-| Variable         | Meaning                                                              |
-| ---------------- | -------------------------------------------------------------------- |
-| `RC_PISCORD_URL` | WebSocket URL of the Piscord instance (required)                     |
-| `RC_DATA_DIR`    | data directory with `bot.key` and `rust-companion.sqlite` (required) |
-| `RC_BOT_CODE`    | bot code for the first start only                                    |
-| `RC_BM_TOKEN`    | Battlemetrics API token; enables the Battlemetrics module (optional) |
+| Variable         | Meaning                                                                                            |
+| ---------------- | -------------------------------------------------------------------------------------------------- |
+| `RC_PISCORD_URL` | WebSocket URL of the Piscord instance; without it the service runs without chat (needs the API)    |
+| `RC_DATA_DIR`    | data directory with `bot.key` and `rust-companion.sqlite` (required)                               |
+| `RC_BOT_CODE`    | bot code for the first start only                                                                  |
+| `RC_BM_TOKEN`    | Battlemetrics API token; enables the Battlemetrics module (optional)                               |
+| `RC_API_LISTEN`  | `<host>:<port>` for the companion server API, e.g. `127.0.0.1:8787` (optional, default: no listen) |
+
+At least one of `RC_PISCORD_URL` and `RC_API_LISTEN` is required; with neither, the service exits with code 2 (it would have nothing to do).
 
 `RC_BM_TOKEN` is a Battlemetrics API token (create it under "Developers" in your Battlemetrics account; no RCON or organization permissions needed). Without it the module is off and the bot behaves as before. Keep it in the env file only; the bot never logs it.
 
@@ -128,3 +131,65 @@ Members link their Rust+ account themselves: `!rust link` in a channel the bot c
 ## Assigning channels
 
 The bot does not create channels. Create channels in Piscord (e.g. `rust-info`, `rust-alarme`, `rust-events`, `rust-geraete`, `rust-team`); for private channels add the bot to the access list, otherwise it cannot see them. Channels named `rust-<role>` are used automatically. Alternatively an admin or moderator writes `!rust setup <role> [<role> ...]` in the desired channel (roles `info`, `alarme`, `events`, `geraete`, `team`); `!rust setup` without a role shows the assignment. The bot reports missing roles once at start in the first text channel.
+
+## Companion server API (optional)
+
+With `RC_API_LISTEN` the service serves a JSON API for the desktop app: the tracked players (the same list as `!rust tracked`), their online/offline history, and tracking, untracking and regrouping. Without the variable nothing listens, exactly as before. The service records the history of tracked players on every successful Battlemetrics poll (every 60 s, needs `RC_BM_TOKEN`), whether or not the API is on; it keeps 90 days.
+
+- Listen on loopback only (`127.0.0.1:<port>` or `[::1]:<port>`) and put a reverse proxy in front that does TLS. The service speaks plain HTTP and never redirects; there is no CORS (the app calls it from its main process, not from a browser).
+- Every request needs `Authorization: Bearer <device token>`. Missing, wrong and revoked tokens get the same `401`.
+- Limits: 120 requests per minute per client address (burst 120), 60 per minute per device token (burst 60), additionally 10 changes per minute per token; `429` with `Retry-After` above that. Request body at most 4 KiB (`application/json` only), headers 8 KiB, 5 s for the headers and 10 s for the whole request, idle connections close after 10 s, at most 64 connections. Behind a reverse proxy every request comes from the proxy's address, so the per-address limit applies to all clients together; limit per client at the proxy if needed.
+- The API never returns Rust+ tokens, player tokens, push credentials, the Battlemetrics token or SteamIDs. Changes are logged with the name of the device token (`api: <name>: getrackt <BM player ID> …`), never with the token. Rejected requests are only counted in the log (at most one line per minute), without addresses.
+- If the port is in use, the service logs `api: Lauschen auf … fehlgeschlagen (EADDRINUSE), beende` and exits with 1 (systemd retries).
+
+Endpoints (all under `/api/v1`, JSON): `GET /info`, `GET /tracker`, `GET /tracker/<bmPlayerId>/history?from=<ms>`, `POST /tracker` (`{"ref": "<BM ID, BM URL or name>", "group": "<optional>"}`; a plain number is always a Battlemetrics player ID), `DELETE /tracker/<bmPlayerId>`, `PATCH /tracker/<bmPlayerId>` (`{"group": "<name or empty>"}`). The exact response shapes are in `docs/specs/RCP-0051-companion-server-tracker.md`.
+
+Linking Rust+ accounts (`!rust link`) and assigning the Battlemetrics server (`!rust bm`) still happen in Piscord only. A server that never was connected to Piscord therefore has no active Rust server yet; it runs and the API answers, and `GET /api/v1/info` lists what is missing (`missing`: `rustServer`, `battlemetrics`, `bmServer`).
+
+### Device tokens
+
+Tokens are managed on the host with the same program, against the data directory, without Piscord and without starting the service. Run it as the service user so the database files keep their owner (the command refuses to run as another user than the owner of the data directory):
+
+```sh
+sudo -u rust-companion env RC_DATA_DIR=/var/lib/rust-companion/<instance> \
+  /usr/local/bin/node /opt/rust-companion/dist/main.js token add laptop
+sudo -u rust-companion env RC_DATA_DIR=/var/lib/rust-companion/<instance> \
+  /usr/local/bin/node /opt/rust-companion/dist/main.js token list
+sudo -u rust-companion env RC_DATA_DIR=/var/lib/rust-companion/<instance> \
+  /usr/local/bin/node /opt/rust-companion/dist/main.js token revoke laptop
+```
+
+Use the `node` from the unit's `ExecStart`. `token add <name>` prints the token once on stdout (notes go to stderr); only its SHA-256 hash is stored (table `api_tokens`), so a lost token cannot be shown again: revoke it and add a new one. Names have 1 to 32 characters from letters, digits, `.`, `_` and `-`. `token list` shows name, creation time, last use and status, never the token. A running service sees new and revoked tokens with its next request, no restart needed. Exit codes: 0 ok, 1 error (e.g. name exists, unknown name), 2 wrong usage or missing `RC_DATA_DIR`.
+
+### Reverse proxy
+
+Example for Caddy (TLS certificates automatic):
+
+```
+companion.example.org {
+	reverse_proxy 127.0.0.1:8787
+}
+```
+
+Example for nginx (certificates from your usual setup):
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name companion.example.org;
+    ssl_certificate     /etc/letsencrypt/live/companion.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/companion.example.org/privkey.pem;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host $host;
+        client_max_body_size 8k;
+    }
+}
+```
+
+Then add `RC_API_LISTEN=127.0.0.1:8787` to `/etc/rust-companion/<instance>.env` and restart the instance. Each instance needs its own port. In the desktop app, enter `https://companion.example.org` and a device token.
+
+### Running without Piscord
+
+Leave out `RC_PISCORD_URL` and set `RC_API_LISTEN`. The service then has no chat: no channels, no commands, no messages, and it skips everything that only produces chat output (info, team, events, devices, map image and game time). It keeps checking the Rust+ links, keeps the relay connection of the active server and polls Battlemetrics. `RC_BOT_CODE` and `bot.key` are not needed. Accounts and the Battlemetrics server mapping that were set up while the service was connected to Piscord stay in the database and keep working.

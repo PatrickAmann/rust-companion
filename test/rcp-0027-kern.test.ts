@@ -80,7 +80,17 @@ describe('RCP-0027 Kern ohne Piscord und ohne Zeichenbibliothek', () => {
 
   it('[AK Aufteilung] Prozess, Konfiguration, PiscordChat und Zeichner liegen im Bot', () => {
     const files = readdirSync(path.join(root, 'apps/bot/src')).sort();
-    expect(files).toEqual(['config.ts', 'main.ts', 'mapimage.ts', 'piscord-chat.ts']);
+    // RCP-0051: API, Geräte-Token, leerer Chat und der Prozess (`service.ts`, früher `main.ts`) liegen ebenfalls im Bot
+    expect(files).toEqual([
+      'api.ts',
+      'config.ts',
+      'main.ts',
+      'mapimage.ts',
+      'null-chat.ts',
+      'piscord-chat.ts',
+      'service.ts',
+      'tokens.ts',
+    ]);
   });
 
   it('[AK Zeichner] ohne renderMap: mapTick ohne Wirkung, `!rust karte` nennt den Grund', async () => {

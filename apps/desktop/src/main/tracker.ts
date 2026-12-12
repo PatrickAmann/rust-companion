@@ -1,10 +1,11 @@
 // Spieler und Tracker der App (RCP-0041): das Battlemetrics-Modul des Kerns (`createBm`) ohne Chat, dazu Token,
 // Gruppen und der Verlauf getrackter Spieler aus den eigenen Abrufen. Nur öffentliche Daten der offiziellen API mit
 // dem Token des Nutzers; nichts davon wird mit Rust+-Daten (Positionen, Karte, Kameras) verknüpft.
-import { and, asc, eq, gt, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
 import { parseBmPlayerRef, parseBmServerRef } from '@rust-companion/core/battlemetrics/api.js';
 import { BattlemetricsError, type Battlemetrics } from '@rust-companion/core/battlemetrics/ports.js';
 import { createBm, NO_MAPPING, type BmModule, type BmSnapshot } from '@rust-companion/core/bm.js';
+import { createBmHistory, GAP_MS, KEEP_DAYS, PLAUSIBLE_MS } from '@rust-companion/core/bmhistory.js';
 import type { ChatPort } from '@rust-companion/core/chat.js';
 import type { Db } from '@rust-companion/core/db/index.js';
 import { bmObserved, bmServers, bmTracked, rustState } from '@rust-companion/core/db/schema.js';
@@ -31,10 +32,8 @@ export const POLL_MS = 60_000;
 export const SWITCH_MIN_MS = 10_000;
 /** Ab diesem Alter gilt der Stand als „Letzter Stand“ (wie im Kern) */
 export const STALE_MS = 5 * 60_000;
-/** Liegen zwei Abrufe höchstens so weit auseinander, schließt die Beobachtung lückenlos an */
-export const GAP_MS = 5 * 60_000;
-/** Aufbewahrung des Verlaufs */
-export const KEEP_DAYS = 90;
+// Aufzeichnung und Aufbewahrung des Verlaufs liegen seit RCP-0051 im Kern (`bmhistory.ts`), gemeinsam mit dem Bot
+export { GAP_MS, KEEP_DAYS, PLAUSIBLE_MS };
 /** Höchstzahl getrackter Spieler und Einträge (ein Spieler kann in mehreren Gruppen stehen) */
 export const MAX_PLAYERS = 50;
 export const MAX_ROWS = 100;
@@ -47,11 +46,6 @@ const TOKEN_KEY = 'desktopBmToken';
 const TOKEN_RE = /^[\x21-\x7e]{20,4000}$/;
 /** Mindestabstand zwischen zwei gleichen Anfragen auf Nutzeraktion (Suche, Zuordnen, Tracken per ID) */
 export const USER_MIN_MS = 2_000;
-/**
- * So weit darf die Uhr seit der letzten bekannten Zeit (letzte Beobachtung, letzter Takt) vorgerückt sein, damit die
- * Aufbewahrung löscht. Springt sie weiter (verstellte Uhr, sehr langer Ruhezustand), löscht dieser Lauf nichts.
- */
-export const PLAUSIBLE_MS = 7 * 24 * 3_600_000;
 /** Vom Nutzer eingegebene SteamIDs getrackter Spieler (RCP-0046): `{ <BM-Spieler-ID>: <SteamID64> }` */
 const STEAM_KEY = 'desktopTrackerSteamIds';
 /** Höchstzahl der Kandidaten einer Suche und der Treffer eines Abgleichs, deren Namen die App nachfragt */
@@ -253,7 +247,6 @@ export function createTracker(opts: {
   let emptyMatches = 0;
   /** Letzte Kandidatenliste: nur daraus lässt sich über `pick` tracken */
   let lookup: { ids: Set<string>; steamId: string | null; at: number; generation: number } | undefined;
-  let lastPrune = -Infinity;
   /** Pause nach „Limit erreicht“, gleich bei welcher Anfrage (Abruf, Suche, Token-Prüfung): solange fragt die App nichts */
   let pausedUntil = 0;
   /** Der letzte Abruf kam nach einer Lücke über `GAP_MS` (Ruhezustand, Ausfall): seine Meldungen entfallen */
@@ -261,18 +254,8 @@ export function createTracker(opts: {
   /** Zählt Änderungen an `bm_observed`; die Wochenwerte der Ansicht werden nur danach neu gerechnet */
   let version = 0;
   let weekCache: { key: string; lastLogin: Map<string, number>; weekMs: Map<string, number> } | undefined;
-  /** Letzte Zeit, der die App traut: größtes Ende einer Beobachtung, danach in Schritten bis `PLAUSIBLE_MS` */
-  let trusted: number | null =
-    db
-      .select({ end: sql<number | null>`max(${bmObserved.end})` })
-      .from(bmObserved)
-      .get()?.end ?? null;
-  /** Ist `t` eine glaubwürdige Zeit? Rückt die bekannte Zeit dann vor. */
-  function plausible(t: number): boolean {
-    if (trusted !== null && t > trusted + PLAUSIBLE_MS) return false;
-    trusted = Math.max(trusted ?? t, t);
-    return true;
-  }
+  /** Aufzeichnung, Aufbewahrung und glaubwürdige Zeit (Kern, RCP-0051) */
+  const history = createBmHistory({ db, now });
   // gelöschte und überschriebene Werte (der Token) nullt SQLite (`secure_delete`): die App setzt es einmal beim
   // Öffnen der Datenbank (RCP-0045), hier noch einmal, falls das Modul allein läuft (Tests)
   secureDelete(db, log);
@@ -333,39 +316,7 @@ export function createTracker(opts: {
 
   /** Schreibt den Stand der getrackten Spieler als Abschnitte fort */
   function record(s: BmSnapshot): void {
-    const ids = [...new Set(rows().map((r) => r.bmPlayerId))];
-    const here = new Map(s.players.map((p) => [p.id, p]));
-    db.transaction((tx) => {
-      for (const id of ids) {
-        const p = here.get(id);
-        const online = p !== undefined;
-        const last = tx
-          .select()
-          .from(bmObserved)
-          // Abschnitte, die erst nach jetzt beginnen (die Uhr stand einmal vor), bleiben außen vor
-          .where(and(eq(bmObserved.bmPlayerId, id), eq(bmObserved.bmId, s.bmId), lte(bmObserved.start, s.at)))
-          .orderBy(sql`${bmObserved.end} desc, ${bmObserved.id} desc`)
-          .limit(1)
-          .get();
-        // zurückgestellte Uhr: den Abschnitt bei jetzt kappen und von hier weiterschreiben
-        if (last && last.end > s.at) {
-          tx.update(bmObserved).set({ end: s.at }).where(eq(bmObserved.id, last.id)).run();
-          last.end = s.at;
-        }
-        const joined = last !== undefined && s.at - last.end <= GAP_MS;
-        if (joined && last.online === online) {
-          tx.update(bmObserved).set({ end: s.at }).where(eq(bmObserved.id, last.id)).run();
-          continue;
-        }
-        let start = s.at;
-        if (joined) {
-          // Wechsel zwischen zwei Abrufen: den Sitzungsbeginn von Battlemetrics nur, wenn er in diese Lücke fällt
-          if (p?.known && p.since > last.end && p.since <= s.at) start = p.since;
-          tx.update(bmObserved).set({ end: start }).where(eq(bmObserved.id, last.id)).run();
-        }
-        tx.insert(bmObserved).values({ bmId: s.bmId, bmPlayerId: id, online, start, end: s.at }).run();
-      }
-    });
+    history.record(s);
     version++;
   }
 
@@ -406,19 +357,12 @@ export function createTracker(opts: {
   }
 
   function prune(): void {
-    const t = now();
-    // nur bei glaubwürdiger Zeit: eine vorgestellte Uhr würde sonst den ganzen Verlauf löschen
-    if (t - lastPrune < DAY || !plausible(t)) return;
-    lastPrune = t;
-    db.delete(bmObserved)
-      .where(lt(bmObserved.end, t - KEEP_DAYS * DAY))
-      .run();
-    version++;
+    if (history.prune()) version++;
   }
 
   /** Löscht den Verlauf von Spielern, die in keiner Gruppe mehr stehen */
   function dropOrphans(): void {
-    db.run(sql`delete from bm_observed where bm_player_id not in (select bm_player_id from bm_tracked)`);
+    history.dropOrphans();
     version++;
     const known = steamIds();
     const left = new Set(rows().map((r) => r.bmPlayerId));
@@ -536,7 +480,7 @@ export function createTracker(opts: {
     const server = active();
     if (stopped || !module || !server) return;
     const t = now();
-    plausible(t);
+    history.plausible(t);
     // Pause nach „Limit erreicht“, auch wenn eine Suche oder die Token-Prüfung sie ausgelöst hat
     if (t < pausedUntil) return;
     const wait = server.relayId !== lastRelay ? SWITCH_MIN_MS : POLL_MS;

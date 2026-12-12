@@ -85,7 +85,141 @@ Der kleinste Schritt, der Patricks Frage beantwortet: **Der Server zeichnet den 
 3. **Trackerliste:** mit hinterlegtem Server gilt die Liste des Servers.
 4. **Ohne Piscord:** jetzt schon (Abschnitt E, mit der dort genannten Grenze).
 
+## API: Antworten (Stand der Umsetzung, Version 1)
+
+Alle Antworten sind JSON (`Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`). Zeiten sind ms seit Epoche, IDs Zeichenketten. Fehler haben immer die Form `{ "error": "<kennung>", "text": "<deutscher Text>" }`.
+
+**`GET /api/v1/info`** → 200
+
+```json
+{
+  "name": "rust-companion",
+  "version": "0.6.0",
+  "api": 1,
+  "device": "laptop",
+  "piscord": true,
+  "server": { "name": "Mein Rust-Server" },
+  "battlemetrics": { "enabled": true, "server": { "id": "32425690", "name": "Probe-Server BM" } },
+  "missing": []
+}
+```
+
+`device` ist der Name des anfragenden Geräte-Tokens. `server` ist `null` ohne aktiven Server, `battlemetrics.server` `null` ohne Zuordnung. `missing` nennt, was fehlt: `rustServer` (kein aktiver Server, also nie `!rust link` und Pairing in Piscord), `battlemetrics` (kein `RC_BM_TOKEN`), `bmServer` (aktiver Server ohne BM-Zuordnung, `!rust bm`).
+
+**`GET /api/v1/tracker`** → 200
+
+```json
+{
+  "at": 1797069600000,
+  "ageMs": 20000,
+  "stale": false,
+  "reason": null,
+  "battlemetrics": { "enabled": true, "server": { "id": "32425690", "name": "Probe-Server BM" } },
+  "groups": [
+    {
+      "key": "nachbarn",
+      "name": "Nachbarn",
+      "online": 1,
+      "total": 2,
+      "members": [
+        {
+          "id": "1003",
+          "name": "Gamma",
+          "online": false,
+          "since": null,
+          "sinceKnown": false,
+          "lastSeen": 1797062400000,
+          "changedAt": 1797062400000
+        },
+        {
+          "id": "1001",
+          "name": "Alpha",
+          "online": true,
+          "since": 1797067800000,
+          "sinceKnown": true,
+          "lastSeen": 1797069600000,
+          "changedAt": 1797067800000
+        }
+      ]
+    }
+  ],
+  "entries": 2,
+  "truncated": false
+}
+```
+
+- `at`: letzter erfolgreicher Abruf des aktiven, zugeordneten Servers (`null` ohne), `ageMs` sein Alter, `stale` ab 5 min.
+- `reason`: wie `!rust tracked`, `null` bei aktuellem Stand; sonst z. B. `noch keine Daten`, `kein Server zugeordnet`, `Token abgelehnt`, `Limit erreicht`, `nicht erreichbar`, `Battlemetrics ist nicht eingerichtet`. Bei einem Problem nach einem früheren Abruf steht der letzte Stand (`at`) daneben.
+- Gruppen und Mitglieder in der Reihenfolge von `!rust tracked`; ein Spieler kann in mehreren Gruppen stehen. `online`/`since` aus dem letzten Abruf; `since` ist der Sitzungsbeginn (`sinceKnown: false`: erste eigene Sichtung, „mindestens seit“). `lastSeen`: zuletzt online gesehen (`null` = unbekannt; für frisch getrackte Online-Spieler bis zum nächsten Abruf). `changedAt` = letzter Wechsel: online `since`, offline `lastSeen`.
+- `entries`: Zahl aller Einträge; höchstens 500 stehen in `groups` (`truncated`).
+
+**`GET /api/v1/tracker/<bmPlayerId>/history?from=<ms>`** → 200, 404 (`not_found`, nicht getrackt), 400 (`from` keine Zahl)
+
+```json
+{
+  "id": "1001",
+  "name": "Alpha",
+  "from": 1789293600000,
+  "keepDays": 90,
+  "gapMs": 300000,
+  "battlemetrics": { "id": "32425690", "name": "Probe-Server BM" },
+  "reason": null,
+  "sections": [
+    { "online": true, "start": 1796810400000, "end": 1796814000000 },
+    { "online": false, "start": 1796814000000, "end": 1796896800000 }
+  ],
+  "truncated": false
+}
+```
+
+Abschnitte des zugeordneten BM-Servers des aktiven Servers, die nach `from` enden (Standard: jetzt minus 90 Tage), nach Beginn geordnet. Zeiten zwischen zwei Abschnitten ohne Anschluss sind nicht beobachtet (Lücke über `gapMs`). Höchstens 5000 Abschnitte, bei mehr die jüngsten (`truncated`). Ohne Zuordnung: `battlemetrics: null`, `reason: "kein Server zugeordnet"` (ohne Modul `"Battlemetrics ist nicht eingerichtet"`), `sections: []`.
+
+**`POST /api/v1/tracker`** mit `{ "ref": "1001", "group": "Nachbarn" }` (`group` optional, leer: „Allgemein“)
+
+- 201 `{ "result": "tracked", "text": "getrackt: Alpha (Gruppe Nachbarn)", "player": { "id": "1001", "name": "Alpha", "group": "Nachbarn" } }`
+- 200 `{ "result": "already", "text": "schon getrackt: Alpha (Nachbarn)", "player": { … } }`
+- 404 `not_found` („nicht gefunden“), 409 `ambiguous` („mehrdeutig: 1. Alpha, 2. Albert“), 409 `no_server`, `no_mapping`, `no_data` (Name ohne Abruf; `text` ist der Grund), 503 `limited` (mit `Retry-After: 60`), 503 `off` (kein Battlemetrics-Modul), 502 `bm_error` („Battlemetrics: Token abgelehnt“ / „nicht erreichbar“ …).
+- 400 `bad_request` (kein Objekt, `ref` fehlt, leer, kein Text oder über 200 Zeichen, `group` kein Text oder über 200 Zeichen), 413 `too_large` (über 4096 Byte), 415 `unsupported_media_type`.
+
+**`DELETE /api/v1/tracker/<bmPlayerId>`** → 200 `{ "result": "untracked", "text": "nicht mehr getrackt: Alpha", "player": { "id": "1001", "name": "Alpha" } }` oder 404 `not_found`. Entfernt den Spieler aus allen Gruppen.
+
+**`PATCH /api/v1/tracker/<bmPlayerId>`** mit `{ "group": "Nachbarn" }` → 200 `{ "result": "regrouped", "text": "Gruppe von Alpha: Nachbarn", "player": { "id": "1001", "name": "Alpha", "group": "Nachbarn" } }`, 404 `not_found`, 400 (`group` fehlt), 415, 413.
+
+**Allgemein:** 401 `{ "error": "unauthorized", "text": "Geräte-Token fehlt oder ist ungültig" }` mit `WWW-Authenticate: Bearer` (immer gleich, auch für unbekannte Pfade), 404 `not_found` („unbekannter Pfad“, erst nach gültigem Token), 405 `method_not_allowed` mit `Allow`, 414 `uri_too_long` (über 2048 Zeichen), 429 `rate_limited` mit `Retry-After` (Sekunden), 500 `too_large` (Antwort über 1 MiB) oder `internal`.
+
+## Umsetzung
+
+- 2026-12-12, Serverseite (Abschnitte A, B, C, E), im Arbeitsverzeichnis des Branches `claude/desktop-app` (nicht committet). Abschnitt D (App) fehlt noch; deshalb bleibt die Spec `active`.
+- **Neu:** `packages/core/src/bmhistory.ts` (`createBmHistory`: `record`, `plausible`, `prune`, `dropOrphans`, `sections`; `GAP_MS`, `KEEP_DAYS`, `PLAUSIBLE_MS`) · `apps/bot/src/api.ts` (`createApiServer`, `DEFAULT_LIMITS`) · `apps/bot/src/tokens.ts` (`createTokenStore`, `runTokenCli`, `tokenCommand`) · `apps/bot/src/null-chat.ts` (`NullChat`) · `apps/bot/src/service.ts` (der bisherige Prozess aus `main.ts`) · Tabelle `api_tokens` im Schema des Kerns, Migration `packages/core/drizzle/0014_red_junta.sql` (nur `CREATE TABLE` und ein eindeutiger Index auf `hash`).
+- **Geändert:** `apps/bot/src/main.ts` (nur noch Einstieg: `token …` oder Dienst) · `apps/bot/src/config.ts` (`RC_PISCORD_URL` optional, `RC_API_LISTEN`, `parseListen`) · `packages/core/src/bm.ts` (additiv: `BmModule.mapping`, `trackedState`, `trackRef`, `untrackId`, `regroup`; die Regeln von `!rust track` liegen jetzt in `trackTarget`, das der Chat mit Listennummern und die API ohne nutzt; Texte unverändert) · `packages/core/src/app.ts` (additiv: `App.tracker` (`AppTracker`), Aufzeichnung über `onSnapshot`, Aufräumen nach jedem `bmPoll`) · `apps/desktop/src/main/tracker.ts` (nutzt `createBmHistory`; `GAP_MS`, `KEEP_DAYS`, `PLAUSIBLE_MS` werden von dort weiter exportiert) · `deploy/README.md` · `CLAUDE.md` · `docs/PLAN.md`.
+- **Abweichungen und Festlegungen:**
+  - **Aufzeichnung im Bot immer, wenn `RC_BM_TOKEN` gesetzt ist**, unabhängig von `RC_API_LISTEN` (Abschnitt A verlangt es für den Bot; ohne API ist der Verlauf noch unsichtbar, wird aber schon gesammelt). Schreibt nur `bm_observed`; Chat-Ausgaben unverändert.
+  - **Aufräumen:** nach jedem `bmPoll` höchstens einmal am Tag (bei glaubwürdiger Uhr wie in der App) Abschnitte über 90 Tage löschen und, nur im Bot, gleich danach den Verlauf von Spielern, die in keiner Gruppe mehr stehen (die App löscht ihn wie bisher sofort beim Entfernen). Folge: Wer im Bot entfernt und am selben Tag wieder getrackt wird, behält seinen Verlauf. `!rust untrack` blieb dafür unverändert (kein Zugriff auf `bm_observed` in `bm.ts`).
+  - **Eine reine Zahl ist in der API immer eine BM-Spieler-ID** (`trackRef`), auch unter 100000; Namen gehen ohne Anführungszeichen-Syntax, Gruppen werden wie im Chat behandelt (`neutral`, 32 Zeichen, leer „Allgemein“, vorhandene Schreibweise der Gruppe gewinnt). `ref` und `group` sind auf 200 Zeichen begrenzt (vor dem Kürzen des Kerns).
+  - **Gruppe ändern (`PATCH`)**: der Spieler steht danach in genau dieser Gruppe; steht er in mehreren, bleibt die Zeile in der Zielgruppe oder sonst die älteste (damit die Reihenfolge von `!rust tracked` möglichst bleibt), die übrigen fallen weg. Im Chat gibt es dafür keinen Befehl.
+  - **`DELETE`** entfernt den Spieler aus allen Gruppen (wie `!rust untrack <Name>` ohne Gruppe).
+  - **„schon getrackt“ ist 200 mit `result: "already"`**, kein Fehler: das Ergebnis (Spieler steht in der Gruppe) ist erreicht.
+  - **Geräte-Token:** `rc_` plus 32 Zufallsbytes in base64url (46 Zeichen); gespeichert nur SHA-256 (hex). Ein Salz oder ein langsamer Hash ist bei 256 Bit Zufall nicht nötig. Namen 1 bis 32 Zeichen `[A-Za-z0-9._-]` (stehen im Log), eindeutig unter den nicht widerrufenen; widerrufene Zeilen bleiben mit `revoked_at` stehen. `token add` schreibt das Token als einzige Zeile auf stdout, Hinweise auf stderr; `token list` auf stdout. Die Kommandozeile verweigert (Exit 2), wenn der Datenordner einem anderen Benutzer gehört (sonst legte etwa root Dateien der Datenbank an, die der Dienst nicht öffnen kann).
+  - **Prüfung des Tokens:** liest die Tabelle bei jeder Anfrage (Widerruf und neues Token gelten ab der nächsten Anfrage, kein Takt nötig), hasht das vorgelegte Token (ohne Kopfzeile ein leeres) und vergleicht mit `timingSafeEqual` gegen jeden nicht widerrufenen Hash ohne frühes Ende. Die Arbeit hängt nur von der Zahl der Token ab, nicht vom vorgelegten. `last_used` wird höchstens einmal je Minute und Token geschrieben.
+  - **Grenzen** (`DEFAULT_LIMITS`): je Adresse 120 Anfragen Vorrat, 2 je Sekunde (vor der Prüfung des Tokens, zählt auch 401), je Token 60 / 1 je Sekunde, Änderungen je Token zusätzlich 10 / 1 je 6 s; Rumpf 4096 Byte, Kopfzeilen 8 KiB, Adresse 2048 Zeichen, Antwort 1 MiB, Kopfzeilen 5 s, ganze Anfrage 10 s, Leerlauf 10 s, 64 Verbindungen, 100 Anfragen je Verbindung. `X-Forwarded-For` wird nicht ausgewertet (ohne feste Liste vertrauter Proxys fälschbar): hinter dem Reverse-Proxy gilt die Grenze je Adresse für alle gemeinsam (in `deploy/README.md` gesagt).
+  - **Log:** Änderungen als `api: <Gerät>: getrackt|nicht mehr getrackt|Gruppe geändert <BM-ID> [(Gruppe …)]`, ohne Spielernamen (Angaben über Dritte) und ohne Token. Abgelehnte Anfragen nur gezählt, höchstens eine Zeile je Minute, ohne Adresse. Fehler nur mit Art (`e.name`). Beim Lauschen die Adresse aus der Konfiguration.
+  - **Keine Relay-ID, keine IP/Port des Spielservers** in den Antworten (nicht geheim, aber für die App unnötig); die BM-Server-ID und ihr Name stehen drin.
+  - **Ohne Piscord** laufen nur die Takte Kopplungsprüfung (10 min) und Battlemetrics (60 s). Info, Team, Events, Geräte, Kartenbild und Spielzeit fragen ohne Chat nur Rust+, ohne dass jemand die Ausgabe sieht; ihre Takte entfallen. Nach jeder Relay-Verbindung stößt der Kern sie einmal an (`onConnected`, unverändert); ihre Ausgaben gehen an den leeren Chat. Der leere Chat meldet nie `onChannels`, damit der Kern gemerkte Kanalzuordnungen nicht als „verschwunden“ löscht (sie gelten wieder, sobald der Dienst mit Piscord läuft).
+  - **Start:** die API lauscht vor `app.start()`. Fehler beim Lauschen (z. B. Port belegt) beenden den Dienst mit Exit 1 (systemd versucht es erneut), ein falsches `RC_API_LISTEN` ist ein Konfigurationsfehler (Exit 2). Beim Beenden schließt die API zuerst.
+  - **`main.ts` → `service.ts`:** der bisherige Prozess steht unverändert in `service.ts` (dazu Chat-Auswahl, Takte ohne Piscord, API); `main.ts` lädt ihn per `import()` oder die Token-Kommandozeile. Pfad und Aufruf (`dist/main.js`) bleiben, das Release-Skript braucht keine Änderung (es kopiert `apps/bot/dist` vollständig), die systemd-Vorlage auch nicht.
+  - **Geänderter Test:** `test/rcp-0041-desktop-tracker.test.ts`, „[AK Bot unverändert]“: verlangte, dass `app.ts` kein `onSnapshot` enthält. Abschnitt A verlangt genau das jetzt; die Prüfung lautet nun, dass `app.ts` und `bm.ts` die Tabelle `bm_observed` nicht selbst ansprechen (das tut nur `bmhistory.ts`). `test/rcp-0027-kern.test.ts`, „[AK Aufteilung]“: zählt die Dateien in `apps/bot/src` genau auf; die Liste nennt jetzt zusätzlich `api.ts`, `null-chat.ts`, `service.ts`, `tokens.ts` (der Auftrag legt die API in den Bot). Alle übrigen Tests sind unverändert.
+- **Tests:** `test/rcp-0051-companion-server.test.ts` (22 Tests): Aufzeichnung im Bot (Abschnitte, Anschluss, Wechsel mit Sitzungsbeginn in der Lücke, Ausfall schreibt nichts, Lücke über 5 min, 90 Tage, verwaiste Spieler), Chat unverändert und dieselbe Liste wie die API, Antworten des Kerns ohne Chat (nicht gefunden, mehrdeutig, schon getrackt, ohne Zuordnung/Modul/Server, Gruppenname gekürzt), Gruppe ändern; jeder Endpunkt samt Fehlern, Rumpfprüfung (415, 413, 4096 Byte genau, kein JSON, kein Objekt, Typen), 404/405/OPTIONS, kein CORS, keine Geheimnisse/SteamIDs/Relay-ID/IP in Antworten, 401 gleich für neun Varianten und zwei Pfade (Text und Kopfzeilen), jede Anfrage prüft ein Token, Quelltext des Vergleichs, Grenzen je Adresse/Token/Änderungen, Antwortgröße, Adresslänge, langsame Kopfzeilen und langsamer Rumpf; Token anlegen/auflisten/widerrufen (nur Hash in der Datenbank), Widerruf und neues Token über eine zweite Verbindung zur selben Datei bei laufender API; Konfiguration, leerer Chat. `test/rcp-0051-companion-server-process.test.ts` (7 Tests, `dist/main.js` als Kindprozess): Token-Kommandozeile (stdout nur das Token, Exit-Codes), ohne Piscord und ohne API Exit 2, falsches `RC_API_LISTEN` Exit 2, nur mit API (Start, `/info`, neues Token und Widerruf aus einem zweiten Prozess ohne Neustart, kein Token im Log, SIGTERM), belegter Port Exit 1, mit Piscord ohne API wie bisher (keine `api:`-Zeile, Startzeile wie bisher), mit Piscord und API.
+- **Geprüft:** `pnpm format:check && pnpm lint && pnpm typecheck` grün; `RC_TEST_PISCORD_REPO=<piscord> pnpm test` (baut vorher alles, Rauchtest der Desktop-App lief mit): 92 Dateien bestanden, 1 übersprungen, 2072 Tests bestanden, 3 übersprungen. Nicht ausgeführt: `scripts/build-release.sh`, Installation auf einem Host, Reverse-Proxy, echtes Battlemetrics.
+
 ## Offen / nicht geprüft
 
-- Ob auf dem Host ein Reverse-Proxy mit eigener Adresse für den Companion-Server bereitsteht (`deploy/README.md` bekommt dazu einen Abschnitt).
-- Zwei Abrufer mit zwei Battlemetrics-Token (App und Server) auf denselben BM-Server: unkritisch für das Limit, aber doppelt; mit hinterlegtem Server könnte die App ihre eigenen Abrufe einstellen.
+- Ob auf dem Host ein Reverse-Proxy mit eigener Adresse für den Companion-Server bereitsteht (`deploy/README.md` hat dazu Beispiele für Caddy und nginx; keines ist gelaufen).
+- Zwei Abrufer mit zwei Battlemetrics-Token (App und Server) auf denselben BM-Server: unkritisch für das Limit, aber doppelt; mit hinterlegtem Server stellt die App ihre eigenen Abrufe ein (Abschnitt D).
+- **Abschnitt D (App) ist nicht gebaut.**
+- Nicht gegen das echte Battlemetrics gelaufen (unechtes Battlemetrics in den Tests); nicht auf dem Host installiert, `scripts/build-release.sh` nicht ausgeführt (es kopiert `apps/bot/dist` ganz, neue Dateien kommen also mit).
+- Gleichheit der Zeit bei 401 ist nur am Aufbau geprüft (gleicher Weg, ein Hash, Vergleich mit allen Token, Quelltext-Test), nicht gemessen.
+- Grenzen je Adresse hinter einem Reverse-Proxy gelten für alle Clients gemeinsam; ob 120/min für ein Team mit mehreren Apps reicht (je App etwa 2 Anfragen je Minute im Takt), ist geschätzt.
+- Spielernamen getrackter Spieler gehen über die API an jedes Gerät mit Token; die Token haben volle Rechte (keine Rollen, entschieden).
+- Ohne Piscord, aber mit gemerkten Kanalzuordnungen aus früherem Betrieb, senden die einmal je Verbindung angestoßenen Module (Info, Team, Geräte, Kartenbild) und die Spieler-Karte nach jedem Abruf an den leeren Chat und merken sich dessen Nachrichten-ID `0` in `rust_state`. Kehrt Piscord zurück, schlägt das Bearbeiten fehl und die Karten werden neu gesendet; die alten Nachrichten in Piscord bleiben stehen. Nicht behoben (der Kern bleibt unverändert).
+- Ohne Piscord gibt es noch keinen Weg, Accounts zu koppeln oder den BM-Server zuzuordnen (Grenze dieses Schritts).
+- `token add` als root wird verweigert, wenn der Datenordner einem anderen Benutzer gehört; mit `sudo -u rust-companion` und dem `node` aus der Unit nicht auf einem echten Host geprüft.

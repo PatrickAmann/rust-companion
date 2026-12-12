@@ -7,7 +7,8 @@ import { createAlarms } from './alarms.js';
 import { cardModes, fitCards, lineField } from './cards.js';
 import { helpCards, helpText } from './help.js';
 import type { Battlemetrics } from './battlemetrics/ports.js';
-import { createBm } from './bm.js';
+import { createBm, type BmTrackedState, type BmTrackOutcome } from './bm.js';
+import { createBmHistory, type BmSection } from './bmhistory.js';
 import { channelRoles, accounts, serverPlayers } from './db/schema.js';
 import { createInfo } from './info.js';
 import { createPlayers } from './players.js';
@@ -51,7 +52,31 @@ export interface AppOptions {
   log?: (line: string) => void;
 }
 
+/** Zugriff auf Tracker und Verlauf ohne Chat, für die API des Servers (RCP-0051) */
+export interface AppTracker {
+  /** Battlemetrics-Modul eingerichtet (`bm` angegeben) */
+  readonly enabled: boolean;
+  /** aktiver Server (Name), `undefined` ohne */
+  active(): { name: string } | undefined;
+  /** Zuordnung des aktiven Servers zu einem Battlemetrics-Server */
+  mapping(): { bmId: string; name: string } | undefined;
+  state(): BmTrackedState;
+  /** Abschnitte eines getrackten Spielers auf dem zugeordneten BM-Server; `undefined`, wenn er nicht getrackt ist */
+  history(
+    playerId: string,
+    from: number,
+    max: number,
+  ):
+    | { name: string; bm: { bmId: string; name: string } | undefined; sections: BmSection[]; truncated: boolean }
+    | undefined;
+  track(ref: string, group: string): Promise<BmTrackOutcome>;
+  untrack(playerId: string): BmTrackOutcome;
+  regroup(playerId: string, group: string): BmTrackOutcome;
+}
+
 export interface App {
+  /** Tracker ohne Chat (RCP-0051, API des Servers) */
+  readonly tracker: AppTracker;
   start(): Promise<void>;
   stop(): Promise<void>;
   /** Prüft die Abläufe der Kopplungen (Erinnerung, Ablauf); `main.ts` ruft sie alle 10 min auf */
@@ -157,6 +182,8 @@ export function createApp(opts: AppOptions): App {
     enemies: opts.bm ? (relayId, at, hhmm) => battlemetrics.alarmLines(relayId, at, hhmm) : undefined,
   });
 
+  // Verlauf der getrackten Spieler bei jedem erfolgreichen Abruf (RCP-0051, gleiche Fassung wie die Desktop-App)
+  const history = opts.bm ? createBmHistory({ db, now }) : undefined;
   const battlemetrics = createBm({
     db,
     bm: opts.bm,
@@ -167,7 +194,44 @@ export function createApp(opts: AppOptions): App {
     formatDuration,
     now,
     log,
+    onSnapshot: (s) => {
+      try {
+        history?.record(s);
+      } catch (e) {
+        log('bm', `Verlauf nicht geschrieben: ${e instanceof Error ? e.name : 'Fehler'}`);
+      }
+    },
   });
+  /** Aufbewahrung (90 Tage, höchstens einmal am Tag) und Verlauf nicht mehr getrackter Spieler */
+  function keepHistory(): void {
+    try {
+      if (history?.prune()) history.dropOrphans();
+    } catch (e) {
+      log('bm', `Verlauf nicht aufgeräumt: ${e instanceof Error ? e.name : 'Fehler'}`);
+    }
+  }
+  const tracker: AppTracker = {
+    enabled: opts.bm !== undefined,
+    active: () => {
+      const server = servers.active();
+      return server ? { name: server.name } : undefined;
+    },
+    mapping: () => battlemetrics.mapping(),
+    state: () => battlemetrics.trackedState(),
+    history(playerId, from, max) {
+      const member = battlemetrics
+        .trackedState()
+        .groups.flatMap((g) => g.members)
+        .find((m) => m.id === playerId);
+      if (!member) return undefined;
+      const bm = battlemetrics.mapping();
+      if (!bm || !history) return { name: member.name, bm, sections: [], truncated: false };
+      return { name: member.name, bm, ...history.sections(playerId, bm.bmId, from, max) };
+    },
+    track: (ref, group) => battlemetrics.trackRef(ref, group),
+    untrack: (playerId) => battlemetrics.untrackId(playerId),
+    regroup: (playerId, group) => battlemetrics.regroup(playerId, group),
+  };
 
   const info = createInfo({
     db,
@@ -812,6 +876,7 @@ export function createApp(opts: AppOptions): App {
   }
 
   return {
+    tracker,
     async start() {
       startedAt = now();
       await chat.connect();
@@ -853,7 +918,11 @@ export function createApp(opts: AppOptions): App {
       await chat.close();
     },
     tick: () => global(tick),
-    bmPoll: () => battlemetrics.poll().finally(() => playersTick().catch(failed('Spieler-Karte'))),
+    bmPoll: () =>
+      battlemetrics.poll().finally(() => {
+        keepHistory();
+        return playersTick().catch(failed('Spieler-Karte'));
+      }),
     infoTick,
     teamTick,
     playersTick,

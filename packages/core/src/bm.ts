@@ -58,6 +58,52 @@ export interface BmSnapshot {
   players: { id: string; name: string; since: number; known: boolean }[];
 }
 
+/** Getrackter Spieler im Stand für die API des Servers (RCP-0051) */
+export interface BmTrackedMember {
+  /** Battlemetrics-Spieler-ID */
+  id: string;
+  name: string;
+  /** laut letztem Abruf des aktiven, zugeordneten Servers */
+  online: boolean;
+  /** online: Sitzungsbeginn (ms seit Epoche), sonst `null` */
+  since: number | null;
+  /** `since` stammt von Battlemetrics (sonst erste eigene Sichtung) */
+  known: boolean;
+  /** zuletzt online gesehen (ms seit Epoche), `null` = unbekannt */
+  lastSeen: number | null;
+}
+
+/** Trackerliste in der Reihenfolge von `!rust tracked` samt Stand des letzten Abrufs (RCP-0051) */
+export interface BmTrackedState {
+  /** Zeitpunkt des letzten Abrufs des aktiven, zugeordneten Servers; `null` ohne */
+  at: number | null;
+  /** älter als 5 min */
+  stale: boolean;
+  /** Grund, wenn es keinen aktuellen Stand gibt (wie in `!rust tracked`); sonst `null` */
+  reason: string | null;
+  groups: { key: string; name: string; members: BmTrackedMember[] }[];
+}
+
+/** Ergebnis einer Änderung der Trackerliste ohne Chat (RCP-0051); `text` ist die Antwort des Kerns wie im Chat */
+export interface BmTrackOutcome {
+  code:
+    | 'tracked'
+    | 'already'
+    | 'untracked'
+    | 'regrouped'
+    | 'not_found'
+    | 'ambiguous'
+    | 'no_server'
+    | 'no_mapping'
+    | 'no_data'
+    | 'limited'
+    | 'bm_error'
+    | 'off';
+  text: string;
+  /** betroffener Spieler: BM-Spieler-ID, Name, Gruppe (bei `tracked`, `already`, `regrouped`, `untracked`) */
+  player?: { id: string; name: string; group?: string };
+}
+
 export interface BmModule {
   /** Erledigt, sobald alle laufenden Abrufe fertig sind (für `App.stop`) */
   settled(): Promise<void>;
@@ -84,6 +130,19 @@ export interface BmModule {
   alarmLines(relayId: string, at: number, hhmm: (ms: number) => string): string[];
   /** IP und Query-Port aus dem letzten erfolgreichen Abruf; nur für den aktiven Server mit Zuordnung, ohne Anfrage */
   address(relayId: string): { ip: string; queryPort: number } | undefined;
+  /** Zuordnung des aktiven Servers ohne Anfrage (RCP-0051) */
+  mapping(): { bmId: string; name: string } | undefined;
+  /** Trackerliste mit Stand, ohne Anfrage (RCP-0051) */
+  trackedState(): BmTrackedState;
+  /**
+   * Wie `track`, aber ohne Chat-Syntax (RCP-0051): `ref` ist BM-Spieler-ID, Adresse …/players/<ID> oder Name; eine
+   * reine Zahl ist immer eine BM-Spieler-ID (keine Listennummer). Leere Gruppe: „Allgemein“.
+   */
+  trackRef(ref: string, group: string): Promise<BmTrackOutcome>;
+  /** Entfernt den Spieler aus allen Gruppen (RCP-0051) */
+  untrackId(playerId: string): BmTrackOutcome;
+  /** Setzt den Spieler in genau diese Gruppe (RCP-0051); leer: „Allgemein“ */
+  regroup(playerId: string, group: string): BmTrackOutcome;
 }
 
 /** Teilt `<ref> [<rest>]`; `ref` darf in Anführungszeichen stehen (Namen mit Leerzeichen). */
@@ -373,9 +432,94 @@ export function createBm(opts: {
     return { text: `mehrdeutig: ${hits.slice(0, MATCHES_SHOWN).map(describe).join(', ')}` };
   }
 
+  /** Gruppe wie bei `!rust track`: gekürzt, leer „Allgemein“, vorhandene Schreibweise gewinnt */
+  function groupFor(group: string): { groupKey: string; groupName: string } {
+    const wanted = safe(group || DEFAULT_GROUP, 32) || DEFAULT_GROUP;
+    const groupKey = wanted.toLowerCase();
+    const groupName = db.select().from(bmTracked).where(eq(bmTracked.groupKey, groupKey)).get()?.groupName ?? wanted;
+    return { groupKey, groupName };
+  }
+
+  /** Regeln von `!rust track`; `numbersAreIds`: eine reine Zahl ist eine BM-Spieler-ID statt einer Listennummer */
+  async function trackTarget(ref: string, group: string, numbersAreIds: boolean): Promise<BmTrackOutcome> {
+    const server = active();
+    if (!bm || !server) return { code: 'no_server', text: 'kein Server gekoppelt' };
+    const s = data();
+    const mapping = mappingOf(server.relayId);
+    let target: { id: string; name: string; lastSeen: number | null };
+    if (!numbersAreIds && /^\d+$/.test(ref) && Number(ref) < MAX_LIST_NUMBER) {
+      const listed = s?.players[Number(ref) - 1];
+      if (!listed) return { code: 'not_found', text: 'nicht gefunden' };
+      target = { id: listed.id, name: listed.name, lastSeen: null };
+    } else if (parseBmPlayerRef(ref)) {
+      if (!mapping) return { code: 'no_mapping', text: 'kein Server zugeordnet' };
+      if (limited()) return { code: 'limited', text: LIMITED_TEXT };
+      try {
+        const status = await bm.player(parseBmPlayerRef(ref)!, mapping.bmId);
+        target = { id: status.id, name: safe(status.name), lastSeen: status.online ? null : status.lastSeen };
+      } catch (e) {
+        if (e instanceof BattlemetricsError && e.code === 'NOT_FOUND')
+          return { code: 'not_found', text: 'nicht gefunden' };
+        const why = fail(e);
+        return { code: why === 'RATE_LIMITED' ? 'limited' : 'bm_error', text: `Battlemetrics: ${PROBLEM_TEXT[why]}` };
+      }
+    } else {
+      if (!s) return { code: 'no_data', text: reason() };
+      const hits = matchName(s.players, (p) => p.name, ref);
+      const pick = pickOne(hits, (p) => `${s.players.indexOf(p) + 1}. ${p.name}`);
+      if ('text' in pick) return { code: hits.length === 0 ? 'not_found' : 'ambiguous', text: pick.text };
+      target = { id: pick.one.id, name: pick.one.name, lastSeen: null };
+    }
+    const { groupKey, groupName } = groupFor(group);
+    const added = db
+      .insert(bmTracked)
+      .values({ bmPlayerId: target.id, groupKey, groupName, name: target.name, lastSeen: target.lastSeen })
+      .onConflictDoNothing()
+      .run();
+    const player = { id: target.id, name: target.name, group: groupName };
+    if (added.changes === 0) return { code: 'already', text: `schon getrackt: ${target.name} (${groupName})`, player };
+    return { code: 'tracked', text: `getrackt: ${target.name} (Gruppe ${groupName})`, player };
+  }
+
   return {
     poll,
     settled: () => queue,
+
+    mapping() {
+      const server = active();
+      const m = server && mappingOf(server.relayId);
+      return m ? { bmId: m.bmId, name: m.name } : undefined;
+    },
+
+    trackedState() {
+      const s = data();
+      const online = new Map(s?.players.map((p) => [p.id, p]));
+      const rows = trackedRows();
+      const groups = [...new Set(rows.map((r) => r.groupKey))].map((key) => {
+        const members = rows.filter((r) => r.groupKey === key);
+        return {
+          key,
+          name: members[0]!.groupName,
+          members: members.map((r): BmTrackedMember => {
+            const p = online.get(r.bmPlayerId);
+            return {
+              id: r.bmPlayerId,
+              name: p?.name ?? r.name,
+              online: p !== undefined,
+              since: p ? p.since : null,
+              known: p?.known ?? false,
+              lastSeen: r.lastSeen,
+            };
+          }),
+        };
+      });
+      return {
+        at: s?.at ?? null,
+        stale: s !== undefined && now() - s.at > STALE_MS,
+        reason: !bm ? NOT_CONFIGURED : s ? (problem ? PROBLEM_TEXT[problem] : null) : reason(),
+        groups,
+      };
+    },
 
     address(relayId) {
       const s = data();
@@ -462,45 +606,52 @@ export function createBm(opts: {
 
     async track(args) {
       if (!bm) return NOT_CONFIGURED;
-      const server = active();
-      if (!server) return 'kein Server gekoppelt';
+      if (!active()) return 'kein Server gekoppelt';
       const { ref, rest } = splitRef(args);
       const group = unquote(rest);
       if (!ref || group === undefined) return TRACK_USAGE;
-      const s = data();
-      const mapping = mappingOf(server.relayId);
-      let target: { id: string; name: string; lastSeen: number | null };
-      if (/^\d+$/.test(ref) && Number(ref) < MAX_LIST_NUMBER) {
-        const listed = s?.players[Number(ref) - 1];
-        if (!listed) return 'nicht gefunden';
-        target = { id: listed.id, name: listed.name, lastSeen: null };
-      } else if (parseBmPlayerRef(ref)) {
-        if (!mapping) return 'kein Server zugeordnet';
-        if (limited()) return LIMITED_TEXT;
-        try {
-          const status = await bm.player(parseBmPlayerRef(ref)!, mapping.bmId);
-          target = { id: status.id, name: safe(status.name), lastSeen: status.online ? null : status.lastSeen };
-        } catch (e) {
-          if (e instanceof BattlemetricsError && e.code === 'NOT_FOUND') return 'nicht gefunden';
-          return `Battlemetrics: ${PROBLEM_TEXT[fail(e)]}`;
-        }
-      } else {
-        if (!s) return reason();
-        const hits = matchName(s.players, (p) => p.name, ref);
-        const pick = pickOne(hits, (p) => `${s.players.indexOf(p) + 1}. ${p.name}`);
-        if ('text' in pick) return pick.text;
-        target = { id: pick.one.id, name: pick.one.name, lastSeen: null };
-      }
-      const wanted = safe(group || DEFAULT_GROUP, 32) || DEFAULT_GROUP;
-      const groupKey = wanted.toLowerCase();
-      const groupName = db.select().from(bmTracked).where(eq(bmTracked.groupKey, groupKey)).get()?.groupName ?? wanted;
-      const added = db
-        .insert(bmTracked)
-        .values({ bmPlayerId: target.id, groupKey, groupName, name: target.name, lastSeen: target.lastSeen })
-        .onConflictDoNothing()
-        .run();
-      if (added.changes === 0) return `schon getrackt: ${target.name} (${groupName})`;
-      return `getrackt: ${target.name} (Gruppe ${groupName})`;
+      return (await trackTarget(ref, group, false)).text;
+    },
+
+    async trackRef(ref, group) {
+      if (!bm) return { code: 'off', text: NOT_CONFIGURED };
+      return trackTarget(ref, group, true);
+    },
+
+    untrackId(playerId) {
+      if (!bm) return { code: 'off', text: NOT_CONFIGURED };
+      const removed = db
+        .delete(bmTracked)
+        .where(eq(bmTracked.bmPlayerId, playerId))
+        .returning()
+        .all()
+        .sort((a, b) => a.id - b.id);
+      if (removed.length === 0) return { code: 'not_found', text: 'nicht gefunden' };
+      const name = removed[0]!.name;
+      return { code: 'untracked', text: `nicht mehr getrackt: ${name}`, player: { id: playerId, name } };
+    },
+
+    regroup(playerId, group) {
+      if (!bm) return { code: 'off', text: NOT_CONFIGURED };
+      const own = db
+        .select()
+        .from(bmTracked)
+        .where(eq(bmTracked.bmPlayerId, playerId))
+        .orderBy(asc(bmTracked.id))
+        .all();
+      if (own.length === 0) return { code: 'not_found', text: 'nicht gefunden' };
+      const { groupKey, groupName } = groupFor(group);
+      // die Zeile in der Zielgruppe (sonst die älteste) bleibt, damit die Reihenfolge möglichst erhalten bleibt
+      const keep = own.find((r) => r.groupKey === groupKey) ?? own[0]!;
+      db.transaction((tx) => {
+        for (const r of own) if (r.id !== keep.id) tx.delete(bmTracked).where(eq(bmTracked.id, r.id)).run();
+        tx.update(bmTracked).set({ groupKey, groupName }).where(eq(bmTracked.id, keep.id)).run();
+      });
+      return {
+        code: 'regrouped',
+        text: `Gruppe von ${keep.name}: ${groupName}`,
+        player: { id: playerId, name: keep.name, group: groupName },
+      };
     },
 
     untrack(args) {

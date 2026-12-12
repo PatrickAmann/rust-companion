@@ -941,11 +941,13 @@ describe('RCP-0041 Grenzen im Quelltext', () => {
     );
   });
 
-  it('[AK Bot unverändert] der Kern ruft `onSnapshot` nur, wenn es jemand angibt; die neue Tabelle nutzt nur die App', () => {
+  // RCP-0051 ändert das: der Bot zeichnet den Verlauf über `onSnapshot` auf (Abschnitt A); die Aufzeichnung selbst
+  // liegt in `bmhistory.ts`, nicht im Battlemetrics-Modul und nicht in `app.ts`
+  it('[AK Bot unverändert] der Kern ruft `onSnapshot` nur, wenn es jemand angibt; die Tabelle schreibt nur `bmhistory.ts`', () => {
     const bm = read('packages/core/src/bm.ts');
     expect(bm).toContain('opts.onSnapshot?.(');
     expect(bm).not.toContain('bmObserved');
-    expect(read('packages/core/src/app.ts')).not.toMatch(/onSnapshot|bmObserved/);
+    expect(read('packages/core/src/app.ts')).not.toMatch(/bmObserved/);
   });
 });
 
