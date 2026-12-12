@@ -1,0 +1,424 @@
+// Zugang zur API des Companion-Servers (RCP-0051, Abschnitt D): nur die Endpunkte des Trackers, mit dem Geräte-Token
+// des Nutzers. Der Server ist aus Sicht der App fremd: jede Antwort wird streng geprüft (Typen, Längen, Anzahl), Texte
+// gehen durch `printable`. Das Token steht nur in der Kopfzeile `Authorization`; dieses Modul kennt kein Log und gibt
+// von Fehlern nur Art, Statuscode und die Fehlerkennung des Servers weiter, nie Adresse, Token oder Meldungen von
+// `fetch`. Keine Weiterleitungen (das Token ginge sonst an einen anderen Host), 10 s Frist, Antwort höchstens 1 MiB.
+import { printable } from '@rust-companion/core/rustplus/ports.js';
+
+/** Version der API, die die App spricht (`api` in `/api/v1/info`) */
+export const COMPANION_API = 1;
+export const TIMEOUT_MS = 10_000;
+/** Änderungen fragen am Server Battlemetrics (dort bis 15 s): länger warten, damit die Antwort ankommt */
+export const WRITE_TIMEOUT_MS = 20_000;
+/** Größte Antwort, die gelesen wird (der Server schickt höchstens 1 MiB) */
+export const MAX_BYTES = 1024 * 1024 + 1024;
+/** Form des Geräte-Tokens, wie die App es annimmt (der Server stellt `rc_` plus 43 Zeichen aus) */
+export const COMPANION_TOKEN_RE = /^[\x21-\x7e]{16,400}$/;
+/** Höchstzahlen, die eine Antwort einhalten muss (der Server hält 500 Einträge und 5000 Abschnitte ein) */
+export const MAX_ENTRIES = 500;
+export const MAX_GROUPS = 200;
+export const MAX_SECTIONS = 5000;
+const BM_ID_RE = /^\d{1,12}$/;
+const NAME_MAX = 100;
+const TEXT_MAX = 300;
+/** Zeitpunkte: ms seit Epoche, nicht negativ, vor dem Jahr 5000 */
+const TIME_MAX = 95_617_584_000_000;
+const MISSING = ['rustServer', 'battlemetrics', 'bmServer'] as const;
+export type CompanionMissing = (typeof MISSING)[number];
+
+export type CompanionErrorKind =
+  /** 401: Geräte-Token fehlt, falsch oder widerrufen */
+  | 'unauthorized'
+  /** 429: zu viele Anfragen; `retryMs` aus `Retry-After` */
+  | 'limited'
+  /** Netzfehler, Verbindung abgelehnt, Name unbekannt */
+  | 'unreachable'
+  | 'timeout'
+  /** Antwort unlesbar, zu groß, falscher Typ, Weiterleitung, Inhalt passt nicht zur API */
+  | 'invalid'
+  /** Server spricht eine andere Version der API */
+  | 'incompatible'
+  /** Der Server hat die Anfrage beantwortet, aber abgelehnt (z. B. `not_found`, `ambiguous`); `code`, `text` */
+  | 'refused';
+
+export class CompanionError extends Error {
+  constructor(
+    readonly kind: CompanionErrorKind,
+    readonly detail: { status?: number; code?: string; text?: string; retryMs?: number } = {},
+  ) {
+    super(kind);
+    this.name = 'CompanionError';
+  }
+}
+
+export interface CompanionBmServer {
+  id: string;
+  name: string;
+}
+
+export interface CompanionInfo {
+  version: string;
+  api: number;
+  /** Name des Geräte-Tokens am Server */
+  device: string;
+  piscord: boolean;
+  /** Name des aktiven Rust-Servers am Server; `null`: keiner */
+  server: string | null;
+  battlemetrics: { enabled: boolean; server: CompanionBmServer | null };
+  missing: CompanionMissing[];
+}
+
+export interface CompanionMember {
+  id: string;
+  name: string;
+  online: boolean;
+  since: number | null;
+  sinceKnown: boolean;
+  lastSeen: number | null;
+  changedAt: number | null;
+}
+
+export interface CompanionGroup {
+  key: string;
+  name: string;
+  online: number;
+  total: number;
+  members: CompanionMember[];
+}
+
+export interface CompanionList {
+  at: number | null;
+  ageMs: number | null;
+  stale: boolean;
+  reason: string | null;
+  battlemetrics: { enabled: boolean; server: CompanionBmServer | null };
+  groups: CompanionGroup[];
+  entries: number;
+  truncated: boolean;
+}
+
+export interface CompanionSection {
+  online: boolean;
+  start: number;
+  end: number;
+}
+
+export interface CompanionHistory {
+  id: string;
+  name: string;
+  from: number;
+  keepDays: number;
+  gapMs: number;
+  battlemetrics: CompanionBmServer | null;
+  reason: string | null;
+  sections: CompanionSection[];
+  truncated: boolean;
+}
+
+export interface CompanionChange {
+  result: 'tracked' | 'already' | 'untracked' | 'regrouped';
+  text: string;
+  player: { id: string; name: string; group: string | null } | null;
+}
+
+/** Was die App vom Companion-Server braucht; jede Methode wirft `CompanionError` */
+export interface CompanionApi {
+  info(): Promise<CompanionInfo>;
+  tracker(): Promise<CompanionList>;
+  /** Abschnitte eines getrackten Spielers; ohne `from` die ganze Aufbewahrung */
+  history(playerId: string, from?: number): Promise<CompanionHistory>;
+  track(ref: string, group: string): Promise<CompanionChange>;
+  untrack(playerId: string): Promise<CompanionChange>;
+  regroup(playerId: string, group: string): Promise<CompanionChange>;
+}
+
+/**
+ * Prüft und vereinheitlicht die eingetragene Adresse: nur `https://`, Ausnahme `http://` auf 127.0.0.1, `::1` oder
+ * `localhost` (Tests, Server auf demselben PC). Ohne Benutzer, Passwort, Abfrage und Anker; ein Pfad (Reverse-Proxy
+ * unter einem Unterordner) bleibt, ein angehängtes `/api/v1…` fällt weg. Ohne Schema gilt `https://`.
+ */
+export function parseCompanionAddress(raw: string): { ok: true; address: string } | { ok: false; text: string } {
+  const bad = (text: string) => ({ ok: false as const, text });
+  const text = raw.trim();
+  if (!text) return bad('Bitte die Adresse des Companion-Servers eingeben, z. B. https://rc.example.org.');
+  if (text.length > 300 || /[\s\p{C}]/u.test(text)) return bad('Das ist keine Adresse.');
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`;
+  let url: URL;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    return bad('Das ist keine Adresse.');
+  }
+  const host = url.hostname.toLowerCase();
+  const loopback = host === '127.0.0.1' || host === 'localhost' || host === '[::1]';
+  if (url.protocol === 'http:' && !loopback) {
+    return bad('Nur verschlüsselte Adressen (https://). http:// gilt nur für 127.0.0.1 und localhost.');
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return bad('Nur Adressen mit https:// sind möglich.');
+  if (url.username || url.password) return bad('Die Adresse darf keinen Benutzernamen und kein Passwort enthalten.');
+  if (url.search || url.hash || text.includes('?') || text.includes('#')) {
+    return bad('Die Adresse darf keine Abfrage (?…) und keinen Anker (#…) enthalten.');
+  }
+  const path = url.pathname.replace(/\/api\/v1(?:\/.*)?$/i, '').replace(/\/+$/, '');
+  const address = `${url.protocol}//${url.host}${path}`;
+  if (address.length > 300) return bad('Die Adresse ist zu lang.');
+  return { ok: true, address };
+}
+
+// --- Prüfung der Antworten ---
+
+type Obj = Record<string, unknown>;
+const invalid = (): never => {
+  throw new CompanionError('invalid');
+};
+const obj = (v: unknown): Obj => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : invalid());
+const bool = (v: unknown): boolean => (typeof v === 'boolean' ? v : invalid());
+const int = (v: unknown, min: number, max: number): number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : invalid();
+const time = (v: unknown): number => int(v, 0, TIME_MAX);
+const timeOrNull = (v: unknown): number | null => (v === null ? null : time(v));
+/** Text des Servers: eine druckbare Zeile, gekürzt; zu lang (über das Vierfache) gilt als unlesbar */
+const str = (v: unknown, max: number, empty = false): string => {
+  if (typeof v !== 'string' || v.length > max * 4) return invalid();
+  const text = printable(v, max);
+  return text || empty ? text : invalid();
+};
+const strOrNull = (v: unknown, max: number): string | null => (v === null ? null : str(v, max, true));
+const bmId = (v: unknown): string => (typeof v === 'string' && BM_ID_RE.test(v) ? v : invalid());
+const array = (v: unknown, max: number): unknown[] => (Array.isArray(v) && v.length <= max ? v : invalid());
+
+function bmServer(v: unknown): CompanionBmServer | null {
+  if (v === null) return null;
+  const o = obj(v);
+  return { id: bmId(o.id), name: str(o.name, NAME_MAX) };
+}
+
+function battlemetrics(v: unknown): CompanionList['battlemetrics'] {
+  const o = obj(v);
+  return { enabled: bool(o.enabled), server: bmServer(o.server) };
+}
+
+export function parseInfo(v: unknown): CompanionInfo {
+  const o = obj(v);
+  if (o.name !== 'rust-companion') return invalid();
+  const api = int(o.api, 0, 1000);
+  if (api !== COMPANION_API) throw new CompanionError('incompatible', { code: String(api) });
+  const server = o.server === null ? null : str(obj(o.server).name, NAME_MAX);
+  const missing = array(o.missing, 10).filter((m): m is CompanionMissing =>
+    (MISSING as readonly unknown[]).includes(m),
+  );
+  return {
+    version: str(o.version, 40),
+    api,
+    device: str(o.device, 32),
+    piscord: bool(o.piscord),
+    server,
+    battlemetrics: battlemetrics(o.battlemetrics),
+    missing: [...new Set(missing)],
+  };
+}
+
+export function parseList(v: unknown): CompanionList {
+  const o = obj(v);
+  let entries = 0;
+  const groups = array(o.groups, MAX_GROUPS).map((g): CompanionGroup => {
+    const go = obj(g);
+    const members = array(go.members, MAX_ENTRIES).map((m): CompanionMember => {
+      const mo = obj(m);
+      return {
+        id: bmId(mo.id),
+        name: str(mo.name, NAME_MAX),
+        online: bool(mo.online),
+        since: timeOrNull(mo.since),
+        sinceKnown: bool(mo.sinceKnown),
+        lastSeen: timeOrNull(mo.lastSeen),
+        changedAt: timeOrNull(mo.changedAt),
+      };
+    });
+    entries += members.length;
+    if (entries > MAX_ENTRIES) return invalid();
+    if (new Set(members.map((m) => m.id)).size !== members.length) return invalid();
+    return {
+      key: str(go.key, 64),
+      name: str(go.name, 64),
+      online: int(go.online, 0, 100_000),
+      total: int(go.total, 0, 100_000),
+      members,
+    };
+  });
+  if (new Set(groups.map((g) => g.key)).size !== groups.length) return invalid();
+  return {
+    at: timeOrNull(o.at),
+    ageMs: o.ageMs === null ? null : int(o.ageMs, 0, TIME_MAX),
+    stale: bool(o.stale),
+    reason: strOrNull(o.reason, TEXT_MAX),
+    battlemetrics: battlemetrics(o.battlemetrics),
+    groups,
+    entries: int(o.entries, 0, 1_000_000),
+    truncated: bool(o.truncated),
+  };
+}
+
+export function parseHistory(v: unknown, playerId: string): CompanionHistory {
+  const o = obj(v);
+  if (bmId(o.id) !== playerId) return invalid();
+  const sections = array(o.sections, MAX_SECTIONS).map((s): CompanionSection => {
+    const so = obj(s);
+    const start = time(so.start);
+    const end = time(so.end);
+    if (end < start) return invalid();
+    return { online: bool(so.online), start, end };
+  });
+  return {
+    id: playerId,
+    name: str(o.name, NAME_MAX),
+    from: time(o.from),
+    keepDays: int(o.keepDays, 1, 3650),
+    gapMs: int(o.gapMs, 0, 24 * 3_600_000),
+    battlemetrics: bmServer(o.battlemetrics),
+    reason: strOrNull(o.reason, TEXT_MAX),
+    sections,
+    truncated: bool(o.truncated),
+  };
+}
+
+const RESULTS = ['tracked', 'already', 'untracked', 'regrouped'] as const;
+
+export function parseChange(v: unknown): CompanionChange {
+  const o = obj(v);
+  const result = (RESULTS as readonly unknown[]).includes(o.result)
+    ? (o.result as CompanionChange['result'])
+    : invalid();
+  let player: CompanionChange['player'] = null;
+  if (o.player !== null && o.player !== undefined) {
+    const p = obj(o.player);
+    player = {
+      id: bmId(p.id),
+      name: str(p.name, NAME_MAX),
+      group: p.group === undefined || p.group === null ? null : str(p.group, 64, true),
+    };
+  }
+  return { result, text: str(o.text, TEXT_MAX), player };
+}
+
+/** Fehlerkennung und Text eines abgelehnten Aufrufs; anderes gilt als unlesbar */
+function parseRefusal(v: unknown): { code: string; text: string } {
+  const o = obj(v);
+  const code = typeof o.error === 'string' && /^[a-z_]{1,40}$/.test(o.error) ? o.error : invalid();
+  return { code, text: str(o.text, TEXT_MAX, true) };
+}
+
+// --- Abruf ---
+
+/** Liest höchstens `MAX_BYTES`; `null`: zu groß */
+async function readLimited(res: Response): Promise<string | null> {
+  const declared = Number(res.headers.get('Content-Length'));
+  if (Number.isFinite(declared) && declared > MAX_BYTES) return null;
+  const reader = res.body?.getReader();
+  if (!reader) return '';
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    parts.push(value);
+  }
+  return Buffer.concat(parts).toString('utf8');
+}
+
+/**
+ * Zugang zum Server unter `address` (geprüft mit `parseCompanionAddress`) mit diesem Geräte-Token. Ein Token anderer
+ * Form oder eine ungeprüfte Adresse gehen nicht hinaus.
+ */
+export function companionApi(address: string, token: string, fetchImpl: typeof fetch = fetch): CompanionApi {
+  const checked = parseCompanionAddress(address);
+  const usable = checked.ok && checked.address === address && COMPANION_TOKEN_RE.test(token);
+
+  async function call(method: string, path: string, body?: unknown): Promise<unknown> {
+    if (!usable) throw new CompanionError('invalid', { code: 'Form' });
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), method === 'GET' ? TIMEOUT_MS : WRITE_TIMEOUT_MS);
+    try {
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+        'User-Agent': 'rust-companion-desktop',
+      };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      let res: Response;
+      try {
+        res = await fetchImpl(`${address}${path}`, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+          // keine Weiterleitung: das Token ginge sonst an einen anderen Host
+          redirect: 'error',
+          signal: abort.signal,
+          credentials: 'omit',
+          referrerPolicy: 'no-referrer',
+        });
+      } catch {
+        // Meldungen von `fetch` nennen womöglich die Adresse: nur die Art
+        throw new CompanionError(abort.signal.aborted ? 'timeout' : 'unreachable');
+      }
+      if (res.status === 401) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new CompanionError('unauthorized', { status: 401 });
+      }
+      if (res.status === 429) {
+        await res.body?.cancel().catch(() => undefined);
+        const seconds = Number(res.headers.get('Retry-After'));
+        const wait = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 60_000;
+        throw new CompanionError('limited', { status: 429, retryMs: Math.min(Math.max(wait, 1_000), 3_600_000) });
+      }
+      const type = (res.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase();
+      let text: string | null;
+      try {
+        text = await readLimited(res);
+      } catch {
+        throw new CompanionError(abort.signal.aborted ? 'timeout' : 'unreachable', { status: res.status });
+      }
+      if (text === null) throw new CompanionError('invalid', { status: res.status, code: 'zu groß' });
+      let json: unknown;
+      try {
+        if (type !== 'application/json') throw new Error('Typ');
+        json = JSON.parse(text);
+      } catch {
+        // Reverse-Proxy ohne laufenden Dienst (502/503/504): nicht erreichbar; sonst unlesbar
+        throw new CompanionError(res.status >= 502 && res.status <= 504 ? 'unreachable' : 'invalid', {
+          status: res.status,
+        });
+      }
+      if (res.status >= 200 && res.status < 300) return json;
+      let refusal: { code: string; text: string };
+      try {
+        refusal = parseRefusal(json);
+      } catch {
+        throw new CompanionError('invalid', { status: res.status });
+      }
+      throw new CompanionError('refused', { status: res.status, ...refusal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const player = (id: string): string => (BM_ID_RE.test(id) ? id : invalid());
+
+  return {
+    info: async () => parseInfo(await call('GET', '/api/v1/info')),
+    tracker: async () => parseList(await call('GET', '/api/v1/tracker')),
+    async history(playerId, from) {
+      const query = from === undefined ? '' : `?from=${Math.max(0, Math.floor(from))}`;
+      return parseHistory(await call('GET', `/api/v1/tracker/${player(playerId)}/history${query}`), playerId);
+    },
+    track: async (ref, group) => parseChange(await call('POST', '/api/v1/tracker', { ref, group })),
+    untrack: async (playerId) => parseChange(await call('DELETE', `/api/v1/tracker/${player(playerId)}`)),
+    regroup: async (playerId, group) =>
+      parseChange(await call('PATCH', `/api/v1/tracker/${player(playerId)}`, { group })),
+  };
+}

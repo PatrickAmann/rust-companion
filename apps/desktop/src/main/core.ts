@@ -20,6 +20,8 @@ import { createAutomation, type Automation, type AutomationApi } from './automat
 import { createAutoServer, type AutoServer } from './autoserver.js';
 import { createFights, type DesktopFights } from './fights.js';
 import { createBases, type ClipboardPort, type DesktopBases } from './bases.js';
+import type { CompanionApi } from './companion-api.js';
+import { createCompanion, trackerBridge, type DesktopCompanion, type TrackerBridge } from './companion.js';
 import { createCameras, type CameraRecord, type DesktopCameras, type ThumbCache } from './cameras.js';
 import { createDeviceOwners } from './deviceowners.js';
 import { createDevices, type DesktopDevices } from './devices.js';
@@ -84,6 +86,10 @@ export interface DesktopCore {
   tracker: DesktopTracker;
   /** Eigener Steam-Web-API-Schlüssel für den Tracker (siehe `steamkey.ts`) */
   steamKey: DesktopSteamKey;
+  /** Companion-Server (RCP-0051, siehe `companion.ts`); `tick()` läuft über `watch()` */
+  companion: DesktopCompanion;
+  /** Aufrufe der Ansicht „Spieler & Tracker“: an den Tracker der App oder, mit Companion-Server, an den Server */
+  trackerView: TrackerBridge;
   /** Szenen, Regeln, Zeitpläne, Hotkeys, Oil-Rig-Timer (siehe `automation.ts`) */
   automation: AutomationApi;
   /** Basen mit Notizen und Türcodes (siehe `bases.ts`); `tick()` läuft über `watch()` */
@@ -137,6 +143,8 @@ export function createDesktopCore(opts: {
   steamNames?: SteamNames;
   /** Steam Web API mit dem eigenen Schlüssel des Nutzers (RCP-0047); ohne Angabe gibt es den Schlüssel nicht */
   steamApi?: SteamWebApi;
+  /** Companion-Server unter der Adresse des Nutzers (RCP-0051); ohne Angabe gibt es ihn nicht (kein Netz in Tests) */
+  companionApi?: (address: string, token: string) => CompanionApi;
   /** Globale Hotkeys (RCP-0042); ohne Angabe gibt es keine */
   hotkeys?: HotkeyPort;
   /** Zwischenablage für Türcodes (RCP-0043); ohne Angabe lässt sich nichts kopieren */
@@ -278,11 +286,23 @@ export function createDesktopCore(opts: {
     time: () => overview.time(),
     lastTeam: (relayId, maxAge) => overview.team(relayId, maxAge),
     quietAlarm: (relayId, entityId) => automation.isOilRig(relayId, entityId),
-    enemies: (relayId, at) => tracker.alarmLines(relayId, at),
+    enemies: (relayId, at) =>
+      companion.configured() ? companion.alarmLines(relayId, at) : tracker.alarmLines(relayId, at),
     link,
   });
   // Eigener Steam-API-Schlüssel (RCP-0047): nur für Profilname und Adresse im Tracker, auf Eingabe des Nutzers
   const steamKey = createSteamKey({ db, store: createStore(db), now, log, api: opts.steamApi, onChange });
+  // Companion-Server (RCP-0051): mit hinterlegtem Server gilt dessen Trackerliste, die eigenen Abrufe ruhen
+  const companion: DesktopCompanion = createCompanion({
+    db,
+    store: createStore(db),
+    now,
+    log,
+    api: opts.companionApi,
+    active: () => servers.active(),
+    onEvent: (e) => activity.tracker(e),
+    onChange,
+  });
   // Battlemetrics-Modul des Kerns ohne Chat (RCP-0041): eigene Quelle, unabhängig von der Rust+-Verbindung
   const tracker: DesktopTracker = createTracker({
     db,
@@ -293,9 +313,11 @@ export function createDesktopCore(opts: {
     api: opts.battlemetrics,
     steam: opts.steamNames,
     steamKey: steamKey.lookup,
+    remote: companion.remote,
     onEvent: (e) => activity.tracker(e),
     onChange,
   });
+  const trackerView = trackerBridge(tracker, companion);
 
   const cameras: DesktopCameras = createCameras({
     store: createStore(db),
@@ -396,10 +418,13 @@ export function createDesktopCore(opts: {
     source: () => autoServer.state(),
     trackable: () => tracker.hasToken(),
     // „Zuweisen …“ (RCP-0050): nur ID und Name der getrackten Spieler, nur mit eingerichtetem Modul
+    // mit Companion-Server (RCP-0051) dessen Liste, ohne eigene Anfrage
     tracked: () =>
-      tracker.hasToken()
-        ? db.select({ id: bmTracked.bmPlayerId, name: bmTracked.name }).from(bmTracked).orderBy(bmTracked.name).all()
-        : undefined,
+      companion.configured()
+        ? companion.trackedPlayers()
+        : tracker.hasToken()
+          ? db.select({ id: bmTracked.bmPlayerId, name: bmTracked.name }).from(bmTracked).orderBy(bmTracked.name).all()
+          : undefined,
     onChange,
   });
   const autoServer: AutoServer = createAutoServer({
@@ -608,6 +633,7 @@ export function createDesktopCore(opts: {
       automation.stop();
       stats.stop();
       tracker.stop();
+      companion.stop();
       steamKey.stop();
       activity.stop();
       // erst abbestellen (höchstens 1,5 s), dann die Verbindung schließen
@@ -678,6 +704,8 @@ export function createDesktopCore(opts: {
     cameras,
     tracker,
     steamKey,
+    companion,
+    trackerView,
     bases,
     feedStats(samples) {
       const active = servers.active();
@@ -697,8 +725,13 @@ export function createDesktopCore(opts: {
       // jedes Modul für sich: wirft eines, laufen die anderen weiter (vor allem das Leeren der Zwischenablage)
       guard('Zwischenablage leeren', () => void bases.tick().catch(failed('Zwischenablage leeren')));
       guard('Protokoll (Verbindung)', () => activity.watch());
-      // Battlemetrics: `tick()` fragt höchstens alle 60 s und nur mit Token und aktivem Server
-      guard('Battlemetrics', () => void tracker.tick().catch(failed('Battlemetrics')));
+      // Battlemetrics: `tick()` fragt höchstens alle 60 s und nur mit Token und aktivem Server; mit Companion-Server
+      // (RCP-0051) ruht der eigene Abruf, und die App fragt höchstens alle 60 s den Server
+      guard('Battlemetrics', () =>
+        companion.configured()
+          ? void companion.tick().catch(failed('Companion-Server'))
+          : void tracker.tick().catch(failed('Battlemetrics')),
+      );
       guard('Regeln', () => automation.tick());
       guard('Kämpfe', () => fights.tick());
       guard('Beobachten', () => {

@@ -3,6 +3,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { BattlemetricsError, type Battlemetrics } from '@rust-companion/core/battlemetrics/ports.js';
+import { CompanionError, type CompanionApi, type CompanionList } from './companion-api.js';
 import type { SteamNames } from './steamname.js';
 import type { SteamWebApi } from './steamweb.js';
 import {
@@ -135,6 +136,8 @@ export interface FakePorts {
   steamNames: SteamNames;
   /** Unechte Steam Web API (RCP-0047): kein Netz; nimmt nur Schlüssel an, die mit `probe` beginnen */
   steamApi: SteamWebApi;
+  /** Unechter Companion-Server (RCP-0051): im Speicher, kein Port; Adresse `FAKE_COMPANION.address` */
+  companion: (address: string, token: string) => CompanionApi;
   /** Auslöser für Probe-Ereignisse (Rauchtest, Entwicklung) */
   probe: {
     /** Alarm-Push des Probe-Servers; `false`, solange niemand zuhört */
@@ -167,6 +170,10 @@ export interface FakePorts {
     steamApiRequests(): number;
     /** Schaltet das Limit (HTTP 429) der unechten Community-Seite oder Web API an; `null`: beide aus */
     steamLimit(which: 'community' | 'api' | null): boolean;
+    /** Unechter Companion-Server: erreichbar (`ok`), nicht erreichbar (`down`) oder Token abgelehnt (`rejected`) */
+    companion(mode: FakeCompanionMode): boolean;
+    /** Zahl der Anfragen an den unechten Companion-Server */
+    companionRequests(): number;
   };
   stop(): void;
 }
@@ -602,7 +609,10 @@ export async function createFakePorts(
   const bm = createFakeBm(now);
   const steam = createFakeSteamNames();
   const steamApi = createFakeSteamWeb();
+  const companion = createFakeCompanion(now);
   const probe: FakePorts['probe'] = {
+    companion: (mode) => companion.mode(mode),
+    companionRequests: () => companion.requests(),
     releaseRequests: () => releaseRequests,
     bm: () => bm.toggle(),
     bmRequests: () => bm.requests(),
@@ -672,6 +682,7 @@ export async function createFakePorts(
     battlemetrics: bm.api,
     steamNames: steam.names,
     steamApi: steamApi.api,
+    companion: companion.api,
     probe,
     stop: () => server.close(),
   };
@@ -1007,5 +1018,174 @@ export function createFakeRustLog(): { lines(kind: 'start' | 'death' | 'log' | '
         [d + 0.2, enemy, 'you', 'm16a2.entity', 'riflebullet', 'head', '48.5m', '40.0', '0.0', 'killed'],
       ]);
     },
+  };
+}
+
+// --- Unechter Companion-Server (RCP-0051) ---
+
+/** Adresse und Geräte-Token, die der unechte Companion-Server annimmt (Token: alles, was mit `rc_probe` beginnt) */
+export const FAKE_COMPANION = {
+  address: 'https://probe.invalid',
+  token: 'rc_probe-0123456789abcdefghij',
+  device: 'probe-laptop',
+  version: '0.6.0',
+  bm: { id: '9000001', name: 'Probe-Server | Solo/Duo | Monthly [EU]' },
+};
+export type FakeCompanionMode = 'ok' | 'down' | 'rejected';
+
+/**
+ * Companion-Server im Speicher: Trackerliste in zwei Gruppen, Verlauf aus `fakeObserved`, Tracken nach BM-ID oder
+ * Namen mit denselben Antworten wie der echte Server (nicht gefunden, mehrdeutig, schon getrackt).
+ */
+export function createFakeCompanion(now: () => number = Date.now): {
+  api: (address: string, token: string) => CompanionApi;
+  mode(mode: FakeCompanionMode): boolean;
+  requests(): number;
+} {
+  const t0 = now();
+  let mode: FakeCompanionMode = 'ok';
+  let requests = 0;
+  const known = [
+    ...FAKE_BM_PLAYERS.map((p) => ({ id: p.id, name: p.name, minutes: p.minutes, online: true })),
+    ...[FAKE_BM_GUEST, FAKE_BM_OFFLINE, FAKE_BM_NAMESAKE].map((p) => ({ ...p, minutes: null, online: false })),
+  ];
+  const rows: { id: string; group: string }[] = [
+    { id: '900101', group: 'Nachbarn Ost' },
+    { id: FAKE_BM_OFFLINE.id, group: 'Nachbarn Ost' },
+    { id: '900103', group: 'Clan Süd' },
+  ];
+  const groupName = (raw: string) => {
+    const text = raw.trim().slice(0, 32) || 'Allgemein';
+    return rows.find((r) => r.group.toLowerCase() === text.toLowerCase())?.group ?? text;
+  };
+  const refuse = (code: string, text: string) => new CompanionError('refused', { status: 409, code, text });
+  const player = (p: (typeof known)[number], group: string | null) => ({ id: p.id, name: p.name, group });
+  const lastSeen = t0 - 3 * HOUR_MS;
+  const list = (): CompanionList => {
+    const at = now() - 20_000;
+    const keys = [...new Set(rows.map((r) => r.group.toLowerCase()))];
+    return {
+      at,
+      ageMs: 20_000,
+      stale: false,
+      reason: null,
+      battlemetrics: { enabled: true, server: FAKE_COMPANION.bm },
+      groups: keys.map((key) => {
+        const members = rows
+          .filter((r) => r.group.toLowerCase() === key)
+          .map((r) => {
+            const p = known.find((k) => k.id === r.id)!;
+            const since = p.online ? (p.minutes === null ? t0 - 5 * 60_000 : t0 - p.minutes * 60_000) : null;
+            return {
+              id: p.id,
+              name: p.name,
+              online: p.online,
+              since,
+              sinceKnown: p.online && p.minutes !== null,
+              lastSeen: p.online ? at : lastSeen,
+              changedAt: p.online ? since : lastSeen,
+            };
+          });
+        return {
+          key,
+          name: rows.find((r) => r.group.toLowerCase() === key)!.group,
+          online: members.filter((m) => m.online).length,
+          total: members.length,
+          members,
+        };
+      }),
+      entries: rows.length,
+      truncated: false,
+    };
+  };
+  return {
+    api(address, token) {
+      const check = () => {
+        requests++;
+        if (mode === 'down' || address !== FAKE_COMPANION.address) throw new CompanionError('unreachable');
+        if (mode === 'rejected' || !token.startsWith('rc_probe')) {
+          throw new CompanionError('unauthorized', { status: 401 });
+        }
+      };
+      return {
+        async info() {
+          check();
+          return {
+            version: FAKE_COMPANION.version,
+            api: 1,
+            device: FAKE_COMPANION.device,
+            piscord: true,
+            server: FAKE_SERVER,
+            battlemetrics: { enabled: true, server: FAKE_COMPANION.bm },
+            missing: [],
+          };
+        },
+        async tracker() {
+          check();
+          return list();
+        },
+        async history(id) {
+          check();
+          const p = known.find((k) => k.id === id);
+          if (!p || !rows.some((r) => r.id === id))
+            throw new CompanionError('refused', { status: 404, code: 'not_found' });
+          return {
+            id,
+            name: p.name,
+            from: now() - 90 * DAY_MS,
+            keepDays: 90,
+            gapMs: 300_000,
+            battlemetrics: FAKE_COMPANION.bm,
+            reason: null,
+            sections: fakeObserved(now()),
+            truncated: false,
+          };
+        },
+        async track(ref, group) {
+          check();
+          const wanted = ref.trim().toLowerCase();
+          let p = /^\d+$/.test(wanted)
+            ? known.find((k) => k.id === wanted)
+            : known.find((k) => k.name.toLowerCase() === wanted);
+          if (!p && !/^\d+$/.test(wanted)) {
+            const partial = known.filter((k) => k.name.toLowerCase().includes(wanted));
+            if (partial.length > 1) {
+              throw refuse('ambiguous', `mehrdeutig: ${partial.map((k, i) => `${i + 1}. ${k.name}`).join(', ')}`);
+            }
+            p = partial[0];
+          }
+          if (!p) throw new CompanionError('refused', { status: 404, code: 'not_found', text: 'nicht gefunden' });
+          const name = groupName(group);
+          if (rows.some((r) => r.id === p.id && r.group === name)) {
+            return { result: 'already', text: `schon getrackt: ${p.name} (${name})`, player: player(p, name) };
+          }
+          rows.push({ id: p.id, group: name });
+          return { result: 'tracked', text: `getrackt: ${p.name} (Gruppe ${name})`, player: player(p, name) };
+        },
+        async untrack(id) {
+          check();
+          const p = known.find((k) => k.id === id);
+          if (!p || !rows.some((r) => r.id === id))
+            throw new CompanionError('refused', { status: 404, code: 'not_found' });
+          for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.id === id) rows.splice(i, 1);
+          return { result: 'untracked', text: `nicht mehr getrackt: ${p.name}`, player: player(p, null) };
+        },
+        async regroup(id, group) {
+          check();
+          const p = known.find((k) => k.id === id);
+          const at = rows.findIndex((r) => r.id === id);
+          if (!p || at < 0) throw new CompanionError('refused', { status: 404, code: 'not_found' });
+          const name = groupName(group);
+          for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.id === id) rows.splice(i, 1);
+          rows.splice(Math.min(at, rows.length), 0, { id, group: name });
+          return { result: 'regrouped', text: `Gruppe von ${p.name}: ${name}`, player: player(p, name) };
+        },
+      };
+    },
+    mode(next) {
+      mode = next;
+      return true;
+    },
+    requests: () => requests,
   };
 }

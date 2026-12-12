@@ -8,7 +8,7 @@ import type { DesktopMap } from './map.js';
 import type { Minimap } from './minimap.js';
 import type { DesktopStats } from './stats.js';
 import type { DesktopSteamKey } from './steamkey.js';
-import type { DesktopTracker } from './tracker.js';
+import type { DesktopCompanion, TrackerBridge } from './companion.js';
 import type { UpdateCheck } from './update.js';
 import type { BaseCodeSecret, BaseResult } from '../shared/bases.js';
 import {
@@ -69,10 +69,13 @@ export interface BridgeDeps {
   automation: AutomationApi;
   /** Öffnet die Release-Seite der gemeldeten Version; nimmt bewusst keine Adresse entgegen */
   openRelease: () => boolean;
-  /** Spieler und Tracker (RCP-0041); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
-  tracker?: Omit<DesktopTracker, 'tick' | 'feed' | 'stop' | 'alarmLines' | 'add' | 'pick' | 'hasToken'> &
-    // RCP-0046; ohne Angabe (ältere Tests) gibt es die beiden Kanäle nicht
-    Partial<Pick<DesktopTracker, 'add' | 'pick'>>;
+  /**
+   * Spieler und Tracker (RCP-0041); ohne Angabe (ältere Tests) gibt es die Kanäle nicht. `add`/`pick` (RCP-0046):
+   * ohne Angabe gibt es die beiden Kanäle nicht. Mit Companion-Server verteilt `trackerBridge` (RCP-0051).
+   */
+  tracker?: TrackerBridge;
+  /** Companion-Server (RCP-0051); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
+  companion?: Pick<DesktopCompanion, 'state' | 'set' | 'remove' | 'check'>;
   /** Öffnet die Token-Seite von Battlemetrics; nimmt bewusst keine Adresse entgegen */
   openBmTokens?: () => boolean;
   /** Eigener Steam-Web-API-Schlüssel (RCP-0047); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
@@ -400,7 +403,7 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
     const isText = (v: unknown): v is string => typeof v === 'string' && v.length <= NAME_INPUT_MAX;
     ipc.handle(
       CHANNELS.tracker,
-      guard(() => tracker.state()),
+      guard((open) => tracker.state(open === true)),
     );
     ipc.handle(
       CHANNELS.trackerHistory,
@@ -470,6 +473,30 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
           ? tracker.move(playerId, groupKey, toGroup)
           : BAD_INPUT,
       ),
+    );
+  }
+  const companion = deps.companion;
+  if (companion) {
+    ipc.handle(
+      CHANNELS.companion,
+      guard(() => companion.state()),
+    );
+    // das Geräte-Token ist ein Geheimnis: es geht nur hinein, keine Antwort enthält es
+    ipc.handle(
+      CHANNELS.setCompanion,
+      guard((address, token) =>
+        typeof address === 'string' && address.length <= 400 && typeof token === 'string' && token.length <= 500
+          ? companion.set(address, token)
+          : BAD_INPUT,
+      ),
+    );
+    ipc.handle(
+      CHANNELS.removeCompanion,
+      guard(() => companion.remove()),
+    );
+    ipc.handle(
+      CHANNELS.checkCompanion,
+      guard(() => companion.check()),
     );
   }
   const steamKey = deps.steamKey;

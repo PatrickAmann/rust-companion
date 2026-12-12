@@ -61,6 +61,9 @@ const DAY = 24 * HOUR;
 const LIMITED = 'Battlemetrics: Limit erreicht. Bitte später erneut versuchen.';
 const WAIT = 'Bitte einen Augenblick warten.';
 const OFF = 'Kein Battlemetrics-Token hinterlegt.';
+/** RCP-0051: mit Companion-Server braucht nur die Suche per SteamID den eigenen Token */
+const REMOTE_NO_TOKEN =
+  'Eine SteamID löst die App mit deinem eigenen Battlemetrics-Token auf (Einstellungen → Battlemetrics); die SteamID geht nie an den Companion-Server. Ohne Token gib den Namen im Spiel oder die Battlemetrics-ID ein: die prüft der Server.';
 
 type Interval = { online: boolean; start: number; end: number };
 /** Minuten, die die Ortszeit vor UTC liegt (MEZ: 60) */
@@ -148,6 +151,20 @@ export interface TrackerEvent {
   text: string;
 }
 
+/**
+ * Companion-Server (RCP-0051): ist einer hinterlegt, gilt seine Trackerliste. Die App fragt Battlemetrics dann nicht
+ * mehr im Takt; „Spieler hinzufügen“ schickt BM-ID und Namen an den Server und löst nur eine SteamID selbst auf (mit
+ * dem eigenen Token), die nie die App verlässt: an den Server geht dann die BM-ID.
+ */
+export interface TrackerRemote {
+  /** Ist ein Server hinterlegt? */
+  on(): boolean;
+  /** Battlemetrics-Server, den der Server seinem aktiven Server zugeordnet hat; `null`: keiner oder unbekannt */
+  bmId(): string | null;
+  /** Trackt am Server; `ref`: BM-Spieler-ID oder Name */
+  track(ref: string, group: string): Promise<ActionResult>;
+}
+
 export interface DesktopTracker {
   state(): TrackerState;
   /** Ist ein Token hinterlegt (das Modul eingerichtet)? Ohne Anfrage und ohne den Stand zu bauen */
@@ -217,12 +234,16 @@ export function createTracker(opts: {
    * API (und nie von der Community-Seite), und Adressen …/id/<Name> lassen sich auflösen. Ohne Angabe: wie RCP-0046.
    */
   steamKey?: SteamKeyLookup;
+  /** Companion-Server (RCP-0051); ohne Angabe oder ohne hinterlegten Server wie bisher */
+  remote?: TrackerRemote;
   /** Login, Logout, Namenswechsel eines getrackten Spielers */
   onEvent: (e: TrackerEvent) => void;
   onChange: () => void;
   offset?: Offset;
 }): DesktopTracker {
   const { db, store, active, now, log, onChange } = opts;
+  /** Der Companion-Server, wenn einer hinterlegt ist (RCP-0051) */
+  const remoteOn = (): TrackerRemote | undefined => (opts.remote?.on() ? opts.remote : undefined);
   const offset = opts.offset ?? systemOffset;
   let module: BmModule | undefined;
   let port: Battlemetrics | undefined;
@@ -478,7 +499,8 @@ export function createTracker(opts: {
 
   async function tick(force = false): Promise<void> {
     const server = active();
-    if (stopped || !module || !server) return;
+    // mit Companion-Server ruhen die eigenen Abrufe (RCP-0051); Liste und Verlauf der App bleiben unangetastet
+    if (stopped || !module || !server || remoteOn()) return;
     const t = now();
     history.plausible(t);
     // Pause nach „Limit erreicht“, auch wenn eine Suche oder die Token-Prüfung sie ausgelöst hat
@@ -786,7 +808,8 @@ export function createTracker(opts: {
     track: (ref, rawGroup) => trackRef(ref, rawGroup, true),
 
     async add(raw, rawGroup) {
-      if (!module || !port) return bad(OFF);
+      const remote = remoteOn();
+      if (!remote && (!module || !port)) return bad(OFF);
       const keys = opts.steamKey;
       // Adresse …/id/<Name> (RCP-0047): nur mit hinterlegtem Schlüssel, und nur ein Name erwarteter Form
       const vanity = keys ? parseVanity(raw) : null;
@@ -795,6 +818,12 @@ export function createTracker(opts: {
       const input = vanity ? ({ kind: 'vanity', name: vanity.name! } as const) : classifyInput(raw);
       if (input.kind === 'bad') return bad(input.text);
       if (cleanGroup(rawGroup) === null) return bad(GROUP_TEXT);
+      // Companion-Server (RCP-0051): BM-ID und Name prüft der Server; eine SteamID löst die App selbst auf
+      if (remote && (input.kind === 'bm' || input.kind === 'name')) {
+        return tracked(await remote.track(input.kind === 'bm' ? input.id : input.name, rawGroup));
+      }
+      if (remote && (!module || !port)) return bad(REMOTE_NO_TOKEN);
+      if (!module || !port) return bad(OFF);
       if (input.kind === 'bm') return tracked(await trackRef(input.id, rawGroup, true));
       if (input.kind === 'name') {
         // Wie `!rust track <Name>` im Bot: wer gerade online ist und als Einziger genau so heißt (Groß-/Kleinschreibung
@@ -805,8 +834,16 @@ export function createTracker(opts: {
         if (exact.length === 1) return tracked(await trackRef(exact[0]!.id, rawGroup, true));
       }
       const server = active();
-      const mapping = server && mappingOf(server.relayId);
-      if (!mapping) return bad('Dem aktiven Server ist kein Battlemetrics-Server zugeordnet. Bitte zuerst zuordnen.');
+      // mit Companion-Server gilt dessen Zuordnung: dort steht der Spieler, der getrackt werden soll
+      const remoteBm = remote?.bmId();
+      const mapping = remote ? (remoteBm ? { bmId: remoteBm } : undefined) : server && mappingOf(server.relayId);
+      if (!mapping) {
+        return bad(
+          remote
+            ? 'Der Companion-Server hat seinem aktiven Server keinen Battlemetrics-Server zugeordnet (dort mit !rust bm).'
+            : 'Dem aktiven Server ist kein Battlemetrics-Server zugeordnet. Bitte zuerst zuordnen.',
+        );
+      }
       if (limited()) return bad(LIMITED);
       if (looking) return bad('Eine Suche läuft bereits.');
       if (tooSoon(lastLookup)) return bad(WAIT);
@@ -846,6 +883,8 @@ export function createTracker(opts: {
         const direct = await matchSteam(api, steamId, mapping.bmId);
         if (gone()) return bad(CHANGED);
         if (direct.one !== undefined) {
+          // an den Server geht nur die BM-ID, nie die SteamID; sie bleibt dann auch nicht als eigene Angabe stehen
+          if (remote) return tracked(await remote.track(direct.one, rawGroup));
           const result = await trackRef(direct.one, rawGroup, false);
           if (result.ok || result.text.startsWith('Schon getrackt:')) remember(direct.one, steamId);
           return tracked(result);
@@ -901,13 +940,18 @@ export function createTracker(opts: {
     },
 
     async pick(playerId, rawGroup) {
-      if (!module) return bad(OFF);
+      const remote = remoteOn();
+      if (!module) return bad(remote ? REMOTE_NO_TOKEN : OFF);
       const t = now();
       const fresh = lookup && lookup.generation === generation && t >= lookup.at && t - lookup.at <= LOOKUP_KEEP_MS;
       if (!lookup || !fresh || !lookup.ids.has(playerId)) {
         return bad('Dieser Spieler stammt nicht aus der letzten Suche. Bitte erneut suchen.');
       }
       const steamId = lookup.steamId;
+      if (remote) {
+        if (cleanGroup(rawGroup) === null) return bad(GROUP_TEXT);
+        return remote.track(playerId, rawGroup);
+      }
       const result = await trackRef(playerId, rawGroup, false);
       if (steamId && (result.ok || result.text.startsWith('Schon getrackt:'))) {
         remember(playerId, steamId);

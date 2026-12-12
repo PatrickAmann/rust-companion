@@ -946,6 +946,11 @@ h2.sub2 {
 .panel.focused {
   border-color: var(--text-accent);
 }
+/* RCP-0051: Companion-Server nicht erreichbar oder Token abgelehnt */
+.panel.warnpanel {
+  border-color: var(--text-warning);
+  margin-bottom: 14px;
+}
 .big {
   font-size: 20px;
   font-weight: 600;

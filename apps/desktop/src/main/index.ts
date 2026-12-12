@@ -27,6 +27,7 @@ import { registerBridge } from './bridge.js';
 import { createCameraRecorder } from './camera-record.js';
 import { fileThumbCache } from './cameras.js';
 import { createDesktopCore, type DesktopCore } from './core.js';
+import { companionApi } from './companion-api.js';
 import { createFakePorts, createFakeRustLog, fakeObserved } from './fake.js';
 import { memoryHotkeys, type HotkeyPort } from './hotkeys.js';
 import { captureLogin } from './login.js';
@@ -498,6 +499,8 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
     steamNames: 'steamNames' in ports ? ports.steamNames : steamProfiles(),
     // Steam Web API (RCP-0047): nur mit dem eigenen Schlüssel des Nutzers und nur auf seine Eingabe im Tracker
     steamApi: 'steamApi' in ports ? ports.steamApi : steamWebApi(),
+    // Companion-Server (RCP-0051): nur die Adresse, die der Nutzer einträgt; im Probe-Modus im Speicher, ohne Netz
+    companionApi: 'companion' in ports ? ports.companion : (address, token) => companionApi(address, token),
   });
   core = desktop;
   const area = (d: Electron.Display): Bounds => ({ ...d.workArea });
@@ -551,7 +554,8 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
       return true;
     },
     bases: desktop.bases,
-    tracker: desktop.tracker,
+    tracker: desktop.trackerView,
+    companion: desktop.companion,
     openBmTokens: () => {
       // feste Adresse aus `tracker.ts`; aus der Oberfläche kommt keine
       if (fake) opened.push(BM_TOKEN_URL);
@@ -605,6 +609,12 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
             }
             // Steam (RCP-0047): Limit der Community-Seite (`community`) oder der Web API (`api`) an- und abschalten
             if (name === 'steamLimit') return ports.probe.steamLimit(arg === 'community' || arg === 'api' ? arg : null);
+            // Companion-Server (RCP-0051): erreichbar, nicht erreichbar, Token abgelehnt; danach sofort ein Abruf
+            if (name === 'companion') {
+              if (arg !== 'ok' && arg !== 'down' && arg !== 'rejected') return false;
+              ports.probe.companion(arg);
+              return desktop.companion.tick(true).then(() => true);
+            }
             // Hotkey gedrückt (RCP-0042): `false`, wenn die Kombination nicht angemeldet ist
             if (name === 'hotkey') return typeof arg === 'string' && !!probeHotkeys?.press(arg.slice(0, 40));
             // Probe-Zwischenablage (RCP-0043): nur ob und wie viel darin steht, nie der Inhalt
@@ -621,6 +631,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
                 bmRequests: ports.probe.bmRequests(),
                 steamRequests: ports.probe.steamRequests(),
                 steamApiRequests: ports.probe.steamApiRequests(),
+                companionRequests: ports.probe.companionRequests(),
               };
             }
             return null;

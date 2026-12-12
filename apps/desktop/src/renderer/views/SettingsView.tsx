@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AppInfo, AppState, AutoServerState, NotifySettings, UpdateState } from '../../shared/api.js';
-import { DATE, Notice, Skel, type Actions } from '../ui.js';
+import type {
+  AppInfo,
+  AppState,
+  AutoServerState,
+  CompanionState,
+  NotifySettings,
+  UpdateState,
+} from '../../shared/api.js';
+import { DATE, Notice, Skel, STAMP, type Actions } from '../ui.js';
 import { onChangedReload } from '../changed.js';
+import { missingText } from './TrackerView.js';
 
 const SWITCHES: { key: keyof NotifySettings; label: string; hint?: string }[] = [
   { key: 'death', label: 'Tod eines Teammitglieds' },
@@ -243,6 +251,231 @@ function Battlemetrics() {
             Der Token liegt nur in der Datenbank im Datenordner, nie im Log, und wird hier nicht wieder angezeigt. Beim
             Speichern prüft ihn eine Anfrage an Battlemetrics. Entfernen schaltet das Modul ab; getrackte Spieler und
             ihr Verlauf bleiben, bis du sie in „Spieler &amp; Tracker“ entfernst.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Companion-Server (RCP-0051): Adresse und Geräte-Token hinterlegen, prüfen, ersetzen, entfernen. Die Oberfläche
+ * sieht Adresse und Stand, nie das Token.
+ */
+function Companion() {
+  const [state, setState] = useState<CompanionState>();
+  const [address, setAddress] = useState<string>();
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [note, setNote] = useState<Notice>();
+  const load = () =>
+    window.rc.companion().then(
+      (s) => {
+        setState(s);
+        // die Adresse steht im Feld, bis der Nutzer sie ändert (sie ist kein Geheimnis)
+        setAddress((a) => a ?? s.address ?? '');
+      },
+      () => undefined,
+    );
+  useEffect(() => {
+    void load();
+    // Stand und Grund ändern sich mit jedem Abruf im Hintergrund
+    return onChangedReload(load);
+  }, []);
+  const fail = (e: unknown) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
+  const save = () => {
+    setNote(undefined);
+    setBusy(true);
+    window.rc
+      .setCompanion(address ?? '', token)
+      .then((r) => {
+        setNote({ ok: r.ok, text: r.text ?? 'Server hinterlegt.' });
+        // das Feld leeren: das Token steht danach nur noch in der Datenbank; die Adresse so, wie sie gespeichert ist
+        if (r.ok) {
+          setToken('');
+          setAddress(undefined);
+        }
+      }, fail)
+      .finally(() => {
+        setBusy(false);
+        void load();
+      });
+  };
+  const check = () => {
+    setNote(undefined);
+    setBusy(true);
+    window.rc
+      .checkCompanion()
+      .then((r) => setNote({ ok: r.ok, text: r.text ?? 'Abgefragt.' }), fail)
+      .finally(() => {
+        setBusy(false);
+        void load();
+      });
+  };
+  const remove = () => {
+    setConfirm(false);
+    window.rc
+      .removeCompanion()
+      .then((r) => setNote({ ok: r.ok, text: r.text ?? 'Server entfernt.' }), fail)
+      .finally(() => {
+        setAddress('');
+        void load();
+      });
+  };
+  const has = state?.configured ?? false;
+  return (
+    <div className="panel" data-testid="companion">
+      <h2>Companion-Server</h2>
+      <div className="k">
+        Freiwillig. Ein eigener Companion-Server (der Bot von rust-companion mit eingeschalteter API) beobachtet
+        getrackte Spieler rund um die Uhr, auch wenn diese App nicht läuft. „Spieler &amp; Tracker“ zeigt dann die Liste
+        und den Verlauf des Servers: eine Liste für das ganze Team, dieselbe wie !rust tracked in Piscord.
+      </div>
+      {state === undefined || address === undefined ? (
+        <div className="skelcol top-gap" data-testid="skeleton">
+          <Skel w="lg" />
+          <Skel w="md" />
+          <Skel w="lg" />
+        </div>
+      ) : (
+        <>
+          <div className="kv wide top-gap">
+            <span>Server</span>
+            <span className={state.problem ? 'warn' : has ? 'ok' : undefined} data-testid="companion-state">
+              {!has
+                ? 'nicht hinterlegt'
+                : state.rejected
+                  ? 'Token abgelehnt'
+                  : state.problem
+                    ? 'nicht erreichbar'
+                    : 'hinterlegt'}
+            </span>
+            {has ? (
+              <>
+                <span>Adresse</span>
+                <span className="sel" data-testid="companion-address">
+                  {state.address}
+                </span>
+                <span>Gerät</span>
+                <span className="sel" data-testid="companion-device">
+                  {state.device ?? '—'}
+                </span>
+                <span>Version</span>
+                <span>{state.version ?? '—'}</span>
+                <span>Rust-Server</span>
+                <span className="sel">{state.server ?? '—'}</span>
+                <span>Battlemetrics</span>
+                <span className="sel">
+                  {state.bm === null
+                    ? '—'
+                    : !state.bm.enabled
+                      ? 'nicht eingerichtet'
+                      : state.bm.server
+                        ? `${state.bm.server.name} (ID ${state.bm.server.id})`
+                        : 'kein Server zugeordnet'}
+                </span>
+                <span>Zuletzt erreicht</span>
+                <span>{state.checkedAt !== null ? STAMP.format(state.checkedAt) : '—'}</span>
+              </>
+            ) : null}
+          </div>
+          {has && state.problem ? (
+            <div className="m warn" role="status" data-testid="companion-problem">
+              {state.problem}
+            </div>
+          ) : null}
+          {has
+            ? state.missing.map((m) => (
+                <div className="m warn" key={m} data-testid="companion-missing">
+                  {missingText(m)}
+                </div>
+              ))
+            : null}
+          <form
+            className="tform"
+            onSubmit={(e) => {
+              e.preventDefault();
+              save();
+            }}
+          >
+            <input
+              className="input"
+              value={address}
+              maxLength={300}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Adresse, z. B. rc.example.org"
+              aria-label="Adresse des Companion-Servers"
+              data-testid="companion-address-input"
+              onChange={(e) => setAddress(e.target.value)}
+            />
+            <input
+              className="input"
+              type="password"
+              value={token}
+              maxLength={400}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={has ? 'Neues Geräte-Token, um das alte zu ersetzen' : 'Geräte-Token (rc_…)'}
+              aria-label="Geräte-Token"
+              data-testid="companion-token"
+              onChange={(e) => setToken(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="btn sm pri"
+              disabled={busy || !token.trim() || !address.trim()}
+              data-testid="companion-save"
+            >
+              {busy ? 'Prüfe …' : has ? 'Ersetzen' : 'Prüfen und speichern'}
+            </button>
+          </form>
+          {has ? (
+            <div className="acts">
+              <button type="button" className="btn sm" disabled={busy} data-testid="companion-check" onClick={check}>
+                Jetzt abfragen
+              </button>
+              {confirm ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn sm danger"
+                    disabled={busy}
+                    data-testid="companion-remove-confirm"
+                    onClick={remove}
+                  >
+                    Wirklich entfernen
+                  </button>
+                  <button type="button" className="btn sm" onClick={() => setConfirm(false)}>
+                    Abbrechen
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={busy}
+                  data-testid="companion-remove"
+                  onClick={() => setConfirm(true)}
+                >
+                  Server entfernen
+                </button>
+              )}
+            </div>
+          ) : null}
+          {note ? (
+            <div className={`m ${note.ok ? 'ok' : 'warn'}`} role="status" data-testid="companion-note">
+              {note.text}
+            </div>
+          ) : null}
+          <div className="m">
+            Das Geräte-Token legt, wer den Server betreibt, auf dem Host an („node dist/main.js token add
+            &lt;Name&gt;“); es wird dort nur einmal angezeigt. In der App liegt es nur in der Datenbank im Datenordner,
+            nie im Log, und wird hier nicht wieder angezeigt. Beim Speichern prüft eine Anfrage, ob der Server das Token
+            annimmt. Nur verschlüsselt über HTTPS (unverschlüsselt nur zu 127.0.0.1 und localhost), keine
+            Weiterleitungen. Entfernen stellt den bisherigen Betrieb wieder her: die eigene Trackerliste der App und ihr
+            Verlauf bleiben dafür gespeichert.
           </div>
         </>
       )}
@@ -741,9 +974,9 @@ export function SettingsView(props: {
               <div className="m" data-testid="unlink-note">
                 Entfernen löscht Token, Zugangsdaten und Türcodes von diesem PC und meldet den Push-Empfang bei
                 Facepunch ab. Server, Geräte, Protokoll, Statistik, Marker, Basen, Kameralisten und der
-                Battlemetrics-Token bleiben auf diesem PC. Auch ein hinterlegter Steam-Schlüssel bleibt, ebenso die
-                Kampf-Daten aus dem Log des Rust-Clients (Tode mit Name und SteamID der Gegner, Treffer); die löschst du
-                unten unter „Rust-Client auf diesem PC“.
+                Battlemetrics-Token bleiben auf diesem PC. Auch ein hinterlegter Steam-Schlüssel und ein hinterlegter
+                Companion-Server (Adresse und Geräte-Token) bleiben, ebenso die Kampf-Daten aus dem Log des Rust-Clients
+                (Tode mit Name und SteamID der Gegner, Treffer); die löschst du unten unter „Rust-Client auf diesem PC“.
               </div>
             </>
           ) : (
@@ -759,6 +992,7 @@ export function SettingsView(props: {
         </div>
         <Notifications fake={info?.fake ?? false} />
         <Battlemetrics />
+        <Companion />
         <Steam focus={props.steamFocus ?? 0} />
         <RustClient focus={props.clientFocus ?? 0} />
         <div className="panel" data-testid="about">

@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|clearFights|closeCamera|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -1675,6 +1675,151 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const state = db.select().from(rustState).all();
       db.$client.close();
       expect(state.some((r) => r.key === 'desktopSteamKey' || r.value.includes(key))).toBe(false);
+    },
+    120_000,
+  );
+
+  // RCP-0051: Companion-Server gegen den unechten Server des Probe-Modus (im Speicher, kein Netz)
+  it.skipIf(!!packagedApp)(
+    '[RCP-0051] Server hinterlegen, Liste vom Server, tracken, entfernen, Verlauf, Ausfall, Server entfernen: wie vorher',
+    async () => {
+      const dataDir = tmp();
+      const { cdp } = await paired(dataDir);
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const nav = (view: string) => click(`nav button[data-view=${view}]`);
+      const address = 'https://probe.invalid';
+      const token = 'rc_probe-0123456789abcdefghij';
+      const wrong = 'rc_falsch-0123456789abcdefghij';
+      const probe = () => cdp.eval<{ bmRequests: number; companionRequests: number }>('window.rc.probe("state")');
+
+      // eigene Liste der App (RCP-0041) vorab über die Brücke: sie bleibt mit Server gespeichert und ungezeigt
+      expect(await cdp.eval('window.rc.setBmToken("probe-bm-token-0123456789").then((r) => r.ok)')).toBe(true);
+      expect(await cdp.eval('window.rc.assignBmServer("9000001").then((r) => r.ok)')).toBe(true);
+      await new Promise((r) => setTimeout(r, 2100));
+      expect(await cdp.eval('window.rc.trackPlayer("900105", "Eigene").then((r) => r.ok)')).toBe(true);
+      expect(await cdp.eval('window.rc.companion()')).toMatchObject({ available: true, configured: false });
+
+      // Einstellungen: falsches Token abgelehnt, richtiges geprüft und hinterlegt; Token-Feld ist ein Passwortfeld
+      await nav('settings');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-state]")', 'Abschnitt Companion-Server');
+      expect(await text('[data-testid=companion-state]')).toBe('nicht hinterlegt');
+      expect(await count('[data-testid=companion] [data-testid=skeleton]')).toBe(0);
+      expect(await cdp.eval('document.querySelector("[data-testid=companion-token]").type')).toBe('password');
+      await typeInto(cdp, '[data-testid=companion-address-input]', address);
+      await typeInto(cdp, '[data-testid=companion-token]', wrong);
+      await click('[data-testid=companion-save]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-note]")', 'Meldung zum Token');
+      expect(await text('[data-testid=companion-note]')).toContain('lehnt das Geräte-Token ab');
+      expect(await text('[data-testid=companion-state]')).toBe('nicht hinterlegt');
+      await typeInto(cdp, '[data-testid=companion-token]', token);
+      await click('[data-testid=companion-save]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=companion-state]")?.innerText === "hinterlegt"',
+        'Server hinterlegt',
+      );
+      expect(await text('[data-testid=companion-note]')).toBe(
+        'Companion-Server geprüft und hinterlegt (Gerät „probe-laptop“, Version 0.6.0).',
+      );
+      expect(await text('[data-testid=companion-device]')).toBe('probe-laptop');
+      expect(await cdp.eval('document.querySelector("[data-testid=companion-token]").value')).toBe('');
+      expect(await cdp.eval(`document.documentElement.outerHTML.includes(${JSON.stringify(token)})`)).toBe(false);
+      expect(
+        await cdp.eval(
+          `Promise.all([window.rc.companion(), window.rc.tracker(), window.rc.settings(), window.rc.state()]).then((a) => JSON.stringify(a).includes(${JSON.stringify(token)}))`,
+        ),
+      ).toBe(false);
+      await cdp.eval('document.querySelector("[data-testid=companion]").scrollIntoView()');
+      await shots(cdp, 'einstellungen-companion');
+
+      // Ansicht: Liste des Servers, gekennzeichnet; die eigene Liste („Eigene“) erscheint nicht; eigene Abrufe ruhen
+      const bmBefore = (await probe()).bmRequests;
+      await nav('tracker');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 2', 'Liste vom Server');
+      expect(await cdp.eval('document.querySelector("[data-testid=view-tracker]").dataset.source')).toBe('server');
+      expect(await text('[data-testid=tracker-remote-badge]')).toBe('vom Companion-Server');
+      expect(await text('[data-testid=tracker-remote-address]')).toBe(address);
+      expect(await text('[data-testid=tracker-sub]')).toMatch(
+        /^Companion-Server · 2 getrackt online · Stand vor \d+ s$/,
+      );
+      expect(
+        await cdp.eval('[...document.querySelectorAll("[data-testid=tracker-group] h2")].map((h) => h.innerText)'),
+      ).toEqual(['Gruppe „Nachbarn Ost“ 1 von 2 online', 'Gruppe „Clan Süd“ 1 von 1 online']);
+      expect(await count('[data-testid=group-rename]')).toBe(0);
+      expect(await count('[data-testid=group-remove]')).toBe(0);
+      expect(await count('[data-testid=tracker-mapping]')).toBe(0);
+      expect(await count('[data-testid=online-track]')).toBe(0);
+      expect(await count('[data-testid=tracked][data-player="900105"]')).toBe(0);
+      expect(await count('[data-testid=tracker-group] b')).toBe(0);
+      expect(await count('[data-testid=view-tracker] [data-testid=skeleton]')).toBe(0);
+      await shots(cdp, 'tracker-companion');
+
+      // tracken per Name: geht an den Server, die Liste kommt gleich neu
+      await typeInto(cdp, '[data-testid=add-input]', '.psY');
+      await typeInto(cdp, '[data-testid=add-group]', 'Clan Süd');
+      await click('[data-testid=add-submit]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 4', 'vier getrackt');
+      expect(await text('[data-testid=notice]')).toBe('Getrackt: .psY (Gruppe Clan Süd)');
+      // entfernen mit Bestätigung: am Server aus allen Gruppen
+      await click('[data-testid=tracked][data-player="900103"] [data-testid=tracked-remove]');
+      expect(await text('[data-testid=remove-confirm]')).toBe('Wirklich entfernen');
+      expect(await text('[data-testid=tracker-group][data-group="clan süd"]')).toContain('aus allen Gruppen');
+      await click('[data-testid=remove-confirm]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 3', 'entfernt');
+      expect(await text('[data-testid=notice]')).toBe('Nicht mehr getrackt: xX<b>RoofCamper</b>Xx');
+
+      // Verlauf vom Server
+      await click('[data-testid=tracked][data-player="900101"] [data-testid=tracked-history]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=history-week]").length === 8', 'acht Wochen');
+      expect(await text('[data-testid=history-coverage]')).toMatch(/^Vom Companion-Server beobachtet seit /);
+      await cdp.eval('document.querySelector("[data-testid=tracker-history]").scrollIntoView()');
+      await shots(cdp, 'tracker-companion-verlauf');
+      expect((await probe()).bmRequests).toBe(bmBefore);
+
+      // Ausfall: letzter Stand mit Alter und Grund, kein Rückfall auf die eigene Liste
+      expect(await cdp.eval('window.rc.probe("companion", "down")')).toBe(true);
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-remote-problem]")', 'Hinweis Ausfall');
+      expect(await text('[data-testid=tracker-remote-problem]')).toMatch(
+        /^Der Companion-Server ist nicht erreichbar\.\s+Gezeigt wird der letzte Stand vom Server, abgerufen vor \d+ s\./,
+      );
+      expect(await count('[data-testid=tracked]')).toBe(3);
+      // Verlauf schließen und nach oben: der Hinweis steht über der Liste
+      await click('[data-testid=tracker-history] h2 button');
+      await cdp.waitFor('!document.querySelector("[data-testid=tracker-history]")', 'Verlauf geschlossen');
+      await cdp.eval('document.querySelector(".content").scrollTop = 0');
+      await shots(cdp, 'tracker-companion-ausfall');
+      expect(await cdp.eval('window.rc.probe("companion", "rejected")')).toBe(true);
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=tracker-remote-problem]")?.innerText.includes("lehnt das Geräte-Token ab")',
+        'Token abgelehnt',
+      );
+      expect(await cdp.eval('window.rc.probe("companion", "ok")')).toBe(true);
+      await cdp.waitFor('!document.querySelector("[data-testid=tracker-remote-problem]")', 'wieder erreichbar');
+
+      // Server entfernen (mit Bestätigung): wieder die eigene Liste mit Zuordnung und Online-Liste
+      await nav('settings');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-remove]")', 'Server entfernen');
+      await click('[data-testid=companion-remove]');
+      await click('[data-testid=companion-remove-confirm]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=companion-state]")?.innerText === "nicht hinterlegt"',
+        'Server entfernt',
+      );
+      await nav('tracker');
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-mapping]")', 'eigene Ansicht');
+      expect(await cdp.eval('document.querySelector("[data-testid=view-tracker]").dataset.source')).toBeUndefined();
+      expect(await count('[data-testid=tracked]')).toBe(1);
+      expect(await text('[data-testid=tracker-group] h2')).toContain('Gruppe „Eigene“');
+
+      const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(logText).toContain('companion: Server hinterlegt');
+      expect(logText).toContain('companion: Server entfernt');
+      for (const secret of [token, wrong, 'probe.invalid']) expect(logText).not.toContain(secret);
+      const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
+      const state = db.select().from(rustState).all();
+      db.$client.close();
+      expect(state.some((r) => r.key.startsWith('desktopServer') || r.value.includes(token))).toBe(false);
     },
     120_000,
   );

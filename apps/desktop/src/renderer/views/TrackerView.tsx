@@ -1,5 +1,6 @@
 // Ansicht „Spieler & Tracker“ (RCP-0041): Online-Liste und getrackte Spieler in Gruppen aus dem Battlemetrics-Modul,
-// dazu der Verlauf je Spieler aus den eigenen Beobachtungen der App.
+// dazu der Verlauf je Spieler aus den eigenen Beobachtungen der App. Mit Companion-Server (RCP-0051) gilt dessen
+// Liste und Verlauf; was der Server nicht kann (Gruppen umbenennen/entfernen, Zuordnung, Online-Liste), fehlt dann.
 import {
   IconArrowsExchange,
   IconCalendarTime,
@@ -9,18 +10,21 @@ import {
   IconRadar,
   IconSearch,
   IconServer2,
+  IconServerBolt,
   IconTrash,
   IconUserPlus,
   IconUsersGroup,
 } from '@tabler/icons-react';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type {
   ActionResult,
   BmSearchResult,
+  CompanionMissing,
   TrackerGroup,
   TrackerHistory,
   TrackerLookup,
   TrackerMember,
+  TrackerRemoteState,
   TrackerState,
 } from '../../shared/api.js';
 import { useNow, when } from '../alarms.js';
@@ -39,9 +43,13 @@ const CELL_MIN_MS = 10 * 60_000;
 function useTracker(): { data: TrackerState | undefined; reload: () => void } {
   const [data, setData] = useState<TrackerState>();
   const last = useRef(0);
+  /** Der erste Abruf sagt dem Hauptprozess, dass die Ansicht geöffnet wurde (Companion-Server: sofort fragen) */
+  const opened = useRef(true);
   const load = useCallback(() => {
     last.current = Date.now();
-    window.rc.tracker().then(setData, () => undefined);
+    const open = opened.current;
+    opened.current = false;
+    window.rc.tracker(open).then(setData, () => undefined);
   }, []);
   useEffect(() => {
     load();
@@ -255,14 +263,28 @@ function History(props: { playerId: string; stamp: number | null; now: number; o
       ) : data === null ? (
         <div className="k">Für diesen Spieler gibt es keinen Verlauf.</div>
       ) : data.since === null ? (
-        <div className="k" data-testid="history-empty">
-          Noch nichts beobachtet. Der Verlauf beginnt mit dem nächsten Abruf und wächst nur, solange die App läuft.
+        <div className={`k${data.problem ? ' warn' : ''}`} data-testid="history-empty">
+          {data.problem
+            ? data.problem
+            : data.source === 'server'
+              ? 'Der Companion-Server hat diesen Spieler noch nicht beobachtet. Der Verlauf beginnt mit seinem nächsten Abruf.'
+              : 'Noch nichts beobachtet. Der Verlauf beginnt mit dem nächsten Abruf und wächst nur, solange die App läuft.'}
         </div>
       ) : (
         <>
           <div className="k" data-testid="history-coverage">
-            Beobachtet seit {when(data.since, now)}: {hours(data.observedMs)}, davon {hours(data.onlineMs)} online. Die
-            App sieht nur, was während ihrer Laufzeit geschieht; Zeiten ohne Beobachtung fehlen.
+            {data.source === 'server' ? (
+              <>
+                Vom Companion-Server beobachtet seit {when(data.since, now)}: {hours(data.observedMs)}, davon{' '}
+                {hours(data.onlineMs)} online. Der Server beobachtet rund um die Uhr, auch wenn diese App nicht läuft;
+                Zeiten, in denen er selbst ausfiel, fehlen.
+              </>
+            ) : (
+              <>
+                Beobachtet seit {when(data.since, now)}: {hours(data.observedMs)}, davon {hours(data.onlineMs)} online.
+                Die App sieht nur, was während ihrer Laufzeit geschieht; Zeiten ohne Beobachtung fehlen.
+              </>
+            )}
           </div>
           <h2 className="sub2">Spielzeit je Woche</h2>
           <div className="weeks" data-testid="history-weeks">
@@ -341,8 +363,11 @@ function MemberRow(props: {
   selected: boolean;
   onSelect: () => void;
   run: Run;
+  /** Liste des Companion-Servers (RCP-0051): ohne „Letzter Login“ und „Diese Woche“, Änderungen am Server */
+  remote: boolean;
 }) {
-  const { m, group, now, run } = props;
+  const { m, group, now, run, remote } = props;
+  const cols = remote ? 4 : 6;
   const [mode, setMode] = useState<'move' | 'remove'>();
   const [target, setTarget] = useState('');
   // online mit bekanntem Beginn: der Login laut Battlemetrics; sonst der Beginn der letzten beobachteten Sitzung
@@ -359,8 +384,12 @@ function MemberRow(props: {
           {m.online ? 'online' : m.lastSeen !== null ? `offline · seit ${when(m.lastSeen, now)}` : 'offline'}
         </td>
         <td>{m.online && m.since !== null ? `${m.known ? '' : 'mind. '}${duration(now - m.since)}` : '—'}</td>
-        <td>{login !== null ? when(login, now) : '—'}</td>
-        <td>{m.weekMs > 0 ? hours(m.weekMs) : '—'}</td>
+        {remote ? null : (
+          <>
+            <td>{login !== null ? when(login, now) : '—'}</td>
+            <td>{m.weekMs > 0 ? hours(m.weekMs) : '—'}</td>
+          </>
+        )}
         <td className="n acts-cell">
           <button
             type="button"
@@ -376,7 +405,7 @@ function MemberRow(props: {
             type="button"
             className="link"
             data-testid="tracked-move"
-            title="In eine andere Gruppe verschieben"
+            title={remote ? 'Gruppe am Companion-Server ändern' : 'In eine andere Gruppe verschieben'}
             aria-label={`${m.name} verschieben`}
             onClick={() => setMode('move')}
           >
@@ -386,7 +415,7 @@ function MemberRow(props: {
             type="button"
             className="link"
             data-testid="tracked-remove"
-            title="Aus der Gruppe entfernen"
+            title={remote ? 'Am Companion-Server nicht mehr tracken' : 'Aus der Gruppe entfernen'}
             aria-label={`${m.name} entfernen`}
             onClick={() => setMode('remove')}
           >
@@ -397,7 +426,7 @@ function MemberRow(props: {
       {m.steamId ? (
         <tr className={props.selected ? 'sub cur' : 'sub'}>
           <td
-            colSpan={6}
+            colSpan={cols}
             className="m sel"
             data-testid="tracked-steam"
             data-player={m.id}
@@ -409,7 +438,7 @@ function MemberRow(props: {
       ) : null}
       {mode ? (
         <tr>
-          <td colSpan={6}>
+          <td colSpan={cols}>
             {mode === 'move' ? (
               <form
                 className="tform flat"
@@ -426,7 +455,7 @@ function MemberRow(props: {
                   listId={`mv-${group.key}-${m.id}`}
                 />
                 <button type="submit" className="btn sm pri" disabled={!target.trim()} data-testid="move-confirm">
-                  Verschieben
+                  {remote ? 'Gruppe ändern' : 'Verschieben'}
                 </button>
                 <button type="button" className="btn sm" onClick={() => setMode(undefined)}>
                   Abbrechen
@@ -435,8 +464,9 @@ function MemberRow(props: {
             ) : (
               <div className="acts flat">
                 <span className="k">
-                  {m.name} aus „{group.name}“ entfernen? Steht der Spieler in keiner Gruppe mehr, wird sein Verlauf
-                  gelöscht.
+                  {remote
+                    ? `${m.name} am Companion-Server nicht mehr tracken (aus allen Gruppen)? Das gilt für alle, die diese Liste nutzen; den Verlauf löscht der Server beim nächsten Aufräumen.`
+                    : `${m.name} aus „${group.name}“ entfernen? Steht der Spieler in keiner Gruppe mehr, wird sein Verlauf gelöscht.`}
                 </span>
                 <button
                   type="button"
@@ -465,8 +495,11 @@ function Group(props: {
   selected: string | undefined;
   onSelect: (id: string) => void;
   run: Run;
+  /** Liste des Companion-Servers: Gruppen umbenennen und entfernen kann der Server nicht (RCP-0051) */
+  remote?: boolean;
 }) {
   const { group, run } = props;
+  const remote = props.remote ?? false;
   const [mode, setMode] = useState<'rename' | 'remove'>();
   const [name, setName] = useState(group.name);
   const online = group.members.filter((m) => m.online).length;
@@ -480,22 +513,24 @@ function Group(props: {
             {online} von {group.members.length} online
           </span>
         </span>
-        <span className="devacts nowrap">
-          <button
-            type="button"
-            className="link"
-            data-testid="group-rename"
-            onClick={() => {
-              setName(group.name);
-              setMode('rename');
-            }}
-          >
-            Umbenennen
-          </button>
-          <button type="button" className="link" data-testid="group-remove" onClick={() => setMode('remove')}>
-            Entfernen
-          </button>
-        </span>
+        {remote ? null : (
+          <span className="devacts nowrap">
+            <button
+              type="button"
+              className="link"
+              data-testid="group-rename"
+              onClick={() => {
+                setName(group.name);
+                setMode('rename');
+              }}
+            >
+              Umbenennen
+            </button>
+            <button type="button" className="link" data-testid="group-remove" onClick={() => setMode('remove')}>
+              Entfernen
+            </button>
+          </span>
+        )}
       </h2>
       {mode === 'rename' ? (
         <form
@@ -546,8 +581,12 @@ function Group(props: {
               <th>Name</th>
               <th>Status</th>
               <th>Sitzung</th>
-              <th>Letzter Login</th>
-              <th>Diese Woche</th>
+              {remote ? null : (
+                <>
+                  <th>Letzter Login</th>
+                  <th>Diese Woche</th>
+                </>
+              )}
               <th />
             </tr>
           </thead>
@@ -562,6 +601,7 @@ function Group(props: {
                 selected={props.selected === m.id}
                 onSelect={() => props.onSelect(m.id)}
                 run={run}
+                remote={remote}
               />
             ))}
           </tbody>
@@ -736,11 +776,20 @@ function AddPlayer(props: {
           ) : null}
         </div>
       ) : null}
-      <div className="m">
-        Name im Spiel genügt: Wer gerade online ist und als Einziger genau so heißt, wird sofort getrackt, sonst
-        erscheint eine Auswahl (auch Offline-Spieler). Namenswechsel folgen von selbst. Ebenfalls möglich: SteamID64,
-        Steam-Profiladresse, Battlemetrics-ID oder -Adresse. {state.tracked} von {state.maxTracked} Spielern getrackt.
-      </div>
+      {state.remote ? (
+        <div className="m" data-testid="add-remote-note">
+          Name im Spiel, Battlemetrics-ID oder -Adresse gehen an den Companion-Server; er trackt in seiner Liste (bei
+          mehreren passenden Namen nennt er sie, dann genauer eingeben). Eine SteamID löst die App mit deinem eigenen
+          Battlemetrics-Token selbst auf; an den Server geht nur die Battlemetrics-ID. {state.tracked} Spieler am Server
+          getrackt.
+        </div>
+      ) : (
+        <div className="m">
+          Name im Spiel genügt: Wer gerade online ist und als Einziger genau so heißt, wird sofort getrackt, sonst
+          erscheint eine Auswahl (auch Offline-Spieler). Namenswechsel folgen von selbst. Ebenfalls möglich: SteamID64,
+          Steam-Profiladresse, Battlemetrics-ID oder -Adresse. {state.tracked} von {state.maxTracked} Spielern getrackt.
+        </div>
+      )}
     </div>
   );
 }
@@ -875,6 +924,24 @@ export function TrackerView(props: {
       </section>
     );
   }
+  if (state.remote) {
+    return (
+      <RemoteTracker
+        state={state}
+        remote={state.remote}
+        now={now}
+        notice={notice}
+        setNotice={setNotice}
+        run={run}
+        selected={selected}
+        setSelected={setSelected}
+        head={head}
+        goSettings={props.goSettings}
+        goSteamKey={props.goSteamKey}
+        prefill={props.prefill}
+      />
+    );
+  }
   if (!state.token) {
     return (
       <section data-testid="view-tracker">
@@ -1000,6 +1067,220 @@ export function TrackerView(props: {
       <div className="m foot-note">
         Quelle: öffentliche Daten der offiziellen Battlemetrics-API. Stand vom{' '}
         {state.at !== null ? STAMP.format(state.at) : '—'}. Abruf einmal je Minute, solange die App läuft.
+      </div>
+    </section>
+  );
+}
+
+const MISSING_TEXT: Record<CompanionMissing, string> = {
+  rustServer: 'Der Server hat keinen aktiven Rust-Server (in Piscord koppeln: !rust link).',
+  battlemetrics: 'Battlemetrics ist am Server nicht eingerichtet (RC_BM_TOKEN).',
+  bmServer: 'Dem aktiven Server ist am Server kein Battlemetrics-Server zugeordnet (in Piscord: !rust bm).',
+};
+
+/** Was dem Companion-Server fehlt, als Sätze (auch für die Einstellungen) */
+export const missingText = (m: CompanionMissing) => MISSING_TEXT[m];
+
+/**
+ * „Spieler & Tracker“ mit Companion-Server (RCP-0051): Liste, Stand und Verlauf vom Server. Ist er nicht erreichbar
+ * oder lehnt das Token ab, bleibt der letzte Stand mit Alter und Grund stehen; die lokale Liste erscheint nicht.
+ */
+function RemoteTracker(props: {
+  state: TrackerState;
+  remote: TrackerRemoteState;
+  now: number;
+  notice: Notice | undefined;
+  setNotice: (n: Notice | undefined) => void;
+  run: Run;
+  selected: string | undefined;
+  setSelected: (id: string | undefined) => void;
+  head: (sub: string) => ReactNode;
+  goSettings: () => void;
+  goSteamKey: () => void;
+  prefill?: { text: string; n: number };
+}) {
+  const { state, remote, now, run, selected } = props;
+  const loaded = remote.fetchedAt !== null;
+  const sub = [
+    'Companion-Server',
+    state.at !== null ? `${state.online.length} getrackt online` : null,
+    state.at !== null ? `${state.stale ? 'letzter Stand' : 'Stand'} ${age(state.at, now)}` : null,
+    remote.problem ? 'nicht aktuell' : state.reason,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    <section data-testid="view-tracker" data-source="server">
+      {props.head(sub)}
+      <Notice notice={props.notice} />
+      {remote.problem ? (
+        <div className="panel warnpanel" role="status" data-testid="tracker-remote-problem">
+          <div className="line flat">
+            <div className="grow">
+              <div className="sel warn">{remote.problem}</div>
+              <div className="k">
+                {loaded
+                  ? `Gezeigt wird der letzte Stand vom Server, abgerufen ${age(remote.fetchedAt!, now)}. Die App fällt nicht auf ihre eigene Liste zurück.`
+                  : 'Vom Server liegt noch kein Stand vor. Die App fällt nicht auf ihre eigene Liste zurück.'}
+              </div>
+            </div>
+            <button type="button" className="btn sm" data-testid="tracker-remote-settings" onClick={props.goSettings}>
+              Zu den Einstellungen
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <div className="cols2">
+        <div className="stack wide">
+          <AddPlayer
+            key={`server|${props.prefill?.n ?? 0}`}
+            state={state}
+            now={now}
+            run={run}
+            notify={props.setNotice}
+            goSteamKey={props.goSteamKey}
+            prefill={props.prefill?.text}
+          />
+          {!loaded ? (
+            <div className="panel">
+              {remote.problem ? (
+                <div className="k" data-testid="tracker-remote-none">
+                  Keine Liste vom Server.
+                </div>
+              ) : (
+                <SkelLines rows={4} />
+              )}
+            </div>
+          ) : state.groups.length === 0 ? (
+            <div className="panel" data-testid="tracker-empty">
+              <h2>
+                <IconRadar size={16} stroke={1.75} aria-hidden="true" />
+                Tracker
+              </h2>
+              <div className="k">
+                Am Companion-Server ist noch kein Spieler getrackt. Suche oben nach Name, Battlemetrics-ID oder SteamID;
+                die Liste gilt für alle, die diesen Server nutzen (auch für !rust tracked in Piscord).
+              </div>
+            </div>
+          ) : (
+            state.groups.map((g) => (
+              <Group
+                key={g.key}
+                group={g}
+                groups={state.groups}
+                now={now}
+                selected={selected}
+                onSelect={props.setSelected}
+                run={run}
+                remote
+              />
+            ))
+          )}
+          {selected ? (
+            <History
+              key={selected}
+              playerId={selected}
+              stamp={state.at}
+              now={now}
+              onClose={() => props.setSelected(undefined)}
+            />
+          ) : null}
+        </div>
+        <div className="stack wide">
+          <div className="panel" data-testid="tracker-remote">
+            <h2 className="withbtn">
+              <span>
+                <IconServerBolt size={16} stroke={1.75} aria-hidden="true" />
+                Companion-Server
+              </span>
+              <span className="badge acc" data-testid="tracker-remote-badge">
+                vom Companion-Server
+              </span>
+            </h2>
+            <div className="kv wide">
+              <span>Adresse</span>
+              <span className="sel" data-testid="tracker-remote-address">
+                {remote.address}
+              </span>
+              <span>Rust-Server</span>
+              <span className="sel">{remote.server ?? '—'}</span>
+              <span>Battlemetrics</span>
+              <span className="sel" data-testid="tracker-mapped">
+                {state.mapping ? (
+                  <>
+                    {state.mapping.name} <span className="m">ID {state.mapping.bmId}</span>
+                  </>
+                ) : (
+                  '—'
+                )}
+              </span>
+              <span>Stand</span>
+              <span className={state.stale || remote.problem ? 'warn' : undefined} data-testid="tracker-remote-stand">
+                {state.at !== null
+                  ? `${state.stale ? 'letzter Stand ' : ''}${age(state.at, now)}${state.reason ? ` · ${state.reason}` : ''}`
+                  : loaded
+                    ? `Keine Daten: ${state.reason ?? 'noch kein Abruf'}`
+                    : '—'}
+              </span>
+            </div>
+            {remote.missing.map((m) => (
+              <div className="m warn" key={m} data-testid="tracker-remote-missing">
+                {missingText(m)}
+              </div>
+            ))}
+            {remote.truncated ? (
+              <div className="m warn">Der Server schickt höchstens 500 Einträge; weitere fehlen hier.</div>
+            ) : null}
+            <div className="m">
+              Eine Liste für das ganze Team: Änderungen hier gelten auch für !rust tracked in Piscord. Gruppen
+              umbenennen oder entfernen und die Zuordnung des Battlemetrics-Servers gehen nur am Server. Die eigene
+              Liste dieser App bleibt gespeichert und gilt wieder, wenn du den Server in den Einstellungen entfernst.
+            </div>
+          </div>
+          <div className="panel" data-testid="tracker-online">
+            <h2>
+              <IconUsersGroup size={16} stroke={1.75} aria-hidden="true" />
+              Getrackte Spieler online
+            </h2>
+            {!loaded ? (
+              remote.problem ? (
+                <div className="k">—</div>
+              ) : (
+                <SkelLines rows={3} />
+              )
+            ) : state.online.length === 0 ? (
+              <div className="k">Niemand aus der Liste online.</div>
+            ) : (
+              <div className="loglist">
+                {state.online.map((p) => (
+                  <div className="line" key={p.id} data-testid="online-player" data-player={p.id}>
+                    <div className="grow sel">
+                      {p.name}{' '}
+                      {p.groups.map((g) => (
+                        <span className="badge bad" key={g}>
+                          {g}
+                        </span>
+                      ))}
+                    </div>
+                    <span className="k">
+                      {p.known ? '' : 'mind. '}
+                      {duration(now - p.since)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="m">
+              Die vollständige Online-Liste des Servers zeigt nur der eigene Abruf der App, der mit Companion-Server
+              ruht.
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="m foot-note">
+        Quelle: Companion-Server (offizielle Battlemetrics-API mit dem Token des Servers, Abruf einmal je Minute rund um
+        die Uhr). Die App holt die Liste einmal je Minute und beim Öffnen dieser Ansicht.
+        {remote.fetchedAt !== null ? ` Zuletzt abgerufen ${STAMP.format(remote.fetchedAt)}.` : ''}
       </div>
     </section>
   );

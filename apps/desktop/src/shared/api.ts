@@ -469,8 +469,18 @@ export interface DesktopApi {
   dismissUpdate(): Promise<UpdateState>;
   /** Öffnet die Release-Seite der gemeldeten Version im Browser; die Adresse baut der Hauptprozess selbst */
   openRelease(): Promise<boolean>;
-  /** Spieler und Tracker über Battlemetrics (RCP-0041): letzter Stand, ohne eigene Anfrage */
-  tracker(): Promise<TrackerState>;
+  /**
+   * Spieler und Tracker über Battlemetrics (RCP-0041): letzter Stand, ohne eigene Anfrage. `open`: die Ansicht wurde
+   * gerade geöffnet; mit Companion-Server (RCP-0051) fragt die App dann den Server (höchstens alle 10 s).
+   */
+  tracker(open?: boolean): Promise<TrackerState>;
+  /** Companion-Server (RCP-0051): Adresse und Stand, nie das Token */
+  companion(): Promise<CompanionState>;
+  /** Prüft Adresse und Geräte-Token mit einer Anfrage und hinterlegt sie; ersetzt einen hinterlegten Server */
+  setCompanion(address: string, token: string): Promise<ActionResult>;
+  removeCompanion(): Promise<ActionResult>;
+  /** Fragt den hinterlegten Server sofort erneut (Info und Trackerliste) */
+  checkCompanion(): Promise<ActionResult>;
   /** Verlauf eines getrackten Spielers (BM-Spieler-ID); `null`: nicht getrackt oder Modul aus */
   trackerHistory(playerId: string): Promise<TrackerHistory | null>;
   /** Prüft den Battlemetrics-Token und hinterlegt ihn; er kommt nie zurück an die Oberfläche */
@@ -600,6 +610,10 @@ export const CHANNELS = {
   openRelease: 'rc:update-open',
   tracker: 'rc:tracker',
   trackerHistory: 'rc:tracker-history',
+  companion: 'rc:companion',
+  setCompanion: 'rc:companion-set',
+  removeCompanion: 'rc:companion-remove',
+  checkCompanion: 'rc:companion-check',
   setBmToken: 'rc:bm-token-set',
   removeBmToken: 'rc:bm-token-remove',
   openBmTokens: 'rc:bm-token-open',
@@ -1290,6 +1304,57 @@ export interface TrackerState {
   /** Zahl getrackter Spieler und die Obergrenze */
   tracked: number;
   maxTracked: number;
+  /**
+   * Companion-Server hinterlegt (RCP-0051): Liste, Stand und Verlauf kommen vom Server; `mapping`, `at`, `stale`,
+   * `reason` und `groups` sind dann die des Servers, `online` enthält nur getrackte Spieler. Ohne Server fehlt das Feld.
+   */
+  remote?: TrackerRemoteState;
+}
+
+/** Stand des Companion-Servers in der Ansicht „Spieler & Tracker“ (RCP-0051) */
+export interface TrackerRemoteState {
+  address: string;
+  /** Letzte erfolgreiche Antwort mit der Trackerliste (eigene Uhr); `null`: noch keine */
+  fetchedAt: number | null;
+  /** Warum der letzte Abruf scheiterte (nicht erreichbar, Token abgelehnt …); `null`: in Ordnung */
+  problem: string | null;
+  /** Der Server hat das Geräte-Token abgelehnt */
+  rejected: boolean;
+  /** Name des aktiven Rust-Servers am Server; `null`: keiner oder unbekannt */
+  server: string | null;
+  /** Was dem Server fehlt (aus `/api/v1/info`) */
+  missing: CompanionMissing[];
+  /** Mehr Einträge, als der Server schickt (über 500) */
+  truncated: boolean;
+}
+
+/** Was dem Companion-Server fehlt: aktiver Rust-Server, Battlemetrics-Token, Zuordnung des BM-Servers */
+export type CompanionMissing = 'rustServer' | 'battlemetrics' | 'bmServer';
+
+/**
+ * Companion-Server in den Einstellungen (RCP-0051): Adresse und was der Server über sich sagt; das Geräte-Token
+ * verlässt den Hauptprozess nie.
+ */
+export interface CompanionState {
+  /** `false`: in dieser App gibt es keinen Zugang (Tests ohne Netz) */
+  available: boolean;
+  configured: boolean;
+  /** Eingetragene Adresse (vereinheitlicht); `null` ohne Server */
+  address: string | null;
+  /** Name des Geräte-Tokens am Server */
+  device: string | null;
+  /** Version des Servers */
+  version: string | null;
+  /** Läuft der Server mit Piscord? */
+  piscord: boolean | null;
+  /** Aktiver Rust-Server am Server */
+  server: string | null;
+  bm: { enabled: boolean; server: { id: string; name: string } | null } | null;
+  missing: CompanionMissing[];
+  /** Letzte erfolgreiche Antwort (eigene Uhr) */
+  checkedAt: number | null;
+  problem: string | null;
+  rejected: boolean;
 }
 
 export interface TrackerWeek {
@@ -1316,6 +1381,10 @@ export interface TrackerHistory {
   observed: number[][];
   /** Aufbewahrung in Tagen */
   keepDays: number;
+  /** `server`: beobachtet vom Companion-Server rund um die Uhr (RCP-0051); ohne Angabe: von der App */
+  source?: 'server';
+  /** Der Server hat den Verlauf nicht geliefert (nicht erreichbar …) oder nennt einen Grund ohne Daten */
+  problem?: string;
 }
 
 export type BmSearchResult =
