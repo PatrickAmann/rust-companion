@@ -32,7 +32,7 @@ import type { DesktopBases } from './bases.js';
 import { CompanionError, type CompanionBase, type CompanionBaseList } from './companion-api.js';
 import { problemText } from './companion.js';
 import type { Store } from './settings.js';
-import type { SharedMapAccess } from './sharedmap.js';
+import { ambiguousError, type SharedMapAccess } from './sharedmap.js';
 
 /** Abruf höchstens so oft, solange die Ansicht fragt */
 export const BASES_POLL_MS = 15_000;
@@ -132,6 +132,16 @@ export function createSharedBases(opts: {
   let pausedUntil = -Infinity;
 
   const usable = (a: SharedMapAccess | undefined): a is SharedMapAccess => !!a?.api.baseList;
+  /** Zugang, zu dem ein Anker gehört (Adresse und SteamID; Nacharbeit RCP-0055) */
+  const ownerKey = (a: SharedMapAccess) => a.owner ?? a.key;
+  /** Anker dieses Zugangs; Anker anderer Zugänge oder ohne Zugang werden nie einer Basis am Server zugeordnet */
+  const mineAnchors = (a: SharedMapAccess, relay: string, wipe: string) =>
+    local.anchors(relay, wipe).filter((x) => x.remoteKey === ownerKey(a));
+  /**
+   * Nur eine Kennung aus der bestehenden, bestätigten Verbindung gilt dem Server als Meldung; sonst nur lesen
+   * (Nacharbeit RCP-0055)
+   */
+  const peekFor = (relay: string, wipe: string) => local.liveWipe(relay) !== wipe;
   const showTeam = () => store.read<unknown>(SHOW_KEY, true) !== false;
   const acknowledged = () => store.read<unknown>(ACK_KEY, false) === true;
   const standOf = (a: SharedMapAccess, relay: string, wipe: string) =>
@@ -163,7 +173,7 @@ export function createSharedBases(opts: {
   async function fetchNow(a: SharedMapAccess, relay: string, wipe: string): Promise<void> {
     const startedAt = now();
     try {
-      const list = await a.api.baseList!(relay, wipe);
+      const list = await a.api.baseList!(relay, wipe, peekFor(relay, wipe));
       if (opts.access()?.key !== a.key) return;
       stand = { key: a.key, relay, wipe, at: now(), startedAt, list };
       if (problemKind !== null) log('companion', 'Geteilte Basen: wieder abrufbar');
@@ -195,6 +205,14 @@ export function createSharedBases(opts: {
       }
     });
   }
+  /**
+   * Nach einem Netzfehler bei einer Änderung: Stand neu abrufen und warten; `undefined`, wenn das auch nicht geht
+   * (dann ist offen, ob die Änderung angekommen ist)
+   */
+  async function recheck(a: SharedMapAccess, ctx: BaseContext): Promise<Stand | undefined> {
+    await fetchNow(a, ctx.relayId, ctx.wipe);
+    return problemOf(a, ctx.relayId, ctx.wipe) === null ? standOf(a, ctx.relayId, ctx.wipe) : undefined;
+  }
   /** Nach einer eigenen Änderung: sofort neu abrufen */
   const after = (a: SharedMapAccess, ctx: BaseContext) => {
     onChange();
@@ -208,10 +226,22 @@ export function createSharedBases(opts: {
     if (st.known === 'pending') return { no: PENDING };
     return { st };
   }
-  /** Zugang und frischer Stand für eine Änderung, oder der Grund, warum es keine gibt */
-  function writable(ctx: BaseContext): { a: SharedMapAccess; s: Stand; st: BasesState } | { ok: false; text: string } {
+  /**
+   * Zugang und frischer Stand für eine Änderung (`read`: für das Abrufen eines Codes), oder der Grund, warum es keine
+   * gibt. Ändern nur mit bestätigter Verbindung zum Rust-Server (Nacharbeit RCP-0055)
+   */
+  function writable(
+    ctx: BaseContext,
+    read = false,
+  ): { a: SharedMapAccess; s: Stand; st: BasesState } | { ok: false; text: string } {
     const at = scoped(ctx);
     if ('no' in at) return at.no;
+    if (!read && at.st.known !== 'live') {
+      return {
+        ok: false,
+        text: 'Geteilte Basen lassen sich nur mit bestehender Verbindung zum Rust-Server ändern (Wipe dieser Verbindung).',
+      };
+    }
     const a = opts.access();
     if (!usable(a)) return { ok: false, text: NO_TEAM };
     const s = standOf(a, ctx.relayId, ctx.wipe);
@@ -273,7 +303,7 @@ export function createSharedBases(opts: {
     codeId: number,
   ): Promise<BaseCodeSecret> {
     try {
-      const code = await a.api.readCode!(ctx.relayId, ctx.wipe, b.id, codeId);
+      const code = await a.api.readCode!(ctx.relayId, ctx.wipe, b.id, codeId, peekFor(ctx.relayId, ctx.wipe));
       return { ok: true, code };
     } catch (e) {
       log('companion', `Geteilte Basen: Code nicht abgerufen (${kind(e)})`);
@@ -287,7 +317,7 @@ export function createSharedBases(opts: {
     remoteBaseId: number,
     codeId: number,
   ): { a: SharedMapAccess; b: CompanionBase } | { ok: false; text: string } {
-    const w = writable(ctx);
+    const w = writable(ctx, true);
     if ('ok' in w) return w;
     const b = baseOf(w.s, remoteBaseId);
     if (!b) return GONE;
@@ -296,9 +326,29 @@ export function createSharedBases(opts: {
     return { a: w.a, b };
   }
 
+  /**
+   * Anker ohne Zugang (vor der Nacharbeit angelegt): gehört die Basis am Server dem Nutzer, einmal diesem Zugang
+   * zuordnen; sonst (frischer Stand ohne sie) als private Basis zeigen. Nichts wird gelöscht.
+   */
+  function adoptLegacy(a: SharedMapAccess, ctx: BaseContext): boolean {
+    const s = standOf(a, ctx.relayId, ctx.wipe);
+    if (!s || !live(a, ctx.relayId, ctx.wipe)) return false;
+    let changed = false;
+    for (const anchor of local.anchors(ctx.relayId, ctx.wipe)) {
+      if (anchor.remoteKey !== null) continue;
+      const b = baseOf(s, anchor.remoteId);
+      if (b?.owner === 'self') changed = local.claimAnchor(ctx, anchor.id, ownerKey(a)).ok || changed;
+      else if (s.startedAt > anchor.updatedAt) {
+        changed = local.unanchor(ctx, anchor.id, { name: anchor.name, note: '', markerId: null }).ok || changed;
+      }
+    }
+    return changed;
+  }
+
   function summaries(st: BasesState, a: SharedMapAccess | undefined): BaseSummary[] {
     if (!st.relayId || !st.wipe) return [];
-    const anchors = local.anchors(st.relayId, st.wipe);
+    const all = local.anchors(st.relayId, st.wipe);
+    const anchors = a ? all.filter((x) => x.remoteKey === ownerKey(a)) : all;
     const s = a ? standOf(a, st.relayId, st.wipe) : undefined;
     const isLive = !!a && live(a, st.relayId, st.wipe);
     const p = a ? problemOf(a, st.relayId, st.wipe) : null;
@@ -346,10 +396,12 @@ export function createSharedBases(opts: {
         },
       });
     }
-    // eigene Anker ohne geteilte Basis im Stand: nicht abrufbar oder am Server nicht mehr vorhanden
-    for (const anchor of anchors) {
+    // eigene Anker ohne geteilte Basis im Stand: nicht abrufbar, am Server nicht mehr vorhanden oder eines anderen
+    // Zugangs (andere Adresse oder anderer Steam-Account; nie einer Basis gleicher ID zugeordnet)
+    for (const anchor of all) {
       if (used.has(anchor.id)) continue;
-      const missing = !!s && isLive && s.startedAt > anchor.updatedAt;
+      const other = !!a && anchor.remoteKey !== ownerKey(a);
+      const missing = other || (!!s && isLive && s.startedAt > anchor.updatedAt);
       out.push({
         ...anchor,
         note: '',
@@ -359,9 +411,11 @@ export function createSharedBases(opts: {
           anchor: anchor.id,
           owner: null,
           writable: false,
-          readOnly: missing
-            ? 'Der Companion-Server kennt diese geteilte Basis nicht mehr (gelöscht oder aufgeräumt). Behalte sie als private Basis oder lösch sie.'
-            : offline,
+          readOnly: other
+            ? 'Diese geteilte Basis gehört zu einem anderen Companion-Zugang (andere Adresse oder anderer Steam-Account). Behalte sie als private Basis.'
+            : missing
+              ? 'Der Companion-Server kennt diese geteilte Basis nicht mehr (gelöscht oder aufgeräumt). Behalte sie als private Basis.'
+              : offline,
           missing,
           updatedBy: null,
         },
@@ -372,10 +426,13 @@ export function createSharedBases(opts: {
 
   return {
     state() {
-      const st = local.state();
+      let st = local.state();
       const a = opts.access();
       const ok = usable(a);
-      if (ok && st.relayId && st.wipe && st.known !== 'pending') refresh(a, st.relayId, st.wipe, false);
+      if (ok && st.relayId && st.wipe && st.known !== 'pending') {
+        refresh(a, st.relayId, st.wipe, false);
+        if (adoptLegacy(a, { relayId: st.relayId, wipe: st.wipe })) st = local.state();
+      }
       const s = ok && st.relayId && st.wipe ? standOf(a, st.relayId, st.wipe) : undefined;
       const p = ok && st.relayId && st.wipe ? problemOf(a, st.relayId, st.wipe) : null;
       const shared = summaries(st, ok ? a : undefined);
@@ -397,6 +454,25 @@ export function createSharedBases(opts: {
     },
 
     async setVisibility(ctx, from, id, visibility, marker) {
+      if (from === 'local' && visibility === 'own') {
+        // Anker, der keiner eigenen geteilten Basis dieses Zugangs zugeordnet ist: als private Basis behalten
+        const at = scoped(ctx);
+        if ('no' in at) return at.no;
+        const anchor = local.anchors(ctx.relayId, ctx.wipe).find((x) => x.id === id);
+        if (!anchor) return GONE;
+        const a = opts.access();
+        const s = usable(a) ? standOf(a, ctx.relayId, ctx.wipe) : undefined;
+        const other = usable(a) && anchor.remoteKey !== ownerKey(a);
+        const gone =
+          usable(a) &&
+          !!s &&
+          live(a, ctx.relayId, ctx.wipe) &&
+          s.startedAt > anchor.updatedAt &&
+          !baseOf(s, anchor.remoteId);
+        if (!other && !gone) return { ok: false, text: 'Dafür „Privat machen“ an der geteilten Basis.' };
+        const kept = local.unanchor(ctx, anchor.id, { name: anchor.name, note: '', markerId: null });
+        return kept.ok ? { ok: true, text: 'Als private Basis behalten (ohne Notiz).' } : kept;
+      }
       const w = writable(ctx);
       if ('ok' in w) return w;
       const { a, s, st } = w;
@@ -434,9 +510,19 @@ export function createSharedBases(opts: {
         } catch (e) {
           if (refused(e, 'name_taken'))
             return { ok: false, text: 'Eine geteilte Basis mit diesem Namen gibt es schon.' };
-          return refusal(a, ctx, e);
+          const r = refusal(a, ctx, e);
+          if (!ambiguousError(e)) return r;
+          // Nacharbeit RCP-0055: vielleicht angelegt; neu abrufen und eine eigene, noch unverankerte gleichen Namens
+          // übernehmen, sonst bleibt alles lokal
+          const fresh = await recheck(a, ctx);
+          const anchored = new Set(mineAnchors(a, ctx.relayId, ctx.wipe).map((x) => x.remoteId));
+          const found = fresh?.list.bases.find(
+            (b) => b.owner === 'self' && !anchored.has(b.id) && b.name.toLowerCase() === base.name.toLowerCase(),
+          );
+          if (!found) return r;
+          made = found;
         }
-        const anchored = local.anchor(ctx, id, made.id);
+        const anchored = local.anchor(ctx, id, made.id, ownerKey(a));
         if (!anchored.ok) {
           // lokal ging es nicht: die neue geteilte Basis wieder weg, damit nichts doppelt ist
           try {
@@ -456,15 +542,8 @@ export function createSharedBases(opts: {
       }
       if (from === 'remote' && visibility === 'own') {
         const b = baseOf(s, id);
-        const anchors = local.anchors(ctx.relayId, ctx.wipe);
-        const anchor = anchors.find((x) => x.remoteId === id);
-        if (!b) {
-          // eigene geteilte Basis, die der Server nicht mehr kennt: als private Basis behalten
-          if (!anchor || s.startedAt <= anchor.updatedAt) return GONE;
-          const kept = local.unanchor(ctx, anchor.id, { name: anchor.name, note: '', markerId: null });
-          if (kept.ok) onChange();
-          return kept.ok ? { ok: true, text: 'Als private Basis behalten (ohne Notiz).' } : kept;
-        }
+        const anchor = mineAnchors(a, ctx.relayId, ctx.wipe).find((x) => x.remoteId === id);
+        if (!b) return GONE;
         if (b.owner !== 'self')
           return { ok: false, text: 'Nur eigene geteilte Basen lassen sich auf „privat“ stellen.' };
         const privates = st.bases.filter((x) => !x.shared);
@@ -486,7 +565,7 @@ export function createSharedBases(opts: {
           }
           values.push({ label: c.label, code: got.code });
         }
-        const made = anchor ? undefined : local.newAnchor(ctx, b.id, b.name);
+        const made = anchor ? undefined : local.newAnchor(ctx, b.id, b.name, ownerKey(a));
         if (made && !made.ok) return made;
         const anchorId = anchor?.id ?? (made as { ok: true; id: number }).id;
         const inserted: number[] = [];
@@ -514,9 +593,23 @@ export function createSharedBases(opts: {
         try {
           await a.api.deleteBase!(ctx.relayId, ctx.wipe, b.id, b.updatedAt);
         } catch (e) {
+          // Nacharbeit RCP-0055: nach einem Netzfehler erst nachsehen; weg → die lokale Kopie bleibt (Erfolg), nicht
+          // feststellbar → sie bleibt auch (doppelt ist besser als weg), noch da → zurücknehmen
+          const fresh = ambiguousError(e) ? await recheck(a, ctx) : s;
+          if (ambiguousError(e) && fresh && !baseOf(fresh, b.id)) {
+            after(a, ctx);
+            return { ok: true, text: 'Die Basis ist wieder privat; ihre Codes stehen nur noch auf diesem PC.' };
+          }
+          if (ambiguousError(e) && !fresh) {
+            onChange();
+            return {
+              ok: false,
+              text: 'Der Companion-Server war nicht erreichbar. Die Basis steht jetzt privat auf diesem PC; ob die geteilte noch besteht, zeigt der nächste Abruf (dann ggf. eine der beiden löschen).',
+            };
+          }
           if (!refused(e, 'not_found')) {
             // am Server blieb sie: die lokale Kopie wieder zurücknehmen (Anker wie vorher, eingefügte Codes weg)
-            const again2 = local.anchor(ctx, anchorId, b.id);
+            const again2 = local.anchor(ctx, anchorId, b.id, ownerKey(a));
             if (!again2.ok) log('app', 'Basen: Rücknahme des Ankers fehlgeschlagen');
             undo();
             after(a, ctx);
@@ -536,7 +629,7 @@ export function createSharedBases(opts: {
       if ('ok' in w) return w;
       const { a, s } = w;
       if (visibility === 'team') {
-        const anchor = local.anchors(ctx.relayId, ctx.wipe).find((x) => x.id === baseId);
+        const anchor = mineAnchors(a, ctx.relayId, ctx.wipe).find((x) => x.id === baseId);
         if (!anchor) return { ok: false, text: 'Ein Code lässt sich nur an einer geteilten Basis teilen.' };
         const b = baseOf(s, anchor.remoteId);
         if (!b) return GONE;
@@ -550,7 +643,14 @@ export function createSharedBases(opts: {
             await a.api.createCode!(ctx.relayId, ctx.wipe, b.id, label, code);
             return { ok: true };
           } catch (e) {
-            return refusal(a, ctx, e, ownerOf(b));
+            const r = refusal(a, ctx, e, ownerOf(b));
+            if (!ambiguousError(e)) return r;
+            // Nacharbeit RCP-0055: vielleicht angelegt; nur wenn der neue Stand einen neuen Code dieser Bezeichnung
+            // zeigt, gilt er als geteilt (dann wird er lokal gelöscht), sonst bleibt er lokal
+            const before = new Set(b.codes.map((c) => c.id));
+            const fresh = await recheck(a, ctx);
+            const now2 = fresh && baseOf(fresh, b.id);
+            return now2?.codes.some((c) => !before.has(c.id) && c.label === label) ? { ok: true } : r;
           }
         });
         after(a, ctx);
@@ -561,13 +661,13 @@ export function createSharedBases(opts: {
       if (b.owner !== 'self') return { ok: false, text: 'Nur Codes eigener Basen lassen sich auf „privat“ stellen.' };
       if (!b.codes.some((c) => c.id === codeId)) return CODE_GONE;
       const label = b.codes.find((c) => c.id === codeId)!.label;
-      const anchor = local.anchors(ctx.relayId, ctx.wipe).find((x) => x.remoteId === b.id);
+      const anchor = mineAnchors(a, ctx.relayId, ctx.wipe).find((x) => x.remoteId === b.id);
       if ((anchor?.codes.length ?? 0) >= CODES_MAX) {
         return { ok: false, text: `Mehr als ${CODES_MAX} private Codes je Basis gehen nicht.` };
       }
       const got = await fetchCode(a, ctx, b, codeId);
       if (!got.ok) return { ok: false, text: `Nicht zurückgeholt: ${got.text}` };
-      const made = anchor ? undefined : local.newAnchor(ctx, b.id, b.name);
+      const made = anchor ? undefined : local.newAnchor(ctx, b.id, b.name, ownerKey(a));
       if (made && !made.ok) return made;
       const anchorId = anchor?.id ?? (made as { ok: true; id: number }).id;
       const inserted = local.insertCode(ctx, anchorId, { label, code: got.code });
@@ -578,6 +678,20 @@ export function createSharedBases(opts: {
       try {
         await a.api.deleteCode!(ctx.relayId, ctx.wipe, b.id, codeId);
       } catch (e) {
+        // Nacharbeit RCP-0055: nach einem Netzfehler erst nachsehen (wie bei der Basis)
+        const fresh = ambiguousError(e) ? await recheck(a, ctx) : s;
+        const still = fresh ? baseOf(fresh, b.id)?.codes.some((c) => c.id === codeId) === true : true;
+        if (ambiguousError(e) && fresh && !still) {
+          after(a, ctx);
+          return { ok: true, text: 'Der Code ist wieder privat und steht nur auf diesem PC.' };
+        }
+        if (ambiguousError(e) && !fresh) {
+          onChange();
+          return {
+            ok: false,
+            text: 'Der Companion-Server war nicht erreichbar. Der Code steht jetzt privat auf diesem PC; ob der geteilte noch besteht, zeigt der nächste Abruf.',
+          };
+        }
         if (!refused(e, 'not_found')) {
           local.removeCode(ctx, anchorId, inserted.id);
           if (made) local.dropAnchor(ctx, anchorId);
@@ -609,7 +723,7 @@ export function createSharedBases(opts: {
         return { ok: false, text: 'Den Marker gibt es auf dieser Karte nicht (mehr).' };
       }
       const anchor =
-        b.owner === 'self' ? local.anchors(ctx.relayId, ctx.wipe).find((x) => x.remoteId === b.id) : undefined;
+        b.owner === 'self' ? mineAnchors(a, ctx.relayId, ctx.wipe).find((x) => x.remoteId === b.id) : undefined;
       // Geräte und Kameras gehören zum eigenen PC (nur am Anker); vorab prüfen, damit nichts halb gespeichert wird
       if (anchor && (r.devices !== undefined || r.cameras !== undefined)) {
         const check = local.saveAnchor(ctx, anchor.id, {
@@ -646,22 +760,11 @@ export function createSharedBases(opts: {
 
     async remove(ctx, remoteId) {
       const w = writable(ctx);
-      const at = scoped(ctx);
-      // eine eigene Basis, die der Server nicht mehr kennt, lässt sich auch ohne Server-Stand lokal löschen
-      if ('ok' in w) {
-        if ('no' in at) return at.no;
-        return w;
-      }
+      if ('ok' in w) return w;
       const { a, s } = w;
       const b = baseOf(s, remoteId);
-      const anchor = local.anchors(ctx.relayId, ctx.wipe).find((x) => x.remoteId === remoteId);
-      if (!b) {
-        if (anchor && s.startedAt > anchor.updatedAt) {
-          const r = local.dropAnchor(ctx, anchor.id);
-          return r;
-        }
-        return GONE;
-      }
+      const anchor = mineAnchors(a, ctx.relayId, ctx.wipe).find((x) => x.remoteId === remoteId);
+      if (!b) return GONE;
       if (!b.writable) return { ok: false, text: staleText(b.owner) };
       try {
         await a.api.deleteBase!(ctx.relayId, ctx.wipe, b.id, b.updatedAt);
@@ -767,7 +870,7 @@ export function createSharedBases(opts: {
         log('companion', `Geteilte Basen: Löschen fehlgeschlagen (${kind(e)})`);
         return { ok: false, text: problemText(e) };
       }
-      const kept = local.unanchorAll();
+      const kept = local.unanchorAll(ownerKey(a));
       stand = undefined;
       lastTry = undefined;
       onChange();

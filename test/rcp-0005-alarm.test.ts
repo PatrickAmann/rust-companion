@@ -234,9 +234,9 @@ type Env = Awaited<ReturnType<typeof boot>>;
 const settle = () => sleep(40);
 
 async function link(env: Env, fp: string) {
-  const before = env.chat.to(DM[fp]!).length;
-  env.chat.say(CODE[fp]!, fp, true);
-  await vi.waitFor(() => expect(env.chat.to(DM[fp]!).length).toBeGreaterThan(before));
+  // RCP-0057: Kopplung über die Einrichtung des Kerns; `owner` steht für eine frühere Kopplung per `!rust link`
+  const r = await env.app.setup.link(CODE[fp]!, { owner: fp });
+  expect(r.code).toBe('linked');
   await settle();
 }
 
@@ -658,11 +658,12 @@ describe('RCP-0005 anderer als aktiver Server', () => {
     expect(env.relay.open().every((c) => c.opts.serverId === 'relay-1')).toBe(true);
   });
 
-  it('[AK anderer Server] gesetzter Haupt-Account (!rust main) bestimmt den Kandidaten', async () => {
+  it('[AK anderer Server] gesetzter Haupt-Account (Einrichtung, früher !rust main) bestimmt den Kandidaten', async () => {
     const env = await boot();
     await setup(env, { servers: [SRV1, SRV2] });
-    env.chat.say(`!rust main ${mention(BOB)}`, ADMIN);
-    await vi.waitFor(() => expect(env.chat.to(CH).length).toBeGreaterThan(0));
+    // RCP-0057: Haupt-Account über die Einrichtung
+    const bob = env.app.setup.accounts().find((a) => a.steamId === STEAM[BOB]);
+    expect(env.app.setup.setMain(bob!.id).code).toBe('main');
     await settle();
     const before = env.relay.conns.length;
     alarm(env, ALICE, { id: 'relay-2', name: 'Zweiter Server' });

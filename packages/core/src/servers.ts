@@ -1,5 +1,5 @@
 // Server, Geräte, aktiver Server, Haupt-Account und die Verbindung zum aktiven Server über das Relay.
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import type { Db } from './db/index.js';
 import { accounts, devices, rustState, serverPlayers, servers } from './db/schema.js';
 import type { Log } from './log.js';
@@ -11,6 +11,14 @@ import {
   type RustPlusAuth,
   type RustPlusRelay,
 } from './rustplus/ports.js';
+
+/**
+ * Besitzer (`accounts.fingerprint`) eines über die App gekoppelten Accounts (RCP-0057): `app:` und eine Zufallskennung.
+ * Piscord-Fingerprints haben diese Form nie; solche Accounts gehören keinem Piscord-Mitglied (keine DMs, keine
+ * Erwähnungen). Die Kennung enthält bewusst keine SteamID (sie steht in Logzeilen und Anzeigen statt eines Namens).
+ */
+export const APP_OWNER_PREFIX = 'app:';
+export const isAppOwner = (fingerprint: string): boolean => fingerprint.startsWith(APP_OWNER_PREFIX);
 
 const RECONNECT_DELAYS_MS = [5_000, 15_000, 60_000];
 const DEVICE_TYPES: Record<number, string> = { 1: 'Smart Switch', 2: 'Smart Alarm', 3: 'Storage Monitor' };
@@ -82,8 +90,11 @@ export function mainSteamId(db: Db, now: number): { relayId: string; steamId: st
 }
 
 export interface ServerLink {
-  /** Übernimmt `server`/`entity` aus Push oder Verlauf; `undefined` bei anderem oder unvollständigem Inhalt */
-  store(account: Account, body: Record<string, unknown>): Pairing | undefined;
+  /**
+   * Übernimmt `server`/`entity` aus Push oder Verlauf; `undefined` bei anderem oder unvollständigem Inhalt. `at`:
+   * Zeitpunkt der Kopplung (RCP-0057, „zuletzt gekoppelt“; ohne Angabe jetzt)
+   */
+  store(account: Account, body: Record<string, unknown>, at?: number): Pairing | undefined;
   /** Übernimmt die Pairings aus Facepunchs Verlauf (ohne DM), danach neu auswählen */
   importHistory(account: Account): Promise<HistoryEntry[]>;
   /** Aktiver Server oder `undefined` */
@@ -93,6 +104,10 @@ export interface ServerLink {
   list(): { name: string; active: boolean }[];
   /** Wechselt den aktiven Server (1-basiert); liefert dessen Namen oder `undefined` */
   use(n: number): string | undefined;
+  /** Wechselt den aktiven Server nach Relay-ID (RCP-0057); liefert dessen Namen oder `undefined` */
+  select(relayId: string): string | undefined;
+  /** Seit wann die Verbindung zum aktiven Server besteht (RCP-0057); ohne Verbindung `undefined` */
+  connectedSince(): number | undefined;
   /** Setzt den Haupt-Account, wenn er eine aktive Kopplung mit Spieler-Token für den aktiven Server hat */
   setMain(fingerprint: string): boolean;
   /** Löscht die Spieler-Token eines Accounts (Entkoppeln, Neukopplung) */
@@ -305,7 +320,7 @@ export function createServerLink(opts: {
     if (target) open(target);
   }
 
-  function store(account: Account, body: Record<string, unknown>): Pairing | undefined {
+  function store(account: Account, body: Record<string, unknown>, at = now()): Pairing | undefined {
     const relayId = typeof body.id === 'string' ? body.id : '';
     if (!relayId) return undefined;
     // Der Account kann seit dem Netzaufruf (Verlauf) entkoppelt oder ersetzt worden sein
@@ -318,8 +333,11 @@ export function createServerLink(opts: {
       if (!/^\d+$/.test(playerId) || !/^-?\d+$/.test(playerToken)) return undefined;
       db.transaction((tx) => {
         tx.insert(servers)
-          .values({ relayId, name })
-          .onConflictDoUpdate({ target: servers.relayId, set: { name } })
+          .values({ relayId, name, pairedAt: at })
+          .onConflictDoUpdate({
+            target: servers.relayId,
+            set: { name, pairedAt: sql`max(coalesce(${servers.pairedAt}, 0), ${at})` },
+          })
           .run();
         tx.insert(serverPlayers)
           .values({ fingerprint: account.fingerprint, relayId, playerId, playerToken })
@@ -360,19 +378,20 @@ export function createServerLink(opts: {
   }
 
   return {
-    store(account, body) {
-      const stored = store(account, body);
+    store(account, body, at) {
+      const stored = store(account, body, at);
       if (stored) reselect();
       return stored;
     },
     async importHistory(account) {
       try {
         const entries = await auth.history(account.token);
-        for (const e of [...entries].sort((a, b) => a.at - b.at)) store(account, e.body);
+        for (const e of [...entries].sort((a, b) => a.at - b.at)) store(account, e.body, e.at > 0 ? e.at : now());
         reselect();
         return entries;
       } catch (e) {
-        log('rustplus', `Verlauf für ${account.steamId} nicht lesbar: ${String(e)}`);
+        // RCP-0057: SteamIDs nie im Log
+        log('rustplus', `Verlauf eines Accounts nicht lesbar: ${String(e)}`);
         return [];
       }
     },
@@ -392,6 +411,14 @@ export function createServerLink(opts: {
       reselect();
       return server.name;
     },
+    select(relayId) {
+      const server = db.select().from(servers).where(eq(servers.relayId, relayId)).get();
+      if (!server) return undefined;
+      setState('activeServer', server.relayId);
+      reselect();
+      return server.name;
+    },
+    connectedSince: () => (activeServer() !== undefined && pickTarget() !== undefined ? connectedAt : undefined),
     setMain(fingerprint) {
       const server = activeServer();
       if (!server || !candidates(server.relayId).some((c) => c.fingerprint === fingerprint)) return false;

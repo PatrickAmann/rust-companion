@@ -228,6 +228,8 @@ export interface CompanionMe {
   devices: CompanionDevice[];
   teams: { server: string; reportedAt: number; ageMs: number; valid: boolean; members: number; teammates: number }[];
   tracker: { allowed: boolean };
+  /** RCP-0057: darf den Server einrichten (fehlt das Feld bei älteren Servern: nein) */
+  operator: boolean;
 }
 
 export interface CompanionTeammate {
@@ -355,18 +357,20 @@ export interface CompanionAccountApi {
   reportTeam(report: CompanionTeamReport): Promise<CompanionTeam>;
   team(relay: string): Promise<CompanionTeam>;
   /** RCP-0054: geteilte Marker und Zonen; fehlen sie (älterer Ersatz in Tests), gibt es keine Team-Einträge */
-  mapItems?(relay: string, wipe: string, rev?: string): Promise<CompanionMapList>;
-  createMapItem?(relay: string, wipe: string, fields: CompanionMapFields): Promise<CompanionMapItem>;
+  /** `peek`: nur lesen, die Kennung gilt nicht als Meldung des Wipes (Nacharbeit RCP-0055) */
+  mapItems?(relay: string, wipe: string, rev?: string, peek?: boolean): Promise<CompanionMapList>;
+  createMapItem?(relay: string, wipe: string, fields: CompanionMapFields, peek?: boolean): Promise<CompanionMapItem>;
   updateMapItem?(
     relay: string,
     wipe: string,
     id: number,
     fields: CompanionMapFields,
     updatedAt: number,
+    peek?: boolean,
   ): Promise<CompanionMapItem>;
-  deleteMapItem?(relay: string, wipe: string, id: number, updatedAt: number): Promise<void>;
+  deleteMapItem?(relay: string, wipe: string, id: number, updatedAt: number, peek?: boolean): Promise<void>;
   /** RCP-0055: geteilte Basen und Türcodes; fehlen sie (älterer Ersatz in Tests), gibt es keine geteilten Basen */
-  baseList?(relay: string, wipe: string): Promise<CompanionBaseList>;
+  baseList?(relay: string, wipe: string, peek?: boolean): Promise<CompanionBaseList>;
   createBase?(relay: string, wipe: string, fields: CompanionBaseFields): Promise<CompanionBase>;
   updateBase?(
     relay: string,
@@ -387,9 +391,60 @@ export interface CompanionAccountApi {
   ): Promise<CompanionBaseCode>;
   deleteCode?(relay: string, wipe: string, baseId: number, codeId: number): Promise<void>;
   /** Klartext genau eines Codes (eine Anfrage je Anzeigen oder Kopieren); nirgends gemerkt */
-  readCode?(relay: string, wipe: string, baseId: number, codeId: number): Promise<string>;
+  readCode?(relay: string, wipe: string, baseId: number, codeId: number, peek?: boolean): Promise<string>;
   /** Löscht alle eigenen geteilten Basen und Codes am Server */
   deleteMyBases?(): Promise<{ bases: number; codes: number }>;
+}
+
+/** Ein gekoppelter Rust+-Account am Server (RCP-0057, `GET /api/v1/setup`); ohne Geheimnisse */
+export interface CompanionSetupAccount {
+  id: number;
+  steamId: string;
+  steamName: string;
+  status: 'active' | 'expired';
+  expiresAt: number;
+  linkedAt: number;
+  main: boolean;
+  via: 'app' | 'piscord';
+  servers: number[];
+}
+
+/** Ein gekoppelter Rust-Server am Server (RCP-0057) */
+export interface CompanionSetupServer {
+  id: number;
+  name: string;
+  active: boolean;
+  pairedAt: number | null;
+  accounts: number[];
+}
+
+/** Antwort von `GET /api/v1/setup` (RCP-0057) */
+export interface CompanionSetup {
+  accounts: CompanionSetupAccount[];
+  servers: CompanionSetupServer[];
+  connection: {
+    server: { id: number; name: string } | null;
+    connected: boolean;
+    since: number | null;
+    reason: string | null;
+    main: number | null;
+  };
+  piscord: boolean;
+}
+
+/** Höchstzahl der Accounts und Server, die die App aus `GET /api/v1/setup` annimmt */
+export const SETUP_MAX = 500;
+
+/**
+ * Einrichtung des Servers (RCP-0057, nur für Betreiber; sonst 403 `not_operator`). `link` trägt den Code der
+ * Facepunch-Anmeldung, ein Geheimnis: er geht nur in diesem Rumpf hinaus, die Antwort enthält ihn nie.
+ */
+export interface CompanionSetupApi {
+  setup(): Promise<CompanionSetup>;
+  setupLink(code: string, allowOther: boolean): Promise<{ renewed: boolean; account: CompanionSetupAccount }>;
+  setupUnlink(id: number): Promise<{ unregistered: boolean }>;
+  setupMain(id: number): Promise<CompanionSetupAccount>;
+  setupServer(id: number): Promise<{ id: number; name: string }>;
 }
 
 /** Wege ohne Token: gibt es die Anmeldung per Steam, Token einlösen (RCP-0052) */
@@ -409,7 +464,7 @@ export function steamStartUrl(address: string, challenge: string): string {
  * Rust-Servers, für den die Liste gilt (per Steam angemeldet immer); ohne Angabe die Sicht eines Tokens der
  * Kommandozeile (Haupt-Account auf dem aktiven Server des Companion-Servers).
  */
-export interface CompanionApi {
+export interface CompanionApi extends Partial<CompanionSetupApi> {
   info(): Promise<CompanionInfo>;
   tracker(relay?: string): Promise<CompanionList>;
   /** Abschnitte eines getrackten Spielers; ohne `from` die ganze Aufbewahrung */
@@ -734,6 +789,53 @@ export function parseMe(v: unknown): CompanionMe {
       };
     }),
     tracker: { allowed: bool(obj(o.tracker).allowed) },
+    operator: o.operator === undefined ? false : bool(o.operator),
+  };
+}
+
+function parseSetupAccount(v: unknown): CompanionSetupAccount {
+  const x = obj(v);
+  return {
+    id: id(x.id),
+    steamId: steamId(x.steamId),
+    steamName: str(x.steamName, NAME_MAX, true),
+    status: oneOf(x.status, ['active', 'expired'] as const),
+    expiresAt: time(x.expiresAt),
+    linkedAt: time(x.linkedAt),
+    main: bool(x.main),
+    via: oneOf(x.via, ['app', 'piscord'] as const),
+    servers: array(x.servers, SETUP_MAX).map(id),
+  };
+}
+
+export function parseSetup(v: unknown): CompanionSetup {
+  const o = obj(v);
+  const accounts = array(o.accounts, SETUP_MAX).map(parseSetupAccount);
+  const servers = array(o.servers, SETUP_MAX).map((s): CompanionSetupServer => {
+    const x = obj(s);
+    return {
+      id: id(x.id),
+      name: str(x.name, NAME_MAX, true),
+      active: bool(x.active),
+      pairedAt: timeOrNull(x.pairedAt),
+      accounts: array(x.accounts, SETUP_MAX).map(id),
+    };
+  });
+  if (new Set(accounts.map((a) => a.id)).size !== accounts.length) return invalid();
+  if (new Set(servers.map((a) => a.id)).size !== servers.length) return invalid();
+  const c = obj(o.connection);
+  const server = c.server === null ? null : obj(c.server);
+  return {
+    accounts,
+    servers,
+    connection: {
+      server: server ? { id: id(server.id), name: str(server.name, NAME_MAX, true) } : null,
+      connected: bool(c.connected),
+      since: timeOrNull(c.since),
+      reason: strOrNull(c.reason, TEXT_MAX),
+      main: c.main === null ? null : id(c.main),
+    },
+    piscord: bool(o.piscord),
   };
 }
 
@@ -1068,6 +1170,31 @@ export function companionApi(
       return bmServer(o.server) ?? invalid();
     },
     me: async () => parseMe(await call('GET', '/api/v1/me')),
+    // RCP-0057: Einrichtung des Servers (nur Betreiber)
+    setup: async () => parseSetup(await call('GET', '/api/v1/setup')),
+    async setupLink(code, allowOther) {
+      // nur genau die Form eines Codes geht hinaus, und nur in diesem Rumpf (nie in der Adresse)
+      if (typeof code !== 'string' || code.length > 512 || !/^[A-Za-z0-9_-]{20,}$/.test(code)) return invalid();
+      const o = obj(await call('POST', '/api/v1/setup/accounts', { code, allowOther: allowOther === true }));
+      if (o.result !== 'linked' && o.result !== 'renewed') return invalid();
+      return { renewed: o.result === 'renewed', account: parseSetupAccount(o.account) };
+    },
+    async setupUnlink(accountId) {
+      const o = obj(await call('DELETE', `/api/v1/setup/accounts/${mapId(accountId)}`));
+      if (o.result !== 'unlinked') return invalid();
+      return { unregistered: bool(o.unregistered) };
+    },
+    async setupMain(accountId) {
+      const o = obj(await call('PUT', '/api/v1/setup/main', { account: mapId(accountId) }));
+      if (o.result !== 'main') return invalid();
+      return parseSetupAccount(o.account);
+    },
+    async setupServer(serverId) {
+      const o = obj(await call('PUT', '/api/v1/setup/server', { server: mapId(serverId) }));
+      const srv = obj(o.server);
+      if (o.result !== 'active') return invalid();
+      return { id: id(srv.id), name: str(srv.name, NAME_MAX, true) };
+    },
     async revokeDevice(deviceId) {
       if (!Number.isInteger(deviceId) || deviceId < 1) return invalid();
       const o = obj(await call('DELETE', `/api/v1/me/devices/${deviceId}`));
@@ -1086,22 +1213,30 @@ export function companionApi(
     },
     team: async (relay) => parseTeam(await call('GET', `/api/v1/team?relay=${encodeURIComponent(relay)}`)),
     // RCP-0054: geteilte Marker und Zonen
-    async mapItems(relay, wipe, rev) {
-      const more = [`wipe=${encodeURIComponent(wipeOk(wipe))}`, ...(rev ? [`rev=${encodeURIComponent(rev)}`] : [])];
+    async mapItems(relay, wipe, rev, peek) {
+      const more = [
+        `wipe=${encodeURIComponent(wipeOk(wipe))}`,
+        ...(rev ? [`rev=${encodeURIComponent(rev)}`] : []),
+        ...(peek ? ['peek=1'] : []),
+      ];
       return parseMapList(await call('GET', `/api/v1/map/items${q(relay, more)}`));
     },
-    async createMapItem(relay, wipe, f) {
+    async createMapItem(relay, wipe, f, peek) {
       const o = obj(
-        await call('POST', '/api/v1/map/items', { relay: relayOk(relay), wipe: wipeOk(wipe), ...fieldsOf(f) }),
+        await call('POST', `/api/v1/map/items${peek ? '?peek=1' : ''}`, {
+          relay: relayOk(relay),
+          wipe: wipeOk(wipe),
+          ...fieldsOf(f),
+        }),
       );
       if (o.result !== 'created') return invalid();
       return parseMapItem(o.item);
     },
-    async updateMapItem(relay, wipe, itemId, f, updatedAt) {
+    async updateMapItem(relay, wipe, itemId, f, updatedAt, peek) {
       const o = obj(
         await call(
           'PATCH',
-          `/api/v1/map/items/${mapId(itemId)}${q(relay, [`wipe=${encodeURIComponent(wipeOk(wipe))}`])}`,
+          `/api/v1/map/items/${mapId(itemId)}${q(relay, [`wipe=${encodeURIComponent(wipeOk(wipe))}`, ...(peek ? ['peek=1'] : [])])}`,
           {
             ...fieldsOf(f),
             updatedAt,
@@ -1111,13 +1246,18 @@ export function companionApi(
       if (o.result !== 'updated') return invalid();
       return parseMapItem(o.item);
     },
-    async deleteMapItem(relay, wipe, itemId, updatedAt) {
-      const more = [`wipe=${encodeURIComponent(wipeOk(wipe))}`, `updatedAt=${Math.max(0, Math.floor(updatedAt))}`];
+    async deleteMapItem(relay, wipe, itemId, updatedAt, peek) {
+      const more = [
+        `wipe=${encodeURIComponent(wipeOk(wipe))}`,
+        `updatedAt=${Math.max(0, Math.floor(updatedAt))}`,
+        ...(peek ? ['peek=1'] : []),
+      ];
       const o = obj(await call('DELETE', `/api/v1/map/items/${mapId(itemId)}${q(relay, more)}`));
       if (o.result !== 'deleted') return invalid();
     },
     // RCP-0055: geteilte Basen und Türcodes
-    baseList: async (relay, wipe) => parseBaseList(await call('GET', `/api/v1/bases${qw(relay, wipe)}`)),
+    baseList: async (relay, wipe, peek) =>
+      parseBaseList(await call('GET', `/api/v1/bases${qw(relay, wipe, peek ? ['peek=1'] : [])}`)),
     async createBase(relay, wipe, f) {
       const o = obj(
         await call('POST', '/api/v1/bases', { relay: relayOk(relay), wipe: wipeOk(wipe), ...baseFieldsOf(f) }),
@@ -1158,8 +1298,13 @@ export function companionApi(
       const o = obj(await call('DELETE', `/api/v1/bases/${mapId(baseId)}/codes/${mapId(codeId)}${qw(relay, wipe)}`));
       if (o.result !== 'deleted') return invalid();
     },
-    async readCode(relay, wipe, baseId, codeId) {
-      const o = obj(await call('GET', `/api/v1/bases/${mapId(baseId)}/codes/${mapId(codeId)}${qw(relay, wipe)}`));
+    async readCode(relay, wipe, baseId, codeId, peek) {
+      const o = obj(
+        await call(
+          'GET',
+          `/api/v1/bases/${mapId(baseId)}/codes/${mapId(codeId)}${qw(relay, wipe, peek ? ['peek=1'] : [])}`,
+        ),
+      );
       // nur genau die Form eines Codes; sonst unlesbar (ohne den Inhalt weiterzugeben)
       return typeof o.code === 'string' && /^\d{4,8}$/.test(o.code) ? o.code : invalid();
     },

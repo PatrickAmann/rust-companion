@@ -26,15 +26,12 @@ const mixed: Chans = ROLES.map((role) => ({
 const GROUPS = ['Kopplung', 'Server', 'Battlemetrics', 'Geräte', 'Alarm', 'Einrichtung', 'Kanäle'];
 /** Gruppe, Befehl, Admin-Markierung (null = nicht geprüft, Spec dort uneindeutig) */
 const COMMANDS: [string, string, boolean | null][] = [
-  ['Kopplung', '!rust link', false],
-  ['Kopplung', '!rust unlink', false],
+  // RCP-0057: `!rust link`, `!rust unlink`, `!rust server use` und `!rust main` entfallen (Einrichtung in der App)
   ['Kopplung', '!rust accounts', false],
   ['Server', '!rust status', false],
   ['Server', '!rust server', false],
   ['Server', '!rust karte', false],
   ['Server', '!time', false],
-  ['Server', '!rust server use <n>', true],
-  ['Server', '!rust main @Mitglied', true],
   // RCP-0053: `!rust bm`, `!rust track` und `!rust untrack` entfallen (Tracken in der App)
   ['Battlemetrics', '!rust players', false],
   ['Battlemetrics', '!rust tracked', false],
@@ -292,7 +289,7 @@ describe('RCP-0017 App', () => {
   it('[AK DM] Übersicht per DM kommt in der DM, nicht im Kanal', async () => {
     const env = await boot({ bm: true });
     const r = await ask(env, '!rust hilfe', USER, true);
-    expect(body(r)).toContain('`!rust link`');
+    expect(body(r)).toContain('`!rust accounts`');
     expect(env.chat.to(GENERAL.id)).toHaveLength(0);
   });
 

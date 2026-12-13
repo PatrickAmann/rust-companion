@@ -461,6 +461,12 @@ describe('RCP-0034 Grenze Easy Anti-Cheat', () => {
     expect(comp).toMatch(/on\('will-download', \(e, item\) => \{\s*e\.preventDefault\(\);\s*item\.cancel\(\);/);
     expect(comp).toContain('win.setTitle(companionLoginTitle(url, opts.address))');
     expect(comp).toContain("win.on('page-title-updated', (e) => e.preventDefault())");
+    // RCP-0057: „Server einrichten“ öffnet kein eigenes Fenster, sondern dasselbe Login-Fenster der Kopplung (`login.ts`)
+    // mit Facepunchs Anmeldung; nur der Titel unterscheidet sich, der Rücksprung geht an den Kern, nicht an die Brücke
+    expect(index).toMatch(
+      /companionSetupWindow: \(\) =>\s*mainWindow && !mainWindow\.isDestroyed\(\)\s*\? captureLogin\(\{/,
+    );
+    expect(read(path.join(root, 'apps/desktop/src/main/companion-setup.ts'))).not.toMatch(/BrowserWindow|electron/);
     // die App bietet nie ein Client-Zertifikat an
     expect(index).toMatch(
       /app\.on\('select-client-certificate', \(e, _wc, _url, _list, callback\) => \{\s*e\.preventDefault\(\);\s*callback\(\);/,

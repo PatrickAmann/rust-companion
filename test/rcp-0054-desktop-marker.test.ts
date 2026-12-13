@@ -340,8 +340,9 @@ describe('RCP-0054 App: Wechsel der Sichtbarkeit', () => {
     expect(after).toEqual([]);
     expect(s.stub.s.rows.map((r) => r.id)).toEqual([7, 100]);
     expect(s.relinks).toEqual([]);
-    // danach gilt der Stand als ohne Verbindung (nur lesen), bis ein Abruf gelingt
-    expect((await s.map.read()).shared).toMatchObject({ live: false });
+    // Nacharbeit RCP-0055: nach dem Netzfehler hat die App nachgesehen (Eintrag noch da) und den Stand neu
+    expect(s.stub.s.calls.lastIndexOf('list')).toBeGreaterThan(s.stub.s.calls.lastIndexOf('delete'));
+    expect((await s.map.read()).shared).toMatchObject({ live: true });
     s.stub.s.failDelete = false;
     s.time.t += SHARED_POLL_MS;
     await s.map.read();

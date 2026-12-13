@@ -15,6 +15,8 @@ import {
   type CompanionMapItem,
   type CompanionTeam,
   type CompanionTeamReport,
+  type CompanionSetup,
+  type CompanionSetupAccount,
 } from './companion-api.js';
 import type { CompanionLoginPorts } from './companion.js';
 import type { SteamNames } from './steamname.js';
@@ -35,6 +37,8 @@ import { probeMapImage } from './probe-image.js';
 import type { ReleaseSource } from './update.js';
 
 export const FAKE_CODE = 'probe-code-0123456789-abcdef';
+/** Rust+-Token, das die gestellte Anmeldung der App liefert (RCP-0057: der Probe-Server prüft, dass es nie ankommt) */
+export const FAKE_RUSTPLUS_TOKEN = 'probe-token';
 export const FAKE_STEAM_ID = '76561190000000001';
 export const FAKE_SERVER = 'Probe-Server | Solo/Duo | Monthly';
 const HOUR_MS = 3_600_000;
@@ -196,6 +200,11 @@ export interface FakePorts {
     companionRequests(): number;
     /** Rümpfe der Team-Meldungen an den unechten Companion-Server (RCP-0052), älteste zuerst */
     companionReports(): CompanionTeamReport[];
+    /**
+     * RCP-0057: Übergaben an `POST /setup/accounts` des unechten Servers: Zahl, ob jede genau den Code der gestellten
+     * Anmeldung trug und ob je das eigene Rust+-Token der App darin stand (nie die Werte selbst)
+     */
+    companionSetup(): { links: number; allCodes: boolean; sawToken: boolean };
   };
   stop(): void;
 }
@@ -222,7 +231,7 @@ export async function createFakePorts(
     loginUrl: () => `${base}/login`,
     async exchange(input) {
       if (codeFromInput(input) !== FAKE_CODE) throw new RustPlusError('CODE_INVALID', 'Probe: falscher Code');
-      return { steamId: FAKE_STEAM_ID, token: 'probe-token', expiresAt: now() + 30 * DAY_MS };
+      return { steamId: FAKE_STEAM_ID, token: FAKE_RUSTPLUS_TOKEN, expiresAt: now() + 30 * DAY_MS };
     },
     steamName: async () => 'Probe-Spieler',
     history: async () => [],
@@ -636,6 +645,7 @@ export async function createFakePorts(
     companion: (mode) => companion.mode(mode),
     companionRequests: () => companion.requests(),
     companionReports: () => companion.reports(),
+    companionSetup: () => companion.setupLinks(),
     releaseRequests: () => releaseRequests,
     bm: () => bm.toggle(),
     bmRequests: () => bm.requests(),
@@ -1081,6 +1091,9 @@ const FAKE_COMPANION_MODES = [
   // RCP-0054: Team-Beziehung zu Dresh nicht mehr frisch (seine Karteneinträge nur lesen) bzw. wieder frisch
   'mapStale',
   'mapFresh',
+  // RCP-0057: der Probe-Spieler ist Betreiber bzw. nicht
+  'operator',
+  'noOperator',
 ] as const;
 export type FakeCompanionMode = (typeof FAKE_COMPANION_MODES)[number];
 /** Mitglieder des Probe-Teams (wie `teamInfo` in `createFakePorts`); so meldet der Bot sein Team */
@@ -1099,6 +1112,7 @@ export function createFakeCompanion(now: () => number = Date.now): {
   mode(mode: FakeCompanionMode): boolean;
   requests(): number;
   reports(): CompanionTeamReport[];
+  setupLinks(): { links: number; allCodes: boolean; sawToken: boolean };
 } {
   const t0 = now();
   let mode: 'ok' | 'down' | 'rejected' = 'ok';
@@ -1159,6 +1173,49 @@ export function createFakeCompanion(now: () => number = Date.now): {
   const bmMap = new Map<string, { id: string; name: string }>([[relay0, FAKE_COMPANION.bm]]);
   let reportsValid = true;
   let steamKey = true;
+  // --- Einrichtung (RCP-0057): Dresh ist früher per Piscord gekoppelt (läuft in 5 Tagen ab), zwei Server ---
+  let operator = true;
+  const setupLog = { links: 0, allCodes: true, sawToken: false };
+  type SetupRow = Omit<CompanionSetupAccount, 'main'>;
+  const setupAccounts: SetupRow[] = [
+    {
+      id: 1,
+      steamId: FAKE_COMPANION.bot,
+      steamName: 'Dresh',
+      status: 'active',
+      expiresAt: t0 + 5 * DAY_MS,
+      linkedAt: t0 - 9 * DAY_MS,
+      via: 'piscord',
+      servers: [1, 2],
+    },
+  ];
+  const setupServers = [
+    { id: 1, name: FAKE_SERVER, pairedAt: t0 - 9 * DAY_MS },
+    { id: 2, name: 'Probe-Server 2 | Vanilla', pairedAt: t0 - 2 * DAY_MS },
+  ];
+  let setupActive = 1;
+  let setupMain = 1;
+  let nextSetupId = 2;
+  const setupWire = (): CompanionSetup => {
+    const accounts = setupAccounts.map((a) => ({ ...a, main: a.id === setupMain, servers: [...a.servers] }));
+    const active = setupServers.find((x) => x.id === setupActive)!;
+    return {
+      accounts,
+      servers: setupServers.map((x) => ({
+        ...x,
+        active: x.id === setupActive,
+        accounts: accounts.filter((a) => a.servers.includes(x.id)).map((a) => a.id),
+      })),
+      connection: {
+        server: { id: active.id, name: active.name },
+        connected: true,
+        since: t0 - HOUR_MS,
+        reason: null,
+        main: setupMain,
+      },
+      piscord: true,
+    };
+  };
   // --- Geteilte Karteneinträge (RCP-0054) ---
   type MapRow = CompanionMapFields & {
     id: number;
@@ -1424,11 +1481,84 @@ export function createFakeCompanion(now: () => number = Date.now): {
         },
       };
     };
+    /**
+     * RCP-0057: Betreiber? Nach `probe('companion', 'operator'|'noOperator')`; Vereinfachung: der Schalter gilt auch für
+     * das Token von Hand (am echten Server ist ein Token der Kommandozeile immer Betreiber), Steam-Sitzungen nur für den
+     * Probe-Spieler
+     */
+    const setupUser = (): string | null => {
+      check();
+      const session = sessions.get(token);
+      if (!operator || (session && session.steamId !== FAKE_STEAM_ID)) {
+        throw refused(403, 'not_operator', 'Den Server richten nur Betreiber des Companion-Servers ein');
+      }
+      return session?.steamId ?? null;
+    };
+    const setupAccount = (id: number) => {
+      const a = setupAccounts.find((x) => x.id === id);
+      if (!a) throw refused(404, 'not_found', 'keine Kopplung mit dieser Kennung');
+      return a;
+    };
     return {
+      async setup() {
+        setupUser();
+        return setupWire();
+      },
+      async setupLink(code, allowOther) {
+        const self = setupUser();
+        setupLog.links += 1;
+        if (code !== FAKE_CODE) setupLog.allCodes = false;
+        if (code.includes(FAKE_RUSTPLUS_TOKEN)) setupLog.sawToken = true;
+        if (code !== FAKE_CODE) throw refused(400, 'code_invalid', 'Die Anmeldung bei Facepunch war ungültig');
+        await new Promise((r) => setTimeout(r, 50));
+        // die gestellte Anmeldung meldet immer den Probe-Spieler an
+        const steamId = FAKE_STEAM_ID;
+        if (self !== null && self !== steamId && !allowOther) {
+          throw refused(403, 'other_account', 'Im Fenster war ein anderer Steam-Account angemeldet als deiner');
+        }
+        const known = setupAccounts.find((a) => a.steamId === steamId);
+        const row: SetupRow = known ?? {
+          id: nextSetupId++,
+          steamId,
+          steamName: 'Probe-Spieler',
+          status: 'active',
+          expiresAt: 0,
+          linkedAt: now(),
+          via: 'app',
+          servers: [1],
+        };
+        row.status = 'active';
+        row.expiresAt = now() + 14 * DAY_MS;
+        if (!known) setupAccounts.push(row);
+        return { renewed: !!known, account: { ...row, main: row.id === setupMain } };
+      },
+      async setupUnlink(id) {
+        setupUser();
+        setupAccounts.splice(setupAccounts.indexOf(setupAccount(id)), 1);
+        if (setupMain === id) setupMain = setupAccounts[0]?.id ?? 0;
+        return { unregistered: true };
+      },
+      async setupMain(id) {
+        setupUser();
+        const a = setupAccount(id);
+        if (a.status !== 'active' || !a.servers.includes(setupActive)) {
+          throw refused(409, 'no_player', 'Der Account hat keine gültige Kopplung für den aktiven Server');
+        }
+        setupMain = id;
+        return { ...a, main: true };
+      },
+      async setupServer(id) {
+        setupUser();
+        const srv = setupServers.find((x) => x.id === id);
+        if (!srv) throw refused(404, 'not_found', 'kein Server mit dieser Kennung');
+        setupActive = id;
+        return { id: srv.id, name: srv.name };
+      },
       async me() {
         const { steamId, device } = user();
         const reports = [...(teamReports.get(steamId)?.entries() ?? [])];
         return {
+          operator: operator && steamId === FAKE_STEAM_ID,
           steamId,
           device: { id: device.id, name: device.name },
           devices: (users.get(steamId)?.devices ?? [])
@@ -1757,8 +1887,10 @@ export function createFakeCompanion(now: () => number = Date.now): {
       if (next === 'expired' || next === 'valid') reportsValid = next === 'valid';
       if (next === 'noSteamKey' || next === 'steamKey') steamKey = next === 'steamKey';
       if (next === 'mapStale' || next === 'mapFresh') mapFresh = next === 'mapFresh';
+      if (next === 'operator' || next === 'noOperator') operator = next === 'operator';
       return true;
     },
+    setupLinks: () => ({ ...setupLog }),
     requests: () => requests,
     reports: () => sent.map((r) => JSON.parse(JSON.stringify(r)) as CompanionTeamReport),
   };

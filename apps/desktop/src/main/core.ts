@@ -21,6 +21,7 @@ import { createAutoServer, type AutoServer } from './autoserver.js';
 import { createFights, type DesktopFights } from './fights.js';
 import { createBases, type ClipboardPort, type DesktopBases } from './bases.js';
 import type { CompanionApi } from './companion-api.js';
+import { createCompanionSetup, type DesktopServerSetup } from './companion-setup.js';
 import {
   createCompanion,
   trackerBridge,
@@ -98,6 +99,8 @@ export interface DesktopCore {
   companion: DesktopCompanion;
   /** Aufrufe der Ansicht „Spieler & Tracker“: an den Tracker der App oder, mit Companion-Server, an den Server */
   trackerView: TrackerBridge;
+  /** „Server einrichten“ am Companion-Server (RCP-0057, siehe `companion-setup.ts`) */
+  serverSetup: DesktopServerSetup;
   /** Szenen, Regeln, Zeitpläne, Hotkeys, Oil-Rig-Timer (siehe `automation.ts`) */
   automation: AutomationApi;
   /** Basen mit Notizen und Türcodes (siehe `bases.ts`); `tick()` läuft über `watch()` */
@@ -157,6 +160,11 @@ export function createDesktopCore(opts: {
   companionApi?: (address: string, token: string) => CompanionApi;
   /** Anmeldung per Steam am Companion-Server und Team-Meldung (RCP-0052); ohne Angabe gibt es sie nicht */
   companionLogin?: CompanionLoginPorts;
+  /**
+   * Facepunch-Anmeldefenster für „Server einrichten“ (RCP-0057; dasselbe Fenster wie bei der eigenen Kopplung, eine
+   * eigene Anmeldung für den Companion-Server); liefert den Rücksprung mit Code oder `null`. Ohne Angabe kein Koppeln.
+   */
+  companionSetupWindow?: () => Promise<string | null>;
   /** Globale Hotkeys (RCP-0042); ohne Angabe gibt es keine */
   hotkeys?: HotkeyPort;
   /** Zwischenablage für Türcodes (RCP-0043); ohne Angabe lässt sich nichts kopieren */
@@ -312,6 +320,8 @@ export function createDesktopCore(opts: {
   const steamKey = createSteamKey({ db, store: createStore(db), now, log, api: opts.steamApi, onChange });
   // Companion-Server (RCP-0051): mit hinterlegtem Server gilt dessen Trackerliste, die eigenen Abrufe ruhen
   const companion: DesktopCompanion = createCompanion({
+    // Nacharbeit RCP-0055: abgemeldet oder Server entfernt: die lokale Kopie der Team-Einträge sofort verwerfen
+    onForget: () => sharedMap.forget(),
     db,
     store: createStore(db),
     now,
@@ -347,6 +357,15 @@ export function createDesktopCore(opts: {
     onChange,
   });
   const trackerView = trackerBridge(tracker, companion);
+  // RCP-0057: Einrichtung des Companion-Servers durch Betreiber; der Rücksprung des Fensters geht nur an den Server
+  const serverSetup = createCompanionSetup({
+    access: () => companion.setupAccess(),
+    configured: () => companion.configured(),
+    window: opts.companionSetupWindow,
+    now,
+    log,
+    onChange,
+  });
 
   const cameras: DesktopCameras = createCameras({
     store: createStore(db),
@@ -367,6 +386,8 @@ export function createDesktopCore(opts: {
     access: () => companion.mapAccess(),
     noReport: (relay) => companion.mapNoReport(relay),
     blocker: () => companion.reportBlocker(),
+    // Nacharbeit RCP-0055: als Meldung des Wipes nur die bestätigte Kennung der bestehenden Verbindung
+    confirmed: (relay, wipe) => bases.liveWipe(relay) === wipe,
     onChange,
   });
   const map = createMap({
@@ -795,6 +816,7 @@ export function createDesktopCore(opts: {
     steamKey,
     companion,
     trackerView,
+    serverSetup,
     bases,
     sharedBases,
     feedStats(samples) {

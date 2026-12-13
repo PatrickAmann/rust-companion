@@ -1,4 +1,5 @@
-// RCP-0002 Fix-Runde 2: Nebenläufigkeit, Reihenfolge je Mitglied, stop() (Fakes für Chat, Auth, Push; echte SQLite)
+// RCP-0002 Fix-Runde 2: Nebenläufigkeit und stop() (Fakes für Chat, Auth, Push; echte SQLite). RCP-0057: gekoppelt
+// wird über die Einrichtung des Kerns; die Reihenfolge je Mitglied entfällt mit `!rust link`/`unlink`.
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,8 +11,8 @@ import type { PushNotification, RustPlusAuth, RustPlusPush } from '../packages/c
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const T0 = Date.parse('2026-12-06T10:00:00Z');
-const EXP = Date.parse('2026-12-20T12:00:00Z');
 const LOGIN_URL = 'https://companion-rust.facepunch.com/login-direct?returnUrl=LOGINMARKER';
+const EXP = Date.parse('2026-12-20T12:00:00Z');
 const ALICE = 'aa:01';
 const BOB = 'bb:02';
 const DM_CHANNEL: Record<string, number> = { [ALICE]: 501, [BOB]: 502 };
@@ -150,11 +151,9 @@ async function reply(env: Pick<Env, 'chat'>, count: number, channelId: number) {
   return env.chat.to(channelId);
 }
 
-async function pair(env: Env, who: string, code: string) {
-  const ch = DM_CHANNEL[who]!;
-  const before = env.chat.to(ch).length;
-  env.chat.say(code, who, true);
-  return (await reply(env, before + 1, ch)).at(-1)!;
+/** RCP-0057: Kopplung über die Einrichtung des Kerns (`owner` wie früher `!rust link` des Mitglieds) */
+function pair(env: Env, who: string | null, code: string) {
+  return env.app.setup.link(code, who === null ? {} : { owner: who });
 }
 
 async function accounts(env: Env) {
@@ -164,79 +163,51 @@ async function accounts(env: Env) {
 }
 
 async function otherMemberUnblocked(env: Env) {
-  // Bob: accounts (ohne Port) und link (DM) müssen trotz hängendem Port von Alice antworten.
-  const before = env.chat.to(CHANNEL).length;
-  env.chat.say('!rust accounts', BOB);
-  await reply(env, before + 1, CHANNEL);
-  const dmBefore = env.chat.to(DM_CHANNEL[BOB]!).length;
-  env.chat.say('!rust link', BOB);
-  const dm = await reply(env, dmBefore + 1, DM_CHANNEL[BOB]!);
-  expect(dm.at(-1)).toContain(LOGIN_URL);
+  // Befehle in Piscord (ohne Port) und eine Kopplung eines anderen Accounts laufen trotz hängendem Port weiter
+  await accounts(env);
+  expect((await pair(env, BOB, CODE_B)).code).toBe('linked');
 }
 
-describe('RCP-0002 Runde 2: hängende Ports blockieren andere Mitglieder nicht', () => {
-  it('[AK hängender Port] hängendes exchange eines Mitglieds blockiert accounts/link eines anderen', async () => {
+describe('RCP-0002 Runde 2: hängende Ports blockieren andere nicht', () => {
+  it('[AK hängender Port] hängendes exchange einer Kopplung blockiert accounts und andere Kopplungen nicht', async () => {
     const env = await boot();
     env.auth.hangExchange.add(CODE_A);
-    env.chat.say(CODE_A, ALICE, true);
+    void pair(env, ALICE, CODE_A);
     await sleep(30);
     await otherMemberUnblocked(env);
   });
 
-  it('[AK hängender Port] hängendes unregister (unlink) blockiert Befehle anderer Mitglieder nicht', async () => {
+  it('[AK hängender Port] hängendes unregister (Entkoppeln) blockiert Befehle und Kopplungen nicht', async () => {
     const env = await boot();
     await pair(env, ALICE, CODE_A);
     env.push.hangUnregister = true;
-    env.chat.say('!rust unlink', ALICE);
+    const id = env.app.setup.accounts()[0]!.id;
+    void env.app.setup.unlink(id);
     await vi.waitFor(() => expect(env.push.unregistered).toHaveLength(1));
     await otherMemberUnblocked(env);
   });
 
-  it('[AK hängender Port] hängendes steamName blockiert andere Mitglieder nicht', async () => {
+  it('[AK hängender Port] hängendes steamName blockiert andere nicht', async () => {
     const env = await boot();
     env.auth.hangSteamName.add(STEAM_A);
-    env.chat.say(CODE_A, ALICE, true);
+    void pair(env, ALICE, CODE_A);
     await sleep(30);
     await otherMemberUnblocked(env);
-    // auch eine komplette Kopplung eines anderen Mitglieds läuft durch
-    const msg = await pair(env, BOB, CODE_B);
-    expect(msg).toContain(STEAM_B);
-  });
-});
-
-describe('RCP-0002 Runde 2: Reihenfolge je Mitglied', () => {
-  it('[AK Reihenfolge] Code, dann gleich !rust unlink: erst koppeln, dann entkoppeln', async () => {
-    const env = await boot();
-    env.push.registerDelay['TOKENSECRET-A'] = 150;
-    env.chat.say(CODE_A, ALICE, true);
-    await sleep(10);
-    env.chat.say('!rust unlink', ALICE);
-    await vi.waitFor(() => expect(env.push.unregistered).toHaveLength(1));
-    await sleep(100);
-    expect(env.push.registered).toEqual(['TOKENSECRET-A']);
-    expect(env.push.active()).toHaveLength(0);
-    expect(await accounts(env)).toContain('keine');
+    expect(env.app.setup.accounts().map((a) => a.steamId)).toEqual([STEAM_B]);
   });
 });
 
 describe('RCP-0002 Runde 2: SteamID-Besitz unter Gleichzeitigkeit', () => {
-  it('[AK SteamID einmalig] zwei Mitglieder lösen gleichzeitig Codes für dieselbe SteamID ein: genau eines gekoppelt', async () => {
+  it('[AK SteamID einmalig] zwei Besitzer lösen gleichzeitig Codes für dieselbe SteamID ein: genau einer gekoppelt', async () => {
     const env = await boot();
     env.push.registerDelay['TOKENSECRET-A'] = 150;
     env.push.registerDelay['TOKENSECRET-B2'] = 150;
-    env.chat.say(CODE_A, ALICE, true);
-    env.chat.say(CODE_B_SAME, BOB, true);
-    await vi.waitFor(() => {
-      expect(env.chat.to(DM_CHANNEL[ALICE]!).length).toBeGreaterThanOrEqual(1);
-      expect(env.chat.to(DM_CHANNEL[BOB]!).length).toBeGreaterThanOrEqual(1);
-    });
-    await sleep(100);
-    const a = env.chat.to(DM_CHANNEL[ALICE]!).join('\n');
-    const b = env.chat.to(DM_CHANNEL[BOB]!).join('\n');
-    const aOk = !a.includes('bereits');
-    const bOk = !b.includes('bereits');
+    const [a, b] = await Promise.all([pair(env, ALICE, CODE_A), pair(env, BOB, CODE_B_SAME)]);
+    await sleep(50);
+    const aOk = a.code === 'linked';
+    const bOk = b.code === 'linked';
     expect(aOk !== bOk).toBe(true);
-    expect(aOk ? b : a).toContain('bereits');
+    expect((aOk ? b : a).code).toBe('conflict');
 
     const list = await accounts(env);
     expect(list.split('\n').filter((l) => l.includes('SteamAlice'))).toHaveLength(1);
@@ -247,6 +218,18 @@ describe('RCP-0002 Runde 2: SteamID-Besitz unter Gleichzeitigkeit', () => {
     const regTokens = new Set(env.push.registered);
     for (const u of env.push.unregistered) expect(regTokens.has(u.token)).toBe(true);
   });
+
+  it('[AK RCP-0057] gleichzeitig zweimal derselbe Account über die App: eine Zeile, überzählige Zugangsdaten abgemeldet', async () => {
+    const env = await boot();
+    env.push.registerDelay['TOKENSECRET-A'] = 150;
+    env.push.registerDelay['TOKENSECRET-B2'] = 150;
+    const [a, b] = await Promise.all([pair(env, null, CODE_A), pair(env, null, CODE_B_SAME)]);
+    await sleep(50);
+    expect([a.code, b.code]).toEqual(['linked', 'linked']);
+    expect(env.app.setup.accounts()).toHaveLength(1);
+    expect(env.push.active()).toHaveLength(1);
+    expect(env.push.registered.length - env.push.unregistered.length).toBe(1);
+  });
 });
 
 describe('RCP-0002 Runde 2: stop()', () => {
@@ -254,7 +237,7 @@ describe('RCP-0002 Runde 2: stop()', () => {
     const file = path.join(mkdtempSync(path.join(tmpdir(), 'rc-0002c-')), 'rc.sqlite');
     const env = await boot(file);
     env.push.registerDelay['TOKENSECRET-A'] = 100;
-    env.chat.say(CODE_A, ALICE, true);
+    void pair(env, ALICE, CODE_A);
     await vi.waitFor(() => expect(env.push.registered).toHaveLength(1));
     await env.app.stop();
     const again = await boot(file);
@@ -265,7 +248,7 @@ describe('RCP-0002 Runde 2: stop()', () => {
   it('[AK stop wartet] hängende Kopplung: stop() kehrt nach höchstens ~5 s zurück; danach keine Antworten mehr', async () => {
     const env = await boot();
     env.push.hangRegisterTokens.add('TOKENSECRET-A');
-    env.chat.say(CODE_A, ALICE, true);
+    void pair(env, ALICE, CODE_A);
     await vi.waitFor(() => expect(env.push.registered).toHaveLength(1));
     const t = Date.now();
     await env.app.stop();

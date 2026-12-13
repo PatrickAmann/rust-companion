@@ -437,6 +437,21 @@ export function createMap(opts: {
     if (!made.ok) return made;
     const gone = await shared.remove(scope.relayId, scope.wipe, -id, expected ?? old.updatedAt);
     if (!gone.ok) {
+      // Nacharbeit RCP-0055: nach einem Netzfehler ist offen, ob der Server gelöscht hat. Erst nachsehen: noch da →
+      // lokale Kopie zurücknehmen; weg → sie bleibt; nicht feststellbar → sie bleibt auch (doppelt ist besser als weg)
+      const there = gone.ambiguous ? await shared.check(scope.relayId, scope.wipe, -id) : 'present';
+      if (there === 'absent') {
+        opts.relinkBase?.(scope.relayId, scope.wipe, id, made.item.id);
+        onChange();
+        return made;
+      }
+      if (there === 'unknown') {
+        onChange();
+        return {
+          ok: false,
+          text: 'Der Companion-Server war nicht erreichbar. Die lokale Kopie bleibt; ob der Team-Eintrag noch besteht, zeigt der nächste Abruf (dann ggf. einen der beiden löschen).',
+        };
+      }
       items.remove(scope, made.item.id);
       onChange();
       return { ...gone, ...(gone.text.includes('inzwischen geändert') ? { stale: true as const } : {}) };

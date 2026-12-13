@@ -59,6 +59,19 @@ export type MapFields = {
 
 export type MapRow = typeof apiMapItems.$inferSelect;
 
+/**
+ * Teile der Wipe-Kennung (Nacharbeit RCP-0055); `complete`: Seed, Größe und Wipe-Zeit ungleich 0 (die Größe größer 0,
+ * die Wipe-Zeit größer 0). `undefined` bei unbrauchbarer Kennung.
+ */
+export function wipeParts(wipe: string): { seed: string; size: number; wipeAt: number; complete: boolean } | undefined {
+  const m = /^(-?\d{1,20}):(\d{1,6}):(-?\d{1,13})$/.exec(wipe);
+  if (!m) return undefined;
+  const seed = m[1]!;
+  const size = Number(m[2]);
+  const wipeAt = Number(m[3]);
+  return { seed, size, wipeAt, complete: !/^-?0+$/.test(seed) && size > 0 && wipeAt > 0 };
+}
+
 /** Kartengröße aus der Wipe-Kennung; `undefined` bei unbrauchbarer Kennung */
 export function wipeSize(wipe: string): number | undefined {
   const m = WIPE_RE.exec(wipe);
@@ -176,7 +189,10 @@ export interface SharedMap {
   create(a: MapAccess, wipe: string, fields: MapFields): MapChange;
   update(a: MapAccess, wipe: string, id: number, fields: MapFields, expected: number): MapChange;
   remove(a: MapAccess, wipe: string, id: number, expected: number | undefined): MapChange;
-  /** Merkt die gemeldete Wipe-Kennung des Nutzers für diesen Server */
+  /**
+   * Merkt die gemeldete Wipe-Kennung des Nutzers für diesen Server; nur eine vollständige mit größerer Wipe-Zeit ersetzt
+   * die gemerkte (Nacharbeit RCP-0055)
+   */
   seen(userId: number, relayId: string, wipe: string): void;
   /** Löscht Einträge früherer Wipes (je Besitzer, nach 30 Tagen) und lange nicht abgerufene; höchstens stündlich */
   cleanup(force?: boolean): number;
@@ -321,12 +337,22 @@ export function createSharedMap(opts: { db: Db; teams: Teams; now?: () => number
         .from(apiMapWipes)
         .where(and(eq(apiMapWipes.userId, userId), eq(apiMapWipes.relayId, relayId)))
         .get();
+      // Nacharbeit RCP-0055: eine unvollständige Kennung (Seed, Größe oder Wipe-Zeit 0) ändert nichts, eine ältere
+      // (Wipe-Zeit nicht größer als die gemerkte) auch nicht: die gemerkte Kennung geht nie zurück
+      const next = wipeParts(wipe);
       if (!row) {
-        db.insert(apiMapWipes).values({ userId, relayId, wipe, since: t, seenAt: t }).onConflictDoNothing().run();
+        if (next?.complete) {
+          db.insert(apiMapWipes).values({ userId, relayId, wipe, since: t, seenAt: t }).onConflictDoNothing().run();
+        }
         return;
       }
-      if (row.wipe !== wipe) {
-        db.update(apiMapWipes).set({ wipe, since: t, seenAt: t }).where(eq(apiMapWipes.id, row.id)).run();
+      const old = wipeParts(row.wipe);
+      const newer = next?.complete === true && (!old?.complete || next.wipeAt > old.wipeAt);
+      if (row.wipe !== wipe && newer) {
+        db.update(apiMapWipes)
+          .set({ wipe, since: t, seenAt: t, basesFirst: null })
+          .where(eq(apiMapWipes.id, row.id))
+          .run();
       } else if (t - row.seenAt >= 10 * 60_000 || t < row.seenAt) {
         db.update(apiMapWipes).set({ seenAt: t }).where(eq(apiMapWipes.id, row.id)).run();
       }

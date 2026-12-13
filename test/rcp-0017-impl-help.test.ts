@@ -22,7 +22,10 @@ describe('help', () => {
     const text = helpText({ bm: true, channels: [...channels] });
     expect(text).toContain('info: #rust-info');
     expect(text).toContain('alarme: fehlt (Kanal rust-alarme anlegen oder !rust setup alarme)');
-    expect(text).toContain('`!rust server use <n>` – aktiven Server wählen (Admins/Mods)');
+    expect(text).toContain('`!rust alarm test` – Test-Alarm senden (Admins/Mods)');
+    // RCP-0057: Einrichtung in der App, nicht mehr in Piscord
+    expect(text).not.toContain('!rust server use');
+    expect(text).not.toContain('!rust link');
     expect(text).not.toMatch(/`!rust status` .*Admins/);
     expect(text.match(/`!rust help`/g)).toHaveLength(1);
   });

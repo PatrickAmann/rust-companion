@@ -247,9 +247,22 @@ type Env = Awaited<ReturnType<typeof boot>>;
 const settle = () => sleep(40);
 
 async function link(env: Env, fp: string) {
-  const before = env.chat.to(DM[fp]!).length;
-  env.chat.say(CODE[fp]!, fp, true);
-  await vi.waitFor(() => expect(env.chat.to(DM[fp]!).length).toBeGreaterThan(before));
+  // RCP-0057: Kopplung über die Einrichtung des Kerns; `owner` steht für eine frühere Kopplung per `!rust link`
+  const r = await env.app.setup.link(CODE[fp]!, { owner: fp });
+  expect(r.code).toBe('linked');
+  await settle();
+}
+
+/** RCP-0057: aktiven Server wählen wie früher `!rust server use <n>` */
+function useServer(env: Env, n: number) {
+  const server = env.app.setup.servers()[n - 1];
+  expect(env.app.setup.useServer(server!.id).code).toBe('active');
+}
+
+/** RCP-0057: entkoppeln wie früher `!rust unlink` des Mitglieds */
+async function unlinkOf(env: Env, fp: string) {
+  const account = env.app.setup.accounts().find((a) => a.steamId === STEAM[fp]);
+  expect((await env.app.setup.unlink(account!.id)).code).toBe('unlinked');
   await settle();
 }
 
@@ -443,10 +456,10 @@ describe('RCP-0008-bm Zuordnung', () => {
     await pairing(env, [SRV1, SRV2]);
     env.bm.setPlayers([]);
     await mapAsApp(env.app, SRV1.id, BMID);
-    expect(await cmd(env, '!rust server use 2', ADMIN)).toBeTruthy();
+    useServer(env, 2);
     await settle();
     expect(await statusLine(env)).toContain('kein Server zugeordnet');
-    await cmd(env, '!rust server use 1', ADMIN);
+    useServer(env, 1);
     await settle();
     await env.app.bmPoll();
     expect(await statusLine(env)).toContain(BMNAME);
@@ -1079,7 +1092,7 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
   });
 
   // Punkt 7, geändert mit RCP-0053: Einträge gelten je Rust-Server
-  it('[AK Tracker je Server] nach !rust server use ist die Liste des neuen Servers leer, die des alten bleibt', async () => {
+  it('[AK Tracker je Server] nach dem Serverwechsel ist die Liste des neuen Servers leer, die des alten bleibt', async () => {
     const env = await boot();
     await pairing(env, [SRV1, SRV2]);
     env.bm.searchResults = [{ id: BMID, name: BMNAME, players: 2, maxPlayers: 200 }];
@@ -1090,7 +1103,7 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
     const other = '555';
     env.bm.world(other, 'Zweiter BM');
     env.bm.setPlayers([pl(env, '1002', 'Bernd', 10)], other);
-    await cmd(env, '!rust server use 2', ADMIN);
+    useServer(env, 2);
     await settle();
     await mapAsApp(env.app, SRV2.id, other);
     await env.app.bmPoll();
@@ -1105,7 +1118,7 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
     expect(trackedRows(env.db, SRV1.id).map((r) => r.bmPlayerId)).toEqual(['1001']);
 
     // zurück auf Server 1: der Eintrag ist wieder sichtbar
-    await cmd(env, '!rust server use 1', ADMIN);
+    useServer(env, 1);
     await settle();
     env.time.t += MIN;
     await env.app.bmPoll();
@@ -1114,12 +1127,12 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
     expect(back).toContain('Anna');
   });
 
-  it('[AK unlink lässt Tracker unberührt] nach !rust unlink bleiben Tracker bestehen (auch nach Neustart)', async () => {
+  it('[AK unlink lässt Tracker unberührt] nach dem Entkoppeln bleiben Tracker bestehen (auch nach Neustart)', async () => {
     const env = await boot();
     await ready(env);
     await track(env, '1 Raid');
     await track(env, '2');
-    await cmd(env, '!rust unlink', BOB);
+    await unlinkOf(env, BOB);
     const r = await cmd(env, '!rust tracked');
     expect(r).toContain('Tracker „Raid“');
     expect(r).toContain('Anna');
@@ -1136,7 +1149,7 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
     const env = await boot();
     await ready(env);
     await track(env, '1 Raid');
-    await cmd(env, '!rust unlink', ALICE, DM[ALICE]);
+    await unlinkOf(env, ALICE);
     // Bob ist jetzt Haupt-Account: seine (leere) Liste
     expect(await cmd(env, '!rust tracked')).toBe(TRACK_NEEDS_API);
     expect(trackedRows(env.db).map((r) => r.bmPlayerId)).toEqual(['1001']);

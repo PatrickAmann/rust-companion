@@ -12,7 +12,7 @@
 // Codes kennt dieses Modul nicht: `handOver` gibt einen privaten Code einmal an eine Funktion weiter, die ihn am Server
 // anlegt, und löscht ihn danach hier; `copyFrom` kopiert einen Code, den der Server eben geliefert hat.
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
 import { baseCodes, bases, devices as deviceTable } from '@rust-companion/core/db/schema.js';
 import type { Log } from '@rust-companion/core/log.js';
@@ -74,7 +74,7 @@ export interface DesktopBases {
   dropPrevious(ctx: BaseContext): ActionResult;
   // --- RCP-0055: Anker eigener geteilter Basen ---
   /** Anker dieses Servers und Wipes, mit Geräten, Kameras und den Bezeichnungen ihrer privaten Codes */
-  anchors(relayId: string, wipe: string): (BaseSummary & { remoteId: number })[];
+  anchors(relayId: string, wipe: string): (BaseSummary & { remoteId: number; remoteKey: string | null })[];
   /**
    * Macht die lokale Basis `id` zum Anker der geteilten Basis `remoteId`: Notiz und Marker werden hier gelöscht, Name,
    * Geräte, Kameras und Codes bleiben. Liefert, was vorher war (für die Rücknahme mit `unanchor`).
@@ -83,17 +83,28 @@ export interface DesktopBases {
     ctx: BaseContext,
     id: number,
     remoteId: number,
+    remoteKey: string,
   ): { ok: true; before: { name: string; note: string; markerId: number | null } } | { ok: false; text: string };
   /** Legt einen Anker ohne lokale Basis an (eigene geteilte Basis von einem anderen Gerät) */
-  newAnchor(ctx: BaseContext, remoteId: number, name: string): BaseResult;
+  newAnchor(ctx: BaseContext, remoteId: number, name: string, remoteKey: string): BaseResult;
+  /** Ordnet einen Anker ohne Zugang (Altzeile) diesem Zugang zu (Nacharbeit RCP-0055) */
+  claimAnchor(ctx: BaseContext, id: number, remoteKey: string): ActionResult;
+  /**
+   * Wipe des aktiven Servers, wenn er aus der bestehenden Verbindung bestätigt ist (`known` `live`); nur so eine
+   * Kennung darf als Meldung an den Companion-Server gehen (Nacharbeit RCP-0055)
+   */
+  liveWipe(relayId: string): string | undefined;
   /** Macht einen Anker wieder zur privaten Basis mit diesen Feldern */
   unanchor(ctx: BaseContext, id: number, fields: { name: string; note: string; markerId: number | null }): ActionResult;
   /** Name, Geräte und Kameras eines Ankers (die Eingabe kommt ungeprüft) */
   saveAnchor(ctx: BaseContext, id: number, input: unknown): ActionResult;
   /** Löscht einen Anker samt seinen privaten Codes */
   dropAnchor(ctx: BaseContext, id: number): ActionResult;
-  /** Macht alle Anker (aller Server) wieder zu privaten Basen ohne Notiz; liefert ihre Zahl */
-  unanchorAll(): number;
+  /**
+   * Macht alle Anker (aller Server) dieses Zugangs und ohne Zugang wieder zu privaten Basen ohne Notiz; liefert ihre
+   * Zahl
+   */
+  unanchorAll(remoteKey: string): number;
   /** Legt einen privaten Code an und liefert seine ID (Wechsel „geteilt“ → „privat“) */
   insertCode(ctx: BaseContext, baseId: number, input: unknown): BaseResult;
   /**
@@ -253,8 +264,19 @@ export function createBases(opts: {
     if (done > 0) scrub();
     return done > 0;
   }
-  /** Gibt es Türcodes dieses Servers in einem anderen Wipe als `keep`? Nur dann kann ein Wechsel etwas kosten. */
+  /**
+   * Gibt es Türcodes dieses Servers in einem anderen Wipe als `keep`? Nur dann kann ein Wechsel etwas kosten. Dazu
+   * zählen Anker eigener geteilter Basen (Nacharbeit RCP-0055): ihre geteilten Codes löscht der Companion-Server nach
+   * einem bestätigten Wipe.
+   */
   function hasOlderCodes(relayId: string, keep: string): boolean {
+    const anchored = db
+      .select({ id: bases.id })
+      .from(bases)
+      .where(and(eq(bases.relayId, relayId), ne(bases.wipe, keep), isNotNull(bases.remoteId)))
+      .limit(1)
+      .get();
+    if (anchored) return true;
     return (
       db
         .select({ id: baseCodes.id })
@@ -833,16 +855,28 @@ export function createBases(opts: {
       const rows = anchorRows(s);
       if (rows.length === 0) return [];
       const list = summarize(rows, [], devicesOf(relayId), camerasOf(relayId));
-      return list.map((b, i) => ({ ...b, remoteId: rows[i]!.remoteId!, visibility: 'team' as const }));
+      return list.map((b, i) => ({
+        ...b,
+        remoteId: rows[i]!.remoteId!,
+        remoteKey: rows[i]!.remoteKey,
+        visibility: 'team' as const,
+      }));
     },
-    anchor(ctx, id, remoteId) {
+    anchor(ctx, id, remoteId, remoteKey) {
       const at = scoped(ctx);
       if ('no' in at) return at.no;
       const row = rowOf(at.s, id);
       if (!row || row.remoteId !== null) return GONE;
       const before = { name: row.name, note: row.note, markerId: row.markerId };
       db.update(bases)
-        .set({ note: '', markerId: null, remoteId, visibility: 'team', updatedAt: Math.max(now(), row.updatedAt + 1) })
+        .set({
+          note: '',
+          markerId: null,
+          remoteId,
+          remoteKey,
+          visibility: 'team',
+          updatedAt: Math.max(now(), row.updatedAt + 1),
+        })
         .where(eq(bases.id, id))
         .run();
       // die Notiz steht jetzt am Companion-Server; hier soll sie auch im WAL nicht bleiben
@@ -850,11 +884,11 @@ export function createBases(opts: {
       onChange();
       return { ok: true, before };
     },
-    newAnchor(ctx, remoteId, name) {
+    newAnchor(ctx, remoteId, name, remoteKey) {
       const at = scoped(ctx);
       if ('no' in at) return at.no;
       const s = at.s;
-      const have = anchorRows(s).find((r) => r.remoteId === remoteId);
+      const have = anchorRows(s).find((r) => r.remoteId === remoteId && r.remoteKey === remoteKey);
       if (have) return { ok: true, id: have.id };
       const t = now();
       const id = db
@@ -864,6 +898,7 @@ export function createBases(opts: {
           wipe: s.wipe,
           name: cleanText(name, BASE_NAME_MAX) || '?',
           remoteId,
+          remoteKey,
           visibility: 'team',
           createdAt: t,
           updatedAt: t,
@@ -872,6 +907,18 @@ export function createBases(opts: {
         .get().id;
       onChange();
       return { ok: true, id };
+    },
+    claimAnchor(ctx, id, remoteKey) {
+      const at = scoped(ctx);
+      if ('no' in at) return at.no;
+      const row = anchorOf(at.s, id);
+      if (!row || row.remoteKey !== null) return GONE;
+      db.update(bases).set({ remoteKey }).where(eq(bases.id, id)).run();
+      return { ok: true };
+    },
+    liveWipe(relayId) {
+      const s = current();
+      return s && s.relayId === relayId && s.known === 'live' ? s.wipe : undefined;
     },
     unanchor(ctx, id, fields) {
       const at = scoped(ctx);
@@ -900,6 +947,7 @@ export function createBases(opts: {
           note: parsed.input.note,
           markerId,
           remoteId: null,
+          remoteKey: null,
           visibility: 'own',
           updatedAt: Math.max(now(), row.updatedAt + 1),
         })
@@ -941,11 +989,11 @@ export function createBases(opts: {
       onChange();
       return { ok: true };
     },
-    unanchorAll() {
+    unanchorAll(remoteKey) {
       const done = db
         .update(bases)
-        .set({ remoteId: null, visibility: 'own', updatedAt: now() })
-        .where(isNotNull(bases.remoteId))
+        .set({ remoteId: null, remoteKey: null, visibility: 'own', updatedAt: now() })
+        .where(and(isNotNull(bases.remoteId), or(isNull(bases.remoteKey), eq(bases.remoteKey, remoteKey))))
         .returning({ id: bases.id })
         .all().length;
       if (done > 0) onChange();
@@ -1018,6 +1066,8 @@ export function createBases(opts: {
     insertCode: safe(api.insertCode, FAILED),
     anchor: safe(api.anchor, FAILED),
     newAnchor: safe(api.newAnchor, FAILED),
+    claimAnchor: safe(api.claimAnchor, FAILED),
+    liveWipe: safe(api.liveWipe, undefined),
     unanchor: safe(api.unanchor, FAILED),
     saveAnchor: safe(api.saveAnchor, FAILED),
     dropAnchor: safe(api.dropAnchor, FAILED),

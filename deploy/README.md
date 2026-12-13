@@ -114,6 +114,7 @@ Run the installer again (`install.sh` or `install.sh --version <x.y.z>`). It rep
 | `RC_STEAM_KEY`         | Steam Web API key of the operator, 20 to 64 letters and digits (secret; optional, only with `RC_API_LISTEN`): resolves SteamIDs and profile URLs for all members         |
 | `RC_API_TEAM_KEY_FILE` | absolute path of the team key file instead of `<RC_DATA_DIR>/team.key` (optional, only with sign-in with Steam; the directory must exist)                                |
 | `RC_API_CODE_KEY_FILE` | absolute path of the door code key file instead of `<RC_DATA_DIR>/codes.key` (optional, only with sign-in with Steam; the directory must exist)                          |
+| `RC_API_OPERATORS`     | comma-separated SteamID64 of operators (optional, only with `RC_API_LISTEN`): they may set up the server from the app and sign in without the join code (RCP-0057)       |
 
 At least one of `RC_PISCORD_URL` and `RC_API_LISTEN` is required; with neither, the service exits with code 2 (it would have nothing to do).
 
@@ -131,9 +132,11 @@ Back up and protect these files (directory mode `0700`):
 - `<RC_DATA_DIR>/team.key` (only with sign-in with Steam, or the file in `RC_API_TEAM_KEY_FILE`): key for the hashed team reports. Losing it makes all stored team reports useless until the apps report again (within 15 minutes). By default it lies next to the database: the hashing only protects the SteamIDs of other team members if the database leaks **alone** (e.g. a copied backup of `rust-companion.sqlite`); whoever gets the whole data directory can test known SteamIDs against it. To keep the key apart, put it elsewhere with `RC_API_TEAM_KEY_FILE` (readable for the service user only) and back it up separately.
 - `<RC_DATA_DIR>/codes.key` (only with sign-in with Steam, or the file in `RC_API_CODE_KEY_FILE`): 32-byte key (mode `0600`) for the shared door codes (RCP-0055). **Back it up together with the database**: without it the stored codes cannot be read. The service creates it only while no code is stored; if it is missing while codes exist, or has the wrong size, the service keeps running, logs `api: Türcodes: Schlüsseldatei … fehlt …` and answers code requests with `503 codes_unavailable` until you restore the file. It never creates a new key over existing codes. The encryption protects the codes if the database leaks **alone**; it does not protect against the operator, nor against someone who gets the whole data directory (database and key). To keep the key apart, put it elsewhere with `RC_API_CODE_KEY_FILE` and back it up separately.
 
-## Linking Rust+ accounts
+## Linking Rust+ accounts (since RCP-0057: in the desktop app, by an operator)
 
-Members link their Rust+ account themselves: `!rust link` in a channel the bot can see. The bot sends the Facepunch login link by DM; paste the address of `app.playrust.com` with `#code=...` back into the DM. `!rust unlink` removes the link, `!rust accounts` lists links. A link is valid for 14 days; the bot reminds by DM 3 days before it expires. Tokens and push credentials are stored in `rust-companion.sqlite` (back it up like `bot.key`).
+Rust+ accounts are linked to the service from the desktop app, by an **operator** (see [Setting up the server from the app](#setting-up-the-server-from-the-app-since-rcp-0057)): settings "Companion-Server", section "Server einrichten". The operator signs in with Facepunch in a separate window of the app; the app passes the one-time login code to the service once (in the body of a request, never in an address) and stores nothing. The service redeems it, registers push, reads the history and takes over servers and devices, as `!rust link` did before. A link is valid for 14 days. `!rust accounts` still lists links in Piscord.
+
+`!rust link`, `!rust unlink`, `!rust server use` and `!rust main` (and a login code sent by DM) now answer with a fixed sentence pointing to the app and change nothing. Links made earlier with `!rust link` stay valid and appear in the app; their members still get the reminder DM 3 days before expiry and the "expired" DM, which now say that an operator renews the link in the app. Links made in the app get no DMs; the operator's app shows a notice 7 days before expiry and offers to renew. Tokens and push credentials are stored in `rust-companion.sqlite` (back it up like `bot.key`).
 
 ## Assigning channels
 
@@ -146,7 +149,7 @@ The bot never changes anything in the game: it sends no `setEntityValue` and no 
 - The device cards in the `geraete` channel are display only, without buttons (cards from older versions lose their buttons at the next update of the card). `!rust geraete` still lists the devices; `!rust geraet <n> name …` and `!rust geraet <n> entfernen`, and a click on a button of an old card, answer with a fixed sentence and change nothing.
 - The team chat bridge only goes from the game to the `team` channel. Messages written in the `team` channel no longer go into the game and get no answer.
 - The bot no longer answers `!time` in the in-game team chat; `!time` in Piscord (channel and DM) still works. In the game the desktop app answers `!time` and `!timer` (setting "Befehle im Teamchat beantworten", on by default), as long as the app of a team member runs.
-- The setup commands stay for now: `!rust link`/`unlink`/`accounts`, `!rust server use`, `!rust main`, `!rust setup` and the test alarm.
+- Since RCP-0057 linking accounts, choosing the active server and the main account happen in the desktop app by an operator; Piscord keeps `!rust accounts`, `!rust server`, `!rust status` (display), `!rust setup` (channel assignment) and the test alarm.
 
 ## Companion server API (optional)
 
@@ -189,15 +192,37 @@ Endpoints (shapes in `docs/specs/RCP-0054-companion-server-marker.md`): `GET /ma
 
 ### Shared bases and door codes (since RCP-0055)
 
-Members signed in with Steam can share bases (name, note, linked shared marker) and door codes with their team; in the app both are private by default. Team members see shared bases with the **labels** of their codes only. A code value is only sent on an explicit request for exactly one code (`GET /bases/<id>/codes/<code-id>`), and only if both team reports (owner and requester) are at most 24 hours old (the owner only needs a valid report of their own); a removed member can therefore fetch codes for at most 24 hours after the owner's last report. Each such request is recorded (who, when, which code, never the value; the last 20 per code) and logged with numbers only; the app shows "last viewed by". Limits: 20 bases per member, server and wipe, 60 bases and 3 Rust servers per member, 12 codes per base, codes of 4 to 8 digits, 30 code requests per member and 10 per code in a row, then one every 20 resp. 60 seconds.
+Members signed in with Steam can share bases (name, note, linked shared marker) and door codes with their team; in the app both are private by default. Team members see shared bases with the **labels** of their codes only. A code value is only sent on an explicit request for exactly one code (`GET /bases/<id>/codes/<code-id>`), and only if both team reports (owner and requester) are at most 24 hours old (the owner only needs a valid report of their own); a removed member can therefore fetch codes for at most 24 hours after the owner's last report. Each such request is recorded (who, when, which code, never the value; the last 20 per code) and logged with numbers only; the app shows "last viewed by". Limits: 20 bases per member, server and wipe, 60 bases and 3 Rust servers per member, 12 codes per base, codes of 4 to 8 digits, 30 code requests per member and 10 per code and member in a row, then one every 20 resp. 60 seconds (requests of others never lock out the owner). The owner of a base sees every request for its codes, also by former team members (without name).
 
 What the operator can read: names and notes of shared bases and the labels of codes are stored in plain text; code values are stored encrypted with AES-256-GCM (`codes.key`, see backups). Whoever runs the service has database and key and can therefore read shared codes; the members are told so before they share a code. Codes and notes never appear in the log. Deleted codes and notes are overwritten (`secure_delete`) and the WAL is truncated afterwards.
 
-When a member reports a new wipe for a server (the app sends the wipe key of its Rust+ server info), the service deletes that member's codes of earlier wipes at once; bases of earlier wipes follow after 30 days. `user block` deletes the member's shared codes and hides their bases; members can delete all their shared bases and codes from the app (`DELETE /api/v1/me/bases`). Signing out or unlinking Rust+ in the app does not touch shared bases.
+The app reports the wipe key of its confirmed Rust+ connection. A member's stored key only moves forward (a complete key with a later wipe time; older or incomplete keys change nothing). The service deletes that member's codes of earlier wipes only after the same new key was reported twice via the bases, at least 60 seconds apart (reports via the map never delete codes); bases of earlier wipes follow after 30 days. If `codes.key` does not open the stored codes (replaced key), the service logs it at start and refuses to read or create codes. `user block` deletes the member's shared codes and hides their bases; members can delete all their shared bases and codes from the app (`DELETE /api/v1/me/bases`). Signing out or unlinking Rust+ in the app does not touch shared bases.
 
 Endpoints (shapes in `docs/specs/RCP-0055-companion-server-basen-codes.md`): `GET /bases?relay=<id>&wipe=<key>`, `POST /bases`, `PATCH`/`DELETE /bases/<id>`, `POST /bases/<id>/codes`, `GET`/`PATCH`/`DELETE /bases/<id>/codes/<code-id>` (all with `relay` and `wipe`), `DELETE /me/bases`. The update adds three tables and a column (migration runs at start) and creates `codes.key` on the first start.
 
-Linking Rust+ accounts (`!rust link`) still happens in Piscord only; the Battlemetrics server is assigned automatically by name or from the app. A server that never was connected to Piscord therefore has no active Rust server yet; it runs and the API answers, and `GET /api/v1/info` lists what is missing (`missing`: `rustServer`, `battlemetrics`, `bmServer`).
+Linking Rust+ accounts and choosing the active Rust server happen in the desktop app by an operator (RCP-0057, see below); the Battlemetrics server is assigned automatically by name or from the app. Until an account is linked, `GET /api/v1/info` lists what is missing (`missing`: `rustServer`, `battlemetrics`, `bmServer`).
+
+### Setting up the server from the app (since RCP-0057)
+
+Operators are Steam accounts you make operators on the host. Only they may link and unlink Rust+ accounts, choose the main account and the active Rust server (`/api/v1/setup...`; everyone else gets `403 not_operator`). Device tokens from `token add` count as operators too. There are no other roles.
+
+```sh
+sudo -u rust-companion env RC_DATA_DIR=/var/lib/rust-companion/<instance> \
+  /usr/local/bin/node /opt/rust-companion/dist/main.js user operator 7656119xxxxxxxxxx
+sudo -u rust-companion env RC_DATA_DIR=/var/lib/rust-companion/<instance> \
+  /usr/local/bin/node /opt/rust-companion/dist/main.js user operator 7656119xxxxxxxxxx off
+```
+
+`user operator <SteamID>` works also for an account that never signed in (it is then admitted without the join code). `off` only removes the role; the admission stays (use `user block` to lock someone out). `user list` shows the role (column `Rolle`). For the first start you can instead list operators in the env file: `RC_API_OPERATORS=7656119xxxxxxxxxx[,7656119yyyyyyyyyy]` makes these accounts operators when they sign in with Steam (without the join code) and, at each start, those that already signed in. The variable only adds the role, it never removes it. A malformed list stops the service with exit code 2. Operators never lose their admission when the main account changes.
+
+Setting up a server **without Piscord** from scratch:
+
+1. Install as described, with `RC_API_LISTEN`, `RC_API_PUBLIC_URL`, `RC_API_JOIN_CODE` and `RC_API_OPERATORS=<your SteamID64>` in the env file, without `RC_PISCORD_URL` (and `RC_BM_TOKEN` if you want Battlemetrics). Set up the reverse proxy.
+2. In the desktop app: settings "Companion-Server", enter the address, "Mit Steam anmelden". As an operator you need no join code.
+3. Section "Server einrichten", "Rust+-Account koppeln": read the notice, open the Facepunch window and sign in with the Steam account the service should use (normally your own; another account, e.g. a second account for the server, only with "Anderen Account koppeln").
+4. In the game, pair that account with your Rust server ("Pair with Server"); the server appears in the list and becomes active (choose another with "Aktiv setzen"). With several linked accounts choose "Als Haupt-Account"; the main account's team counts as the team of the service.
+
+The link request carries a one-time Facepunch login code in its body; the service never logs it and answers without it. Limits: one link at a time and 5 links per hour per operator. The service checks that the signed-in Steam account is the operator's own unless the app sends the explicit confirmation. Unlinking deletes the token and player tokens of that account and unregisters its push at Facepunch. Endpoints and shapes: `docs/specs/RCP-0057-companion-server-einrichtung.md`. The update adds a column to `api_users` and `servers` (migration runs at start).
 
 ### Device tokens
 
@@ -300,7 +325,7 @@ sudo -u rust-companion env RC_DATA_DIR=/var/lib/rust-companion/<instance> \
   /usr/local/bin/node /opt/rust-companion/dist/main.js user unblock 7656119xxxxxxxxxx
 ```
 
-`user list` shows SteamID, admission time, last seen, status and the device names. `user block` blocks the account and revokes all its devices at once; it cannot sign in again. `user unblock` lifts the block; the account then signs in again without the join code, its old devices stay revoked. Members can sign out devices themselves from the app. `token list`/`token revoke` only cover tokens created with `token add`. Exit codes as for `token`.
+`user list` shows SteamID, admission time, last seen, status, role (`Betreiber`/`Nutzer`, RCP-0057) and the device names. `user block` blocks the account and revokes all its devices at once; it cannot sign in again. `user unblock` lifts the block; the account then signs in again without the join code, its old devices stay revoked. Members can sign out devices themselves from the app. `token list`/`token revoke` only cover tokens created with `token add`. Exit codes as for `token`.
 
 What the service stores about members (table names in `rust-companion.sqlite`):
 
@@ -310,4 +335,4 @@ What the service stores about members (table names in `rust-companion.sqlite`):
 - `api_bases`, `api_base_codes`, `api_base_code_views` (RCP-0055): shared bases with name and note, door codes with label and the value **only encrypted** (`codes.key`), and who requested which code when (no values).
 - Not stored, never logged: join code, tokens, Steam's sign-in answer. The log names members only by internal number (`Nutzer #3`, `Gerät #7`).
 
-Devices of Steam accounts can use the tracker list (`/api/v1/tracker...`) only while the member is in a team with the Rust+ account of the service (its main account, on its active server); otherwise `403 no_team`, and `GET /api/v1/info` shows them neither the active Rust server nor the Battlemetrics server. With Piscord this is the account linked via `!rust link`; the service reads its team every 15 seconds (also without Piscord while sign-in is on). Device tokens from `token add` keep full access as before.
+Devices of Steam accounts can use the tracker list (`/api/v1/tracker...`) only while the member is in a team with the Rust+ account of the service (its main account, on its active server); otherwise `403 no_team`, and `GET /api/v1/info` shows them neither the active Rust server nor the Battlemetrics server. This is the main account linked in the app (or earlier via `!rust link`); the service reads its team every 15 seconds (also without Piscord while sign-in is on). Device tokens from `token add` keep full access as before.

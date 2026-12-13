@@ -306,10 +306,17 @@ type Env = Awaited<ReturnType<typeof boot>>;
 const settle = () => sleep(40);
 
 async function link(env: Env, fp: string) {
-  const before = env.chat.to(DM[fp]!).length;
-  env.chat.say(CODE[fp]!, fp, true);
-  await vi.waitFor(() => expect(env.chat.to(DM[fp]!).length).toBeGreaterThan(before));
+  // RCP-0057: Kopplung über die Einrichtung des Kerns; `owner` steht für eine frühere Kopplung per `!rust link`
+  const r = await env.app.setup.link(CODE[fp]!, { owner: fp });
+  expect(r.code).toBe('linked');
   await settle();
+}
+
+/** RCP-0057: aktiven Server wählen wie früher `!rust server use <n>` (n = Nummer in `!rust server`) */
+function useServer(env: Env, n: number) {
+  const server = env.app.setup.servers()[n - 1];
+  expect(server).toBeDefined();
+  expect(env.app.setup.useServer(server!.id).code).toBe('active');
 }
 
 /** Alice und Bob gekoppelt, Server gepaart und verbunden. Kein eventsTick. */
@@ -516,12 +523,12 @@ describe('RCP-0022-events Server und Neustart', () => {
     await baseline(env, [], [SRV1, SRV2]);
     await step(env, [CARGO()], 5);
     expect(val(env, 'Cargo Ship')).toBe('aktiv seit 11:05');
-    env.chat.say('!rust server use 2', ADMIN, false, CH);
+    useServer(env, 2);
     await vi.waitFor(() => expect(env.relay.open().some((c) => c.opts.serverId === 'relay-2')).toBe(true));
     await settle();
     await step(env, [], 5, 'relay-2');
     expect(val(env, 'Cargo Ship')).toBe(NEVER);
-    env.chat.say('!rust server use 1', ADMIN, false, CH);
+    useServer(env, 1);
     await vi.waitFor(() => expect(env.relay.open().some((c) => c.opts.serverId === 'relay-1')).toBe(true));
     await settle();
     await step(env, [], 5, 'relay-1');

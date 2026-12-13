@@ -6,6 +6,7 @@ import type {
   CompanionAccountState,
   CompanionState,
   NotifySettings,
+  ServerSetupState,
   UpdateState,
 } from '../../shared/api.js';
 import { DATE, duration, Notice, Skel, SkelLines, STAMP, type Actions } from '../ui.js';
@@ -775,6 +776,270 @@ function Companion() {
   );
 }
 
+/**
+ * „Server einrichten“ (RCP-0057): nur für Betreiber des Companion-Servers. Rust+-Accounts am Server koppeln (eigene
+ * Anmeldung im Facepunch-Fenster, das Ergebnis geht einmal an den Server), erneuern, entkoppeln, Haupt-Account und
+ * aktiven Rust-Server wählen. Die Oberfläche sieht nur Namen, gekürzte SteamIDs und Zeitpunkte; Rücksprung und Code
+ * des Fensters bleiben im Hauptprozess.
+ */
+function ServerSetup() {
+  const [state, setState] = useState<ServerSetupState>();
+  const [busy, setBusy] = useState(false);
+  const [intro, setIntro] = useState(false);
+  const [other, setOther] = useState(false);
+  const [confirm, setConfirm] = useState<number>();
+  const [note, setNote] = useState<Notice & { other?: boolean }>();
+  const load = () => window.rc.serverSetup().then(setState, () => undefined);
+  useEffect(() => {
+    void load();
+    // der Hauptprozess fragt den Server höchstens alle 30 s; hier nur den Stand neu lesen
+    const timer = setInterval(() => void load(), 5000);
+    const off = onChangedReload(load);
+    return () => {
+      clearInterval(timer);
+      off();
+    };
+  }, []);
+  if (!state || state.role === 'off') return null;
+  const act = (run: () => Promise<{ ok: boolean; text?: string; other?: boolean }>) => {
+    setBusy(true);
+    setNote(undefined);
+    run()
+      .then(
+        (r) => {
+          setNote({ ok: r.ok, text: r.text ?? (r.ok ? 'Erledigt.' : 'Fehlgeschlagen.'), other: r.other });
+          if (r.ok) {
+            setIntro(false);
+            setOther(false);
+            setConfirm(undefined);
+          }
+        },
+        (e: unknown) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) }),
+      )
+      .finally(() => {
+        setBusy(false);
+        void load();
+      });
+  };
+  const linking = state.busy !== null;
+  const conn = state.connection;
+  const soon = state.accounts.filter((a) => a.expiresSoon);
+  return (
+    <div className="panel" data-testid="server-setup" data-role={state.role}>
+      <h2>Server einrichten</h2>
+      {state.role === 'unknown' ? (
+        <SkelLines rows={2} />
+      ) : state.role === 'notOperator' ? (
+        <div className="m" data-testid="server-setup-not-operator">
+          Diesen Companion-Server richtet ein Betreiber ein (Rust+-Accounts koppeln, aktiven Rust-Server wählen). Du
+          nutzt ihn mit deinem eigenen Gerät; den aktiven Rust-Server siehst du oben, sobald du mit dem Bot des Servers
+          im Team bist.
+        </div>
+      ) : state.role === 'unsupported' ? (
+        <div className="m" data-testid="server-setup-unsupported">
+          Dieser Companion-Server lässt sich nicht über die App einrichten (ältere Version). Der Betreiber richtet ihn
+          auf dem Host ein.
+        </div>
+      ) : (
+        <>
+          {state.problem ? (
+            <div className="m warn" role="status" data-testid="server-setup-problem">
+              {state.problem}
+            </div>
+          ) : null}
+          {soon.map((a) => (
+            <div className="panel warnpanel inset" role="status" key={a.id} data-testid="server-setup-expiry">
+              <div className="sel warn">
+                {a.status === 'expired'
+                  ? `Die Kopplung von ${a.steamName} am Companion-Server ist abgelaufen.`
+                  : `Die Kopplung von ${a.steamName} am Companion-Server läuft am ${DATE.format(a.expiresAt)} ab.`}
+              </div>
+              <div className="m">
+                Erneuern: „Rust+-Account koppeln“ und im Facepunch-Fenster mit diesem Steam-Account anmelden.
+              </div>
+            </div>
+          ))}
+          <div className="kv wide">
+            <span>Verbindung zu Rust+</span>
+            <span className={conn?.connected ? 'ok' : 'warn'} data-testid="server-setup-connection">
+              {conn === null
+                ? '—'
+                : conn.connected
+                  ? `verbunden mit ${conn.server ?? '?'}${conn.since !== null ? ` seit ${duration(Date.now() - conn.since)}` : ''}`
+                  : (conn.reason ?? 'nicht verbunden')}
+            </span>
+            <span>Piscord</span>
+            <span>{state.piscord ? 'angebunden' : 'ohne Piscord'}</span>
+          </div>
+          <h2 className="sub2">Gekoppelte Rust+-Accounts</h2>
+          {state.accounts.length === 0 ? (
+            <div className="k" data-testid="server-setup-no-accounts">
+              Noch kein Rust+-Account am Companion-Server gekoppelt.
+            </div>
+          ) : (
+            <div className="loglist" data-testid="server-setup-accounts">
+              {state.accounts.map((a) => (
+                <div className="line" key={a.id} data-testid="server-setup-account" data-account={a.id}>
+                  <div className="grow">
+                    <span className="sel">{a.steamName}</span> <span className="k">{a.steamId}</span>{' '}
+                    {a.main ? <span className="badge acc">Haupt-Account</span> : null}{' '}
+                    <span className="badge">{a.via === 'app' ? 'über die App' : 'aus Piscord'}</span>
+                    <div className={`m ${a.status === 'expired' || a.expiresSoon ? 'warn' : ''}`}>
+                      {a.status === 'expired' ? 'abgelaufen' : `gültig bis ${DATE.format(a.expiresAt)}`} ·{' '}
+                      {a.servers === 1 ? '1 Server' : `${a.servers} Server`}
+                    </div>
+                  </div>
+                  {a.main || a.status === 'expired' ? null : (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={busy || linking}
+                      data-testid="server-setup-main"
+                      onClick={() => act(() => window.rc.serverSetupMain(a.id))}
+                    >
+                      Als Haupt-Account
+                    </button>
+                  )}
+                  {confirm === a.id ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn sm danger"
+                        disabled={busy || linking}
+                        data-testid="server-setup-unlink-confirm"
+                        onClick={() => act(() => window.rc.serverSetupUnlink(a.id))}
+                      >
+                        Wirklich entkoppeln
+                      </button>
+                      <button type="button" className="btn sm" onClick={() => setConfirm(undefined)}>
+                        Abbrechen
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={busy || linking}
+                      data-testid="server-setup-unlink"
+                      onClick={() => setConfirm(a.id)}
+                    >
+                      Entkoppeln
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {confirm !== undefined ? (
+            <div className="m warn" data-testid="server-setup-unlink-hint">
+              Entkoppeln löscht am Companion-Server Token und Spieler-Token dieses Accounts und meldet seinen
+              Push-Empfang bei Facepunch ab. Server und Geräte bleiben bekannt.
+            </div>
+          ) : null}
+          {intro ? (
+            <div className="panel warnpanel inset" data-testid="server-setup-intro">
+              <div className="sel">Eigene Anmeldung für den Companion-Server</div>
+              <div className="m">
+                Es öffnet sich das Facepunch-Fenster (dasselbe wie beim Koppeln der App). Die Anmeldung dort gilt nur
+                für den Companion-Server: die App gibt ihr Ergebnis einmal an den Server weiter und speichert es nicht.
+                Ihre eigene Kopplung verwendet die App dafür nie.
+              </div>
+              <div className="m">
+                Der Companion-Server kann danach für diesen Account über Rust+ lesen (Team, Alarme, Geräte, Karte) und
+                zeigt das in Piscord an. Er schaltet nichts.
+              </div>
+              <label className="m" data-testid="server-setup-other-label">
+                <input
+                  type="checkbox"
+                  checked={other}
+                  data-testid="server-setup-other"
+                  onChange={(e) => setOther(e.target.checked)}
+                />{' '}
+                Anderen Account koppeln (nicht meinen eigenen Steam-Account, z. B. einen Zweit-Account für den Server)
+              </label>
+              <div className="acts">
+                <button
+                  type="button"
+                  className="btn primary sm"
+                  disabled={busy || linking || !state.canLink}
+                  data-testid="server-setup-link-go"
+                  onClick={() => act(() => window.rc.serverSetupLink(other))}
+                >
+                  {state.busy === 'window'
+                    ? 'Anmeldung läuft …'
+                    : state.busy === 'link'
+                      ? 'Server koppelt …'
+                      : 'Facepunch-Fenster öffnen'}
+                </button>
+                <button type="button" className="btn sm" disabled={linking} onClick={() => setIntro(false)}>
+                  Abbrechen
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="acts">
+              <button
+                type="button"
+                className="btn sm"
+                disabled={busy || linking || !state.canLink}
+                data-testid="server-setup-link"
+                onClick={() => setIntro(true)}
+              >
+                Rust+-Account koppeln
+              </button>
+            </div>
+          )}
+          <h2 className="sub2">Rust-Server</h2>
+          {state.servers.length === 0 ? (
+            <div className="k" data-testid="server-setup-no-servers">
+              Noch kein Rust-Server gekoppelt: im Spiel mit einem gekoppelten Account „Pair with Server“ wählen.
+            </div>
+          ) : (
+            <div className="loglist" data-testid="server-setup-servers">
+              {state.servers.map((s) => (
+                <div
+                  className={`line ${s.active ? 'active' : ''}`}
+                  key={s.id}
+                  data-testid="server-setup-server"
+                  data-active={s.active}
+                >
+                  <div className="grow">
+                    <span className="sel">{s.name}</span> {s.active ? <span className="badge on">aktiv</span> : null}
+                    <div className="m">
+                      {s.pairedAt !== null ? `zuletzt gekoppelt ${DATE.format(s.pairedAt)}` : 'zuletzt gekoppelt: —'} ·{' '}
+                      {s.accounts === 1 ? '1 Account' : `${s.accounts} Accounts`}
+                    </div>
+                  </div>
+                  {s.active ? null : (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={busy || linking}
+                      data-testid="server-setup-activate"
+                      onClick={() => act(() => window.rc.serverSetupServer(s.id))}
+                    >
+                      Aktiv setzen
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="m">
+            Der aktive Rust-Server bestimmt, was Piscord anzeigt und welches Team als das Team des Companion-Servers
+            gilt (das Team seines Haupt-Accounts).
+          </div>
+          {note ? (
+            <div className={`m ${note.ok ? 'ok' : 'warn'}`} role="status" data-testid="server-setup-note">
+              {note.text}
+            </div>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Eigene Geräte am Server (RCP-0052): dieses Gerät, andere mit „Widerrufen“ */
 function CompanionDevices(props: {
   account: CompanionAccountState;
@@ -1424,6 +1689,7 @@ export function SettingsView(props: {
         <Notifications fake={info?.fake ?? false} />
         <Battlemetrics />
         <Companion />
+        <ServerSetup />
         <Steam focus={props.steamFocus ?? 0} />
         <RustClient focus={props.clientFocus ?? 0} />
         <div className="panel" data-testid="about">

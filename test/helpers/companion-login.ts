@@ -16,6 +16,7 @@ import { createTokenStore } from '../../apps/bot/src/tokens.js';
 import { createUserStore } from '../../apps/bot/src/users.js';
 import { createApp, type App } from '../../packages/core/src/app.js';
 import type { Battlemetrics } from '../../packages/core/src/battlemetrics/ports.js';
+import type { RustPlusAuth, RustPlusPush, RustPlusRelay } from '../../packages/core/src/rustplus/ports.js';
 import type { SteamLookup } from '../../apps/bot/src/steamweb.js';
 import { openDb, type Db } from '../../packages/core/src/db/index.js';
 import { accounts, bmServers, rustState, serverPlayers, servers } from '../../packages/core/src/db/schema.js';
@@ -99,6 +100,16 @@ export async function harness(
     timeZone?: string;
     /** Schlüssel der geteilten Türcodes (RCP-0055); `null`: keiner; ohne Angabe: zufällig */
     codeKey?: Buffer | null;
+    /** RCP-0057: Facepunch, Push und Relay des Kerns (ohne Angabe: jeder Aufruf ist ein Fehler) */
+    auth?: RustPlusAuth;
+    push?: RustPlusPush;
+    relay?: RustPlusRelay;
+    /** RCP-0057: Wege der Einrichtung (`/api/v1/setup…`) einschalten */
+    setup?: boolean;
+    /** RCP-0057: `RC_API_OPERATORS` */
+    operators?: string[];
+    /** RCP-0057: Kern ohne Chat (Server ohne Piscord) */
+    withoutChat?: boolean;
   } = {},
 ): Promise<Harness> {
   const dir = o.dir ?? mkdtempSync(path.join(tmpdir(), 'rc-0052-'));
@@ -148,9 +159,15 @@ export async function harness(
       onStatus: () => {},
     },
     db,
-    auth: { loginUrl: () => 'https://example.invalid', exchange: never, steamName: never, history: async () => [] },
-    push: { register: never, unregister: never, listen: never },
-    relay: { connect: never },
+    auth: o.auth ?? {
+      loginUrl: () => 'https://example.invalid',
+      exchange: never,
+      steamName: never,
+      history: async () => [],
+    },
+    push: o.push ?? { register: never, unregister: never, listen: never },
+    relay: o.relay ?? { connect: never },
+    ...(o.withoutChat && { withoutChat: true }),
     bm: o.bm ?? {
       searchServers: async () => [],
       server: async (id: string) => ({
@@ -181,7 +198,17 @@ export async function harness(
   ref.teams = teams;
   const log = (area: string, text: string) => logs.push(`${area}: ${text}`);
   const publicUrl = parsePublicUrl(o.publicUrl ?? PUBLIC)!;
-  const login = createLogin({ publicUrl, joinCode: JOIN, users, tokens, steam, log, now, limits: o.loginLimits });
+  const login = createLogin({
+    publicUrl,
+    joinCode: JOIN,
+    users,
+    tokens,
+    steam,
+    log,
+    now,
+    limits: o.loginLimits,
+    ...(o.operators && { operators: new Set(o.operators) }),
+  });
   const map = createSharedMap({ db, teams, now });
   const bases = createSharedBases({
     db,
@@ -199,6 +226,7 @@ export async function harness(
     limits: o.limits,
     ...(o.noLogin ? {} : { account: { login, users, teams, map, bases } }),
     ...(o.steamLookup && { steam: o.steamLookup }),
+    ...(o.setup && { setup: app.setup }),
   });
   const port = await server.listen('127.0.0.1', 0);
   const base = `http://127.0.0.1:${port}`;

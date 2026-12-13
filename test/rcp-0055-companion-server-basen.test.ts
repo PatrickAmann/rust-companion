@@ -246,25 +246,48 @@ describe('RCP-0055 Server: Abruf-Protokoll und Grenzen der Abrufe', () => {
     expect(JSON.stringify(views)).not.toContain(CODE_A);
   });
 
-  it('[AK Grenzen] Abrufe je Nutzer und je Code eng begrenzt (429), fremde IDs zählen nicht gegen den Code', async () => {
+  it('[AK Grenzen] Abrufe je Nutzer und je Code und Nutzer eng begrenzt (429); der Besitzer bleibt frei, fremde IDs zählen nicht', async () => {
     const s = await setup({
-      limits: { codeRevealsPerUser: { burst: 3, perSec: 3 / 600 }, codeRevealsPerCode: { burst: 4, perSec: 4 / 600 } },
+      limits: { codeRevealsPerUser: { burst: 5, perSec: 5 / 600 }, codeRevealsPerCode: { burst: 2, perSec: 2 / 600 } },
     });
     await s.teams();
     const { b, c } = await s.aliceBase();
-    for (let i = 0; i < 3; i++) expect((await s.reveal(s.tok.bob, b.id, c.id)).status).toBe(200);
-    const limited = await s.reveal(s.tok.bob, b.id, c.id);
-    expect(limited.status).toBe(429);
-    expect(limited.headers.get('retry-after')).toBeTruthy();
-    // Carls Versuche (404) verbrauchen den Eimer des Codes nicht
-    for (let i = 0; i < 3; i++) expect((await s.reveal(s.tok.carl, b.id, c.id)).status).toBe(404);
-    expect((await s.reveal(s.tok.alice, b.id, c.id)).status).toBe(200);
-    const perCode = await s.reveal(s.tok.alice, b.id, c.id);
+    const c2 = (await s.addCode(s.tok.alice, b.id, 'Turm', CODE_B)).json!.code;
+    for (let i = 0; i < 2; i++) expect((await s.reveal(s.tok.bob, b.id, c.id)).status).toBe(200);
+    const perCode = await s.reveal(s.tok.bob, b.id, c.id);
     expect(perCode.status).toBe(429);
     expect(perCode.json!.text).toContain('Code');
+    expect(perCode.headers.get('retry-after')).toBeTruthy();
+    // Nacharbeit: der Eimer gilt je Code und Nutzer; Bobs Abrufe sperren die Besitzerin nie
+    expect((await s.reveal(s.tok.alice, b.id, c.id)).status).toBe(200);
+    expect((await s.reveal(s.tok.alice, b.id, c.id)).status).toBe(200);
+    // je Nutzer: Bob hat 3 von 5 verbraucht
+    for (let i = 0; i < 2; i++) expect((await s.reveal(s.tok.bob, b.id, c2.id)).status).toBe(200);
+    expect((await s.reveal(s.tok.bob, b.id, c2.id)).status).toBe(429);
+    // Carls Versuche (404) verbrauchen keinen Eimer eines Codes
+    for (let i = 0; i < 3; i++) expect((await s.reveal(s.tok.carl, b.id, c.id)).status).toBe(404);
     // auf Vorrat nach zehn Minuten wieder
     s.h.time.t += 10 * 60_000;
-    expect((await s.reveal(s.tok.alice, b.id, c.id)).status).toBe(200);
+    expect((await s.reveal(s.tok.bob, b.id, c.id)).status).toBe(200);
+  });
+
+  it('[AK Protokoll Besitzer] die Besitzerin sieht auch Abrufe ehemaliger Teammitglieder (ohne Namen), andere nicht', async () => {
+    const s = await setup();
+    await s.teams();
+    const { b, c } = await s.aliceBase();
+    s.h.time.t += 1000;
+    await s.reveal(s.tok.bob, b.id, c.id);
+    const t = s.h.time.t;
+    // Bob verlässt das Team: Alice sieht seinen Abruf weiter, ohne Namen
+    await s.report(s.tok.bob, BOB, []);
+    const seen = await s.list(s.tok.alice);
+    expect(seen.json!.bases[0].codes[0].lastViewed).toEqual({ by: 'ehemaliges Teammitglied', at: t });
+    expect(seen.text).not.toContain(BOB);
+    expect(seen.text).not.toContain('Bob');
+    // Dora tritt Alices Team bei: Bobs Abruf bleibt für sie offen
+    await s.report(s.tok.alice, ALICE, [DORA]);
+    await s.report(s.tok.dora, DORA, [ALICE]);
+    expect((await s.list(s.tok.dora)).json!.bases[0].codes[0].lastViewed).toBeNull();
   });
 });
 
@@ -333,6 +356,12 @@ describe('RCP-0055 Server: Schutz in der Datenbank', () => {
     // falscher Schlüssel
     const wrong = await setup({ db, dir, codeKey: randomBytes(32) });
     await wrong.teams();
+    // Nacharbeit: beim Start probeweise geöffnet; passt der Schlüssel nicht, gibt es weder Lesen noch Anlegen
+    expect(wrong.h.bases.keyState()).toBe('mismatch');
+    expect((await wrong.list(wrong.tok.alice)).json!.codes.readable).toBe(false);
+    expect((await wrong.addCode(wrong.tok.alice, b.id, 'Neu', '4711')).json).toMatchObject({
+      error: 'codes_unavailable',
+    });
     const w = await wrong.reveal(wrong.tok.alice, b.id, c.id);
     expect(w.status).toBe(503);
     expect(wrong.h.logs.some((l) => l.includes(`Türcode #${c.id} nicht entschlüsselbar`))).toBe(true);
@@ -357,19 +386,43 @@ describe('RCP-0055 Server: Schutz in der Datenbank', () => {
 });
 
 describe('RCP-0055 Server: Wipe, Sperre, eigene löschen', () => {
-  it('[AK Wipe] meldet der Besitzer einen neuen Wipe, sind seine Codes früherer Wipes sofort weg; Basen nach 30 Tagen', async () => {
+  it('[AK Wipe] Codes früherer Wipes erst nach zwei Meldungen über die Basen (60 s, größere Wipe-Zeit); Karte, Dritte, unvollständige Kennungen nie', async () => {
     const s = await setup();
     await s.teams();
-    const { b } = await s.aliceBase();
+    await s.aliceBase();
+    const codes = () => s.h.db.select().from(apiBaseCodes).all().length;
+    const mapGet = (t: string, wipe: string, more = '') =>
+      s.h.call('GET', `/api/v1/map/items?relay=${RELAY}&wipe=${encodeURIComponent(wipe)}${more}`, { auth: s.auth(t) });
     // Bob fragt mit einer anderen Kennung: trifft Alices Codes nicht
     expect((await s.list(s.tok.bob, WIPE2)).json!.bases).toEqual([]);
-    expect(s.h.db.select().from(apiBaseCodes).all()).toHaveLength(1);
-    // Alice meldet (über die Karte, RCP-0054) einen neuen Wipe: ihre Codes des alten sind sofort gelöscht
-    const map = await s.h.call('GET', `/api/v1/map/items?relay=${RELAY}&wipe=${encodeURIComponent(WIPE2)}`, {
+    s.h.time.t += 2 * 60_000;
+    expect((await s.list(s.tok.bob, WIPE2)).json!.bases).toEqual([]);
+    expect(codes()).toBe(1);
+    // unvollständige Kennungen (Seed, Wipe-Zeit 0) ändern nichts, auch über die Basen nicht
+    for (const bad of ['0:3500:1799000000', '4243:3500:0']) {
+      expect((await mapGet(s.tok.alice, bad)).status).toBe(200);
+      await s.list(s.tok.alice, bad);
+    }
+    expect((await s.list(s.tok.bob)).json!.bases).toHaveLength(1);
+    // Alice meldet über die Karte zweimal eine neue Kennung: die Karte löst kein Löschen aus
+    expect((await mapGet(s.tok.alice, WIPE2)).status).toBe(200);
+    s.h.time.t += 2 * 60_000;
+    await mapGet(s.tok.alice, WIPE2);
+    expect(codes()).toBe(1);
+    // die Basen: erste Meldung zählt nur, eine zweite nach weniger als 60 s auch nicht
+    await s.list(s.tok.alice, WIPE2);
+    s.h.time.t += 30_000;
+    await s.list(s.tok.alice, WIPE2);
+    expect(codes()).toBe(1);
+    // nur lesend (`peek`, Stand „letzter bekannter Wipe“ eines zweiten Geräts) zählt nicht
+    s.h.time.t += 40_000;
+    await s.h.call('GET', `/api/v1/bases?relay=${RELAY}&wipe=${encodeURIComponent(WIPE)}&peek=1`, {
       auth: s.auth(s.tok.alice),
     });
-    expect(map.status).toBe(200);
-    expect(s.h.db.select().from(apiBaseCodes).all()).toEqual([]);
+    expect(codes()).toBe(1);
+    // zweite Meldung derselben Kennung mindestens 60 s nach der ersten: jetzt gehen die Codes des alten Wipes
+    await s.list(s.tok.alice, WIPE2);
+    expect(codes()).toBe(0);
     // die Basis selbst (Name, Notiz) bleibt bis 30 Tage nach dem Wechsel, unsichtbar
     expect(s.h.db.select().from(apiBases).all()).toHaveLength(1);
     expect((await s.list(s.tok.bob)).json!.bases).toEqual([]);
@@ -377,7 +430,31 @@ describe('RCP-0055 Server: Wipe, Sperre, eigene löschen', () => {
     await s.report(s.tok.alice, ALICE, [BOB]);
     await s.list(s.tok.alice, WIPE2);
     expect(s.h.db.select().from(apiBases).all()).toEqual([]);
-    void b;
+  });
+
+  it('[AK ältere Kennung] eine ältere Kennung setzt nichts zurück und blendet nichts Altes ein; kleinere Wipe-Zeit wird nie gelöscht', async () => {
+    const s = await setup();
+    await s.teams();
+    // Alice teilte im alten Wipe; dann meldet sie den neuen und teilt dort
+    const old = (await s.create(s.tok.alice, { name: 'Alt' }, WIPE)).json!.base;
+    await s.addCode(s.tok.alice, old.id, 'Tor', CODE_A, WIPE);
+    const newer = (await s.create(s.tok.alice, { name: 'Neu' }, WIPE2)).json!.base;
+    await s.addCode(s.tok.alice, newer.id, 'Tor', CODE_B, WIPE2);
+    // ein zweites Gerät fragt mit der älteren Kennung: die gemerkte bleibt WIPE2, die alte Basis kommt nicht zurück
+    for (let i = 0; i < 2; i++) {
+      await s.list(s.tok.alice, WIPE);
+      s.h.time.t += 2 * 60_000;
+    }
+    expect((await s.list(s.tok.bob, WIPE)).json!.bases).toEqual([]);
+    expect((await s.list(s.tok.bob, WIPE2)).json!.bases.map((x: { name: string }) => x.name)).toEqual(['Neu']);
+    // im älteren Wipe legt sie nichts an (es wäre unsichtbar)
+    expect((await s.create(s.tok.alice, { name: 'Alt 2' }, WIPE)).status).toBe(400);
+    // die Codes des neueren Wipes bleiben immer; die des alten erst nach zwei Meldungen von WIPE2
+    expect(s.h.db.select().from(apiBaseCodes).all()).toHaveLength(2);
+    await s.list(s.tok.alice, WIPE2);
+    expect(s.h.db.select({ baseId: apiBaseCodes.baseId }).from(apiBaseCodes).all()).toEqual([
+      { baseId: Number(newer.id) },
+    ]);
   });
 
   it('[AK Sperre] `user block` löscht die geteilten Codes des Nutzers; seine Basen sind für andere unsichtbar', async () => {

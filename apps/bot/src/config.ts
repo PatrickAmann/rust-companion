@@ -20,6 +20,11 @@ export interface Config {
    * Der Beitrittscode ist ein Geheimnis: nie im Log, nie in einer Fehlermeldung.
    */
   login?: { publicUrl: PublicUrl; joinCode: string; teamKeyFile?: string; codeKeyFile?: string };
+  /**
+   * Betreiber (`RC_API_OPERATORS`, RCP-0057, nur mit `RC_API_LISTEN`): SteamID64, die beim Anmelden und für schon
+   * bekannte Nutzer beim Start Betreiber werden. Die Variable setzt die Rolle nur, sie nimmt sie nie.
+   */
+  operators?: string[];
   /** gesetzt, wenn genau eine der beiden Variablen der Anmeldung fehlt (Name der fehlenden) */
   loginMissing?: 'RC_API_PUBLIC_URL' | 'RC_API_JOIN_CODE';
 }
@@ -98,6 +103,20 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       'RC_STEAM_KEY muss 20 bis 64 Buchstaben und Ziffern haben (der Wert steht hier bewusst nicht)',
     );
   }
+  // RCP-0057: Betreiber; falsche Form ist ein Konfigurationsfehler (SteamIDs sind kein Geheimnis, stehen aber nicht in
+  // der Meldung: sie könnte in einem Log landen)
+  const rawOperators = env.RC_API_OPERATORS?.trim() || undefined;
+  let operators: string[] | undefined;
+  if (rawOperators !== undefined) {
+    if (!apiListen) throw new ConfigError('RC_API_OPERATORS gilt nur mit RC_API_LISTEN');
+    const list = rawOperators.split(',').map((x) => x.trim());
+    if (list.some((x) => !/^7656\d{13}$/.test(x))) {
+      throw new ConfigError(
+        'RC_API_OPERATORS muss eine durch Kommas getrennte Liste von SteamID64 sein (17 Ziffern, beginnt mit 7656)',
+      );
+    }
+    operators = [...new Set(list)];
+  }
   const login =
     publicUrl && joinCode
       ? { publicUrl, joinCode, ...(teamKeyFile && { teamKeyFile }), ...(codeKeyFile && { codeKeyFile }) }
@@ -113,5 +132,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ...(apiListen && { apiListen }),
     ...(login && { login }),
     ...(loginMissing && { loginMissing }),
+    ...(operators && { operators }),
   };
 }

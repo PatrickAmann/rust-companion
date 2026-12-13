@@ -518,6 +518,20 @@ export interface DesktopApi {
   companionLogout(): Promise<ActionResult>;
   /** Widerruft ein anderes eigenes Gerät am Server (Nummer aus `CompanionState.account.devices`; nur Hauptfenster) */
   revokeCompanionDevice(id: number): Promise<ActionResult>;
+  /** RCP-0057: Stand „Server einrichten“ (fragt den Server höchstens alle 30 s); nur im Hauptfenster */
+  serverSetup(): Promise<ServerSetupState>;
+  /**
+   * RCP-0057: koppelt einen Rust+-Account am Companion-Server: öffnet das Facepunch-Fenster (eigene Anmeldung für den
+   * Server) und übergibt das Ergebnis einmal an den Server. `allowOther`: ausdrücklich einen anderen Steam-Account als
+   * den eigenen koppeln. Nur im Hauptfenster.
+   */
+  serverSetupLink(allowOther: boolean): Promise<ServerSetupResult>;
+  /** RCP-0057: entkoppelt einen Account am Companion-Server (Kennung aus `ServerSetupState.accounts`) */
+  serverSetupUnlink(id: number): Promise<ActionResult>;
+  /** RCP-0057: setzt den Haupt-Account am Companion-Server */
+  serverSetupMain(id: number): Promise<ActionResult>;
+  /** RCP-0057: setzt den aktiven Rust-Server am Companion-Server */
+  serverSetupServer(id: number): Promise<ActionResult>;
   /** Verlauf eines getrackten Spielers (BM-Spieler-ID); `null`: nicht getrackt oder Modul aus */
   trackerHistory(playerId: string): Promise<TrackerHistory | null>;
   /** Prüft den Battlemetrics-Token und hinterlegt ihn; er kommt nie zurück an die Oberfläche */
@@ -695,6 +709,11 @@ export const CHANNELS = {
   companionCancel: 'rc:companion-cancel',
   companionLogout: 'rc:companion-logout',
   revokeCompanionDevice: 'rc:companion-revoke',
+  serverSetup: 'rc:server-setup',
+  serverSetupLink: 'rc:server-setup-link',
+  serverSetupUnlink: 'rc:server-setup-unlink',
+  serverSetupMain: 'rc:server-setup-main',
+  serverSetupServer: 'rc:server-setup-server',
   setBmToken: 'rc:bm-token-set',
   removeBmToken: 'rc:bm-token-remove',
   openBmTokens: 'rc:bm-token-open',
@@ -1539,6 +1558,66 @@ export interface CompanionLoginState {
 }
 
 export type CompanionLoginResult = ActionResult & { joinCode?: { attemptsLeft: number } };
+
+/** Ein gekoppelter Rust+-Account am Companion-Server (RCP-0057, „Server einrichten“); ohne Geheimnisse */
+export interface ServerSetupAccount {
+  id: number;
+  steamName: string;
+  /** SteamID gekürzt („7656…0001“) */
+  steamId: string;
+  status: 'active' | 'expired';
+  expiresAt: number;
+  linkedAt: number;
+  /** Haupt-Account für den aktiven Server */
+  main: boolean;
+  /** `app`: über die App gekoppelt; `piscord`: früher per `!rust link` in Piscord */
+  via: 'app' | 'piscord';
+  /** Anzahl der Server mit Spieler-Token */
+  servers: number;
+  /** läuft in höchstens 7 Tagen ab (oder ist abgelaufen): Hinweis „Erneuern“ */
+  expiresSoon: boolean;
+}
+
+/** Ein Rust-Server am Companion-Server (RCP-0057) */
+export interface ServerSetupServer {
+  id: number;
+  name: string;
+  active: boolean;
+  /** zuletzt gekoppelt (ms seit Epoche), `null`: unbekannt */
+  pairedAt: number | null;
+  /** Anzahl der gekoppelten Accounts mit Spieler-Token */
+  accounts: number;
+}
+
+/** Abschnitt „Server einrichten“ (RCP-0057) */
+export interface ServerSetupState {
+  /**
+   * `off`: kein Companion-Server hinterlegt; `unknown`: noch nicht gefragt; `operator`: darf einrichten;
+   * `notOperator`: nur Anzeige „eingerichtet von einem Betreiber“; `unsupported`: der Server kennt die Wege nicht
+   */
+  role: 'off' | 'unknown' | 'operator' | 'notOperator' | 'unsupported';
+  accounts: ServerSetupAccount[];
+  servers: ServerSetupServer[];
+  /** Verbindung des Companion-Servers zu Rust+ */
+  connection: {
+    server: string | null;
+    connected: boolean;
+    since: number | null;
+    reason: string | null;
+  } | null;
+  /** Läuft der Companion-Server mit Piscord? */
+  piscord: boolean | null;
+  /** letzter erfolgreicher Abruf (eigene Uhr) */
+  at: number | null;
+  /** `window`: Facepunch-Fenster offen; `link`: der Server koppelt gerade */
+  busy: 'window' | 'link' | null;
+  problem: string | null;
+  /** Gibt es das Facepunch-Fenster in dieser App? (ohne: kein Koppeln) */
+  canLink: boolean;
+}
+
+/** Ergebnis von „Koppeln“; `other`: im Fenster war ein anderer Steam-Account angemeldet (Bestätigung nötig) */
+export type ServerSetupResult = ActionResult & { other?: boolean };
 
 export interface CompanionAccountState {
   /** `steam`: per Steam angemeldet (RCP-0052); `token`: Geräte-Token von Hand (RCP-0051, „Erweitert“) */

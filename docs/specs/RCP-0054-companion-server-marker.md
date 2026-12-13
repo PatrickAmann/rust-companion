@@ -153,3 +153,9 @@ Angepasste bestehende Tests: `rcp-0033-desktop-karte` (`saveItem`/`deleteItem` l
 - Ein ausgetretenes Mitglied behält seine Einträge; wer sie „übernehmen“ will, legt sie neu an (siehe „Offen“ oben).
 - Zeitverhalten über Team-Grenzen nicht gemessen (dieselben Abfragen für sichtbare und unsichtbare IDs).
 - Kein Test gegen einen echten Server mit HTTPS; die Anzeige in der Minimap ist nur über dieselbe Ebene geprüft (eigener Schalter je Fenster), nicht mit Bildschirmfoto.
+
+## Nachtrag (RCP-0055, Nacharbeit nach Review)
+
+- **Wipe-Kennung:** Die gemerkte Kennung je Nutzer und Rust-Server ersetzt nur eine vollständige mit größerer Wipe-Zeit; ältere oder unvollständige Meldungen ändern nichts (auch das Ausliefern nicht). Die App meldet nur die Kennung der bestehenden, bestätigten Verbindung, sonst fragt sie mit `peek=1` (nur lesen). Der Weg der Karte löst kein Löschen geteilter Codes aus.
+- **„Team → nur ich“ nach Netzfehler** (`unreachable`, `timeout` beim Löschen am Server): die App fragt nach (`SharedMap.check`); noch da → lokale Kopie zurückgenommen, weg → sie bleibt, nicht feststellbar → sie bleibt auch (doppelt ist besser als weg). Nach einem mehrdeutigen Fehler beim Anlegen ruft sie den Stand neu ab.
+- **Abmelden:** `desktopSharedMap` wird sofort geleert (nicht erst beim nächsten Abruf der Karte).

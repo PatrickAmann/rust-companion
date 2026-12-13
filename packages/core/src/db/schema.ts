@@ -33,6 +33,8 @@ export const servers = sqliteTable('servers', {
   /** ID des Facepunch-Relays (`body.id` der Pairing-Pushes) */
   relayId: text('relay_id').notNull().unique(),
   name: text('name').notNull(),
+  /** zuletzt gekoppelt (RCP-0057): Zeitpunkt des jüngsten Pairing-Pushs bzw. Verlaufseintrags, ms seit Epoche */
+  pairedAt: integer('paired_at'),
 });
 
 /** Spieler-Token eines Accounts für einen Server; `id` hält die Reihenfolge der Kopplung. Enthält Geheimnisse. */
@@ -313,6 +315,11 @@ export const bases = sqliteTable(
      * stehen am Server. `null`: private Basis.
      */
     remoteId: integer('remote_id'),
+    /**
+     * Nacharbeit RCP-0055: Zugang, zu dem der Anker gehört (Hash aus Adresse des Companion-Servers und angemeldeter
+     * SteamID); zugeordnet wird nur bei Gleichheit. `null`: Altzeile vor der Nacharbeit.
+     */
+    remoteKey: text('remote_key'),
     /** ms seit Epoche */
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
@@ -462,9 +469,15 @@ export const apiUsers = sqliteTable('api_users', {
   blockedAt: integer('blocked_at'),
   /**
    * zugelassen durch (Nacharbeit RCP-0053): `code` Beitrittscode, `main` als Haupt-Account des Bots ohne Code,
-   * `revoked` früherer Haupt-Account ohne Code (braucht bei der nächsten Anmeldung den Beitrittscode)
+   * `revoked` früherer Haupt-Account ohne Code (braucht bei der nächsten Anmeldung den Beitrittscode), `operator`
+   * als Betreiber ohne Code (RCP-0057: `RC_API_OPERATORS` oder `user operator`)
    */
   admittedBy: text('admitted_by').notNull().default('code'),
+  /**
+   * Betreiber (RCP-0057): darf den Server einrichten (`/api/v1/setup…`). Gesetzt über `user operator <SteamID>` oder
+   * `RC_API_OPERATORS`; zugelassen sind Betreiber dann mit `admitted_by = 'operator'` (nie durch den Haupt-Account).
+   */
+  operator: integer('operator', { mode: 'boolean' }).notNull().default(false),
 });
 
 /**
@@ -539,6 +552,11 @@ export const apiMapWipes = sqliteTable(
     wipe: text('wipe').notNull(),
     since: integer('since').notNull(),
     seenAt: integer('seen_at').notNull(),
+    /**
+     * Nacharbeit RCP-0055: erste Meldung dieser Kennung über die Basen (nicht über die Karte); erst eine zweite Meldung
+     * mindestens 60 s später bestätigt den Wipe für das Löschen geteilter Codes früherer Wipes. `null`: noch keine.
+     */
+    basesFirst: integer('bases_first'),
   },
   (t) => [unique().on(t.userId, t.relayId)],
 );

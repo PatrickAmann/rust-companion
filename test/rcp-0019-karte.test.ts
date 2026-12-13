@@ -368,10 +368,17 @@ type Env = Awaited<ReturnType<typeof boot>>;
 const settle = () => sleep(40);
 
 async function link(env: Env, fp: string) {
-  const before = env.chat.msgs(DM[fp]!).length;
-  env.chat.say(CODE[fp]!, fp, true);
-  await vi.waitFor(() => expect(env.chat.msgs(DM[fp]!).length).toBeGreaterThan(before));
+  // RCP-0057: Kopplung über die Einrichtung des Kerns; `owner` steht für eine frühere Kopplung per `!rust link`
+  const r = await env.app.setup.link(CODE[fp]!, { owner: fp });
+  expect(r.code).toBe('linked');
   await settle();
+}
+
+/** RCP-0057: aktiven Server wählen wie früher `!rust server use <n>` (n = Nummer in `!rust server`) */
+function useServer(env: Env, n: number) {
+  const server = env.app.setup.servers()[n - 1];
+  expect(server).toBeDefined();
+  expect(env.app.setup.useServer(server!.id).code).toBe('active');
 }
 
 /** Alice und Bob gekoppelt, Server gepaart und verbunden. Die Uhr steht danach 2 s nach T0 (11:00). */
@@ -562,7 +569,7 @@ describe('RCP-0019-karte !rust karte', () => {
     await pairing(env, [SRV1, SRV2]);
     env.chat.say('!rust karte', ALICE, false, CH);
     await vi.waitFor(() => expect(withAttachment(env, CH)).toHaveLength(1));
-    env.chat.say('!rust server use 2', ADMIN, false, CH);
+    useServer(env, 2);
     await settle();
     await vi.waitFor(() => expect(env.relay.open().some((c) => c.opts.serverId === 'relay-2')).toBe(true));
     await settle();
@@ -773,7 +780,7 @@ describe('RCP-0019-karte Kanal info', () => {
     const env = await boot({ caps: CARDS });
     await pairing(env, [SRV1, SRV2]);
     const first = await firstMap(env);
-    env.chat.say('!rust server use 2', ADMIN, false, CH);
+    useServer(env, 2);
     await vi.waitFor(() =>
       expect(mapMsgs(env, INFO).some((m) => cardOf(m).title === 'Karte: Zweiter Server')).toBe(true),
     );

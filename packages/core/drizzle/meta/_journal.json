@@ -141,6 +141,20 @@
       "when": 1797192312403,
       "tag": "0019_daily_wind_dancer",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1797195023060,
+      "tag": "0020_natural_iron_patriot",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1797195289081,
+      "tag": "0021_open_siren",
+      "breakpoints": true
     }
   ]
 }

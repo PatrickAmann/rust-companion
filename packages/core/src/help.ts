@@ -36,10 +36,9 @@ function groups(opts: HelpOptions): { title: string; lines: string[] }[] {
     {
       title: 'Kopplung',
       lines: [
-        'Nur per DM.',
-        cmd('!rust link', 'Rust+-Konto koppeln'),
-        cmd('!rust unlink', 'Kopplung lösen'),
         cmd('!rust accounts', 'gekoppelte Konten zeigen'),
+        // RCP-0057
+        'Koppeln, Entkoppeln, aktiven Server und Haupt-Account wählen geschieht in der App durch einen Betreiber des Companion-Servers.',
       ],
     },
     {
@@ -49,8 +48,6 @@ function groups(opts: HelpOptions): { title: string; lines: string[] }[] {
         cmd('!rust server', 'Server auflisten'),
         cmd('!rust karte', 'Kartenbild des aktiven Servers'),
         cmd('!time', 'Uhrzeit im Spiel und Zeit bis Tag/Nacht'),
-        cmd('!rust server use <n>', 'aktiven Server wählen', true),
-        cmd('!rust main @Mitglied', 'Haupt-Account festlegen', true),
       ],
     },
     { title: 'Battlemetrics', lines: battlemetrics },

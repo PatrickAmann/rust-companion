@@ -58,6 +58,7 @@ import {
   type CompanionMe,
   type CompanionPlayers,
   type CompanionPublicApi,
+  type CompanionSetupApi,
   type CompanionTeam,
   type CompanionTeamReport,
 } from './companion-api.js';
@@ -315,7 +316,13 @@ export interface DesktopCompanion {
    * RCP-0054: Zugang für die geteilten Karteneinträge, nur per Steam angemeldet (sonst `undefined`). `key` wechselt mit
    * Adresse, Token und Anmeldung: ein Stand unter einem anderen Schlüssel gehört nicht mehr dazu.
    */
-  mapAccess(): { api: CompanionAccountApi; key: string } | undefined;
+  /** `owner`: Zugang ohne Token (Adresse und angemeldete SteamID), für die Anker geteilter Basen (Nacharbeit RCP-0055) */
+  mapAccess(): { api: CompanionAccountApi; key: string; owner: string } | undefined;
+  /**
+   * RCP-0057: Zugang für die Einrichtung des Servers (`companion-setup.ts`), mit Token von Hand und per Steam; ohne
+   * hinterlegten Server oder ohne die Wege `undefined`. `key` wechselt mit Adresse und Token.
+   */
+  setupAccess(): { api: CompanionSetupApi; key: string } | undefined;
   /** RCP-0054: Der Server kennt keine gültige Team-Meldung für `relay`: einmal je Relay-ID neu melden */
   mapNoReport(relay: string): void;
   /** Warum die App gerade kein Team meldet (ohne Anfrage); `undefined`: sie darf melden */
@@ -334,6 +341,8 @@ export function createCompanion(opts: {
   /** Login, Logout, Namenswechsel aus dem Vergleich zweier Listen des Servers */
   onEvent: (e: TrackerEvent) => void;
   onChange: () => void;
+  /** Adresse und Token sind gelöscht (Abmelden, Entfernen): lokale Kopien des Servers sofort verwerfen (Nacharbeit RCP-0055) */
+  onForget?: () => void;
   offset?: Offset;
   /** Anmeldung per Steam (RCP-0052); ohne Angabe gibt es sie nicht */
   login?: CompanionLoginPorts;
@@ -784,6 +793,7 @@ export function createCompanion(opts: {
       .where(inArray(rustState.key, [SECRET_KEY, CACHE_KEY]))
       .all();
     if (rows.length === 0) return false;
+    opts.onForget?.();
     // die Zeilen löschen (nicht nur leeren) und das WAL leeren, damit der Klartext nicht in der Datei bleibt
     db.delete(rustState).where(eq(rustState.key, SECRET_KEY)).run();
     db.delete(rustState).where(eq(rustState.key, CACHE_KEY)).run();
@@ -1914,7 +1924,18 @@ export function createCompanion(opts: {
       const c = config();
       if (!c || c.via !== 'steam' || !opts.login) return undefined;
       const key = createHash('sha256').update(`${c.address}\u0000${c.token}\u0000${c.steamId}`).digest('hex');
-      return { api: opts.login.account(c.address, c.token), key: key.slice(0, 32) };
+      const owner = createHash('sha256').update(`${c.address}\u0000${c.steamId}`).digest('hex');
+      return { api: opts.login.account(c.address, c.token), key: key.slice(0, 32), owner: owner.slice(0, 32) };
+    },
+
+    setupAccess() {
+      const c = config();
+      if (!c || !opts.api) return undefined;
+      const api = opts.api(c.address, c.token);
+      const { setup, setupLink, setupUnlink, setupMain, setupServer } = api;
+      if (!setup || !setupLink || !setupUnlink || !setupMain || !setupServer) return undefined;
+      const key = createHash('sha256').update(`${c.address}\u0000${c.token}`).digest('hex');
+      return { api: api as CompanionSetupApi, key: key.slice(0, 32) };
     },
 
     mapNoReport(relay) {

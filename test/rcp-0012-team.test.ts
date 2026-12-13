@@ -328,10 +328,17 @@ type Env = Awaited<ReturnType<typeof boot>>;
 const settle = () => sleep(40);
 
 async function link(env: Env, fp: string) {
-  const before = env.chat.to(DM[fp]!).length;
-  env.chat.say(CODE[fp]!, fp, true);
-  await vi.waitFor(() => expect(env.chat.to(DM[fp]!).length).toBeGreaterThan(before));
+  // RCP-0057: Kopplung über die Einrichtung des Kerns; `owner` steht für eine frühere Kopplung per `!rust link`
+  const r = await env.app.setup.link(CODE[fp]!, { owner: fp });
+  expect(r.code).toBe('linked');
   await settle();
+}
+
+/** RCP-0057: aktiven Server wählen wie früher `!rust server use <n>` (n = Nummer in `!rust server`) */
+function useServer(env: Env, n: number) {
+  const server = env.app.setup.servers()[n - 1];
+  expect(server).toBeDefined();
+  expect(env.app.setup.useServer(server!.id).code).toBe('active');
 }
 
 /** Alice und Bob gekoppelt (Carl nicht), Server gepaart, verbunden, Baseline übernommen. */
@@ -508,11 +515,13 @@ describe('RCP-0012-team Karte', () => {
     expect(asCard(latestCard(env)).fields?.map((f) => f.name)).toEqual(['SteamAlice', 'SteamBob (Leader)', 'Carl']);
   });
 
-  it('[AK Karte] gekoppelt = aktive Kopplung mit dieser SteamID; nach !rust unlink nicht mehr', async () => {
+  it('[AK Karte] gekoppelt = aktive Kopplung mit dieser SteamID; nach dem Entkoppeln nicht mehr', async () => {
     const env = await boot({ caps: CARDS });
     await pairing(env);
     await waitCard(env);
-    env.chat.say('!rust unlink', BOB, true);
+    // RCP-0057: Entkoppeln über die Einrichtung (früher `!rust unlink`)
+    const bob = env.app.setup.accounts().find((a) => a.steamId === STEAM[BOB]);
+    expect((await env.app.setup.unlink(bob!.id)).code).toBe('unlinked');
     await settle();
     env.time.t += 60 * SEC;
     await tick(env);
@@ -745,7 +754,7 @@ describe('RCP-0012-team ohne Verbindung und Serverwechsel', () => {
     };
     await pairing(env, [SRV1, SRV2]);
     await waitCard(env);
-    env.chat.say('!rust server use 2', ADMIN, false, CH);
+    useServer(env, 2);
     await vi.waitFor(() => expect(env.relay.open().some((c) => c.opts.serverId === 'relay-2')).toBe(true));
     await settle();
     await tick(env);
@@ -998,7 +1007,7 @@ describe('RCP-0012-team Klarstellungen nach dem Review', () => {
     env.relay.noConnect.add('relay-2');
     await pairing(env, [SRV1, SRV2]);
     await waitCard(env);
-    env.chat.say('!rust server use 2', ADMIN, false, CH);
+    useServer(env, 2);
     await settle();
     env.time.t += 15 * SEC;
     await tick(env);
@@ -1006,7 +1015,7 @@ describe('RCP-0012-team Klarstellungen nach dem Review', () => {
     expect(between.title).toBe('Team');
     expect(between.fields?.map((f) => f.name) ?? []).not.toContain('SteamAlice (Leader)');
     env.relay.team = setBob({ isOnline: false });
-    env.chat.say('!rust server use 1', ADMIN, false, CH);
+    useServer(env, 1);
     await vi.waitFor(() => expect(env.relay.open().some((c) => c.opts.serverId === 'relay-1')).toBe(true));
     await settle();
     await tick(env);
@@ -1028,7 +1037,7 @@ describe('RCP-0012-team Klarstellungen nach dem Review', () => {
     await settle();
     env.relay.teamChanged(setBob({ isOnline: false })); // A aktiv, Verarbeitung erst nach dem Tick
     await settle();
-    env.chat.say('!rust server use 2', ADMIN, false, CH);
+    useServer(env, 2);
     await vi.waitFor(() => expect(env.relay.open().some((c) => c.opts.serverId === 'relay-2')).toBe(true));
     await settle();
     env.relay.hold = null;

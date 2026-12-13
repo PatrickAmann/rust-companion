@@ -16,13 +16,16 @@
 // RCP-0055: Im Team geteilte Basen und Türcodes unter `/api/v1/bases`. Listen tragen nur Bezeichnungen der Codes; den
 // Klartext genau eines Codes liefert `GET /api/v1/bases/<id>/codes/<code-id>`, nur mit frischer Team-Beziehung zum
 // Besitzer, eng begrenzt. Codes und Notizen stehen nie im Log, Codes in keiner Fehlermeldung.
+// RCP-0057: Einrichtung des Servers unter `/api/v1/setup…`, nur für Betreiber (`api_users.operator`, Token der
+// Kommandozeile gelten als Betreiber): Rust+-Accounts koppeln (Code der Facepunch-Anmeldung im Rumpf, ein
+// Geheimnis: nie im Log, in keiner Antwort, eng begrenzt), entkoppeln, Haupt-Account und aktiver Server.
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { AppTracker } from '@rust-companion/core/app.js';
+import type { AppSetup, AppTracker, SetupAccount } from '@rust-companion/core/app.js';
 import type { BmScope, BmTrackOutcome } from '@rust-companion/core/bm.js';
 import { GAP_MS, KEEP_DAYS } from '@rust-companion/core/bmhistory.js';
 import type { Log } from '@rust-companion/core/log.js';
-import { printable } from '@rust-companion/core/rustplus/ports.js';
+import { CODE_PATTERN, printable } from '@rust-companion/core/rustplus/ports.js';
 import type { AuthPage, Login } from './login.js';
 import {
   MAP_LIMITS,
@@ -97,10 +100,14 @@ export interface ApiLimits {
   baseWritesPerUser: { burst: number; perSec: number };
   /** Abrufe von Türcodes im Klartext je Nutzer (RCP-0055) */
   codeRevealsPerUser: { burst: number; perSec: number };
-  /** Abrufe je Türcode, gleich von wem (RCP-0055) */
+  /** Abrufe je Türcode und Nutzer (RCP-0055) */
   codeRevealsPerCode: { burst: number; perSec: number };
   /** Rumpf beim Anlegen und Ändern einer Basis (Notiz bis 2000 Zeichen) */
   baseBodyBytes: number;
+  /** Rumpf der Einrichtung (RCP-0057; Code der Facepunch-Anmeldung) */
+  setupBodyBytes: number;
+  /** Kopplungen je Betreiber (RCP-0057): jede kostet Anfragen bei Facepunch, Google und Expo */
+  setupLinksPerUser: { burst: number; perSec: number };
 }
 
 export const DEFAULT_LIMITS: ApiLimits = {
@@ -127,6 +134,8 @@ export const DEFAULT_LIMITS: ApiLimits = {
   codeRevealsPerUser: { burst: 30, perSec: 30 / 600 },
   codeRevealsPerCode: { burst: 10, perSec: 10 / 600 },
   baseBodyBytes: 16 * 1024,
+  setupBodyBytes: 1024,
+  setupLinksPerUser: { burst: 5, perSec: 5 / 3600 },
 };
 
 export interface ApiServer {
@@ -200,7 +209,16 @@ const ROUTES: { re: RegExp; methods: string[]; name: string; account?: true }[] 
     account: true,
   },
   { re: /^\/api\/v1\/me\/bases$/, methods: ['DELETE'], name: 'mybases', account: true },
+  // RCP-0057, nur für Betreiber
+  { re: /^\/api\/v1\/setup$/, methods: ['GET'], name: 'setup' },
+  { re: /^\/api\/v1\/setup\/accounts$/, methods: ['POST'], name: 'setupaccounts' },
+  { re: /^\/api\/v1\/setup\/accounts\/(\d{1,12})$/, methods: ['DELETE'], name: 'setupaccount' },
+  { re: /^\/api\/v1\/setup\/main$/, methods: ['PUT'], name: 'setupmain' },
+  { re: /^\/api\/v1\/setup\/server$/, methods: ['PUT'], name: 'setupserver' },
 ];
+const SETUP_ROUTES = new Set(['setup', 'setupaccounts', 'setupaccount', 'setupmain', 'setupserver']);
+/** RCP-0057: Antwort an Nicht-Betreiber, auf allen Wegen der Einrichtung gleich (auch vor jeder Prüfung des Rumpfs) */
+const NOT_OPERATOR = { error: 'not_operator', text: 'Den Server richten nur Betreiber des Companion-Servers ein' };
 const MAP_ROUTES = new Set(['mapitems', 'mapitem']);
 const BASE_ROUTES = new Set(['bases', 'base', 'basecodes', 'basecode', 'mybases']);
 /** Wege ohne Token (RCP-0052, nur mit Anmeldung per Steam) und ihre Methode */
@@ -267,8 +285,10 @@ export function createApiServer(opts: {
   account?: { login: Login; users: UserStore; teams: Teams; map?: SharedMap; bases?: SharedBases };
   /** Steam Web API mit dem Schlüssel des Betreibers (RCP-0053, `RC_STEAM_KEY`); ohne: 409 `no_steam_key` */
   steam?: SteamLookup;
+  /** Einrichtung des Servers (RCP-0057); ohne: die Wege `/api/v1/setup…` gibt es nicht */
+  setup?: AppSetup;
 }): ApiServer {
-  const { tracker, tokens, version, log, account, steam } = opts;
+  const { tracker, tokens, version, log, account, steam, setup } = opts;
   const now = opts.now ?? Date.now;
   const limits = { ...DEFAULT_LIMITS, ...opts.limits };
   const byAddress = buckets(limits.perAddress, now);
@@ -282,6 +302,9 @@ export function createApiServer(opts: {
   const baseWrites = buckets(limits.baseWritesPerUser, now);
   const revealsByUser = buckets(limits.codeRevealsPerUser, now);
   const revealsByCode = buckets(limits.codeRevealsPerCode, now);
+  const setupLinks = buckets(limits.setupLinksPerUser, now);
+  /** Betreiber mit laufender Kopplung (RCP-0057): höchstens eine je Betreiber */
+  const linkingBy = new Set<string>();
   /** eigene Abrufe der Online-Liste je Nutzer und Rust-Server (Nacharbeit RCP-0053) */
   const ownFetch = new Map<string, { at: number; online: Awaited<ReturnType<AppTracker['servers']['fetch']>> }>();
   /** Pause nach HTTP 429 von Steam; Zustand „Schlüssel abgelehnt“ fürs Log (eine Zeile je Wechsel) */
@@ -788,11 +811,15 @@ export function createApiServer(opts: {
         devices: [],
         teams: [],
         tracker: { allowed: true },
+        // RCP-0057: Token der Kommandozeile gelten als Betreiber
+        operator: true,
       };
     }
     const user = userOf(who);
     return {
       steamId: user.steamId,
+      // RCP-0057
+      operator: user.operator && user.blockedAt === null,
       device: { id: who.id, name: who.name },
       devices: account!.users.devices(user.id).map((d) => ({ ...d, current: d.id === who.id })),
       teams: account!.teams.ownAll(user.id).map((r) => ({
@@ -851,10 +878,11 @@ export function createApiServer(opts: {
     const method = req.method ?? 'GET';
     const found = ROUTES.filter(
       (r) =>
-        !r.account ||
-        (account &&
-          (account.map || !MAP_ROUTES.has(r.name)) &&
-          ((account.map && account.bases) || !BASE_ROUTES.has(r.name))),
+        (setup !== undefined || !SETUP_ROUTES.has(r.name)) &&
+        (!r.account ||
+          (account &&
+            (account.map || !MAP_ROUTES.has(r.name)) &&
+            ((account.map && account.bases) || !BASE_ROUTES.has(r.name)))),
     )
       .map((r) => ({ r, m: r.re.exec(url.pathname) }))
       .find((x) => x.m);
@@ -863,6 +891,7 @@ export function createApiServer(opts: {
       throw new HttpError(405, 'method_not_allowed', 'Methode nicht erlaubt', { Allow: found.r.methods.join(', ') });
     }
     const name = found.r.name;
+    if (SETUP_ROUTES.has(name)) return setupRoute(req, res, who, method, name, found.m!);
     if (name === 'team' && method === 'PUT') {
       const user = userOf(who);
       const wait = teamByUser.take(String(user.id));
@@ -998,6 +1027,147 @@ export function createApiServer(opts: {
 
   const seconds = (ms: number) => String(Math.max(1, Math.ceil(ms / 1000)));
 
+  /** RCP-0057: Betreiber? Token der Kommandozeile immer; Nutzer mit Rolle und ohne Sperre */
+  function isOperator(who: Who): boolean {
+    if (who.userId === null) return true;
+    const user = account?.users.byId(who.userId);
+    return user !== undefined && user.operator && user.blockedAt === null;
+  }
+
+  const accountWire = (a: SetupAccount) => ({
+    id: a.id,
+    steamId: a.steamId,
+    steamName: printable(a.steamName, 64),
+    status: a.status,
+    expiresAt: a.expiresAt,
+    linkedAt: a.linkedAt,
+    main: a.main,
+    via: a.via,
+    servers: a.servers,
+  });
+
+  /** Ganzzahlige Kennung im Rumpf (`account`, `server`) */
+  function idField(body: Record<string, unknown>, name: string): number {
+    const v = body[name];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 2 ** 31) {
+      throw new HttpError(400, 'bad_request', `„${name}“: Kennung aus GET /api/v1/setup`);
+    }
+    return v;
+  }
+
+  /**
+   * Wege der Einrichtung (RCP-0057). Erst die Rolle (403 `not_operator`, auf allen Wegen gleich), dann Grenzen und
+   * Rumpf. Der Rumpf von `POST /setup/accounts` trägt den Code der Facepunch-Anmeldung: er steht nie im Log und in
+   * keiner Antwort; Fehler des Rumpfs nennen ihn nicht.
+   */
+  async function setupRoute(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    who: Who,
+    method: string,
+    name: string,
+    m: RegExpExecArray,
+  ): Promise<void> {
+    if (!isOperator(who)) throw new HttpError(403, NOT_OPERATOR.error, NOT_OPERATOR.text);
+    const core = setup!;
+    const device = label(who);
+    if (name === 'setup') {
+      return send(res, 200, {
+        accounts: core.accounts().map(accountWire),
+        servers: core.servers(),
+        connection: core.status(),
+        piscord: opts.piscord,
+      });
+    }
+    const wait = writesByToken.take(String(who.id));
+    if (wait) throw new HttpError(429, 'rate_limited', 'zu viele Änderungen', { 'Retry-After': seconds(wait) });
+    if (name === 'setupaccounts') {
+      const key = who.userId === null ? `t${who.id}` : `u${who.userId}`;
+      if (linkingBy.has(key)) throw new HttpError(409, 'busy', 'Eine Kopplung läuft schon');
+      const body = await readJson(req, limits.setupBodyBytes);
+      const code = body.code;
+      if (typeof code !== 'string' || code.length > 512 || !CODE_PATTERN.test(code)) {
+        throw new HttpError(
+          400,
+          'bad_request',
+          '„code“ fehlt oder hat nicht die Form eines Codes der Facepunch-Anmeldung',
+        );
+      }
+      if (body.allowOther !== undefined && typeof body.allowOther !== 'boolean') {
+        throw new HttpError(400, 'bad_request', '„allowOther“: true oder false');
+      }
+      // erst ein brauchbarer Rumpf zählt gegen die Grenze der Kopplungen (jede kostet Anfragen bei Facepunch)
+      const linkWait = setupLinks.take(key);
+      if (linkWait) {
+        throw new HttpError(429, 'rate_limited', 'zu viele Kopplungen', { 'Retry-After': seconds(linkWait) });
+      }
+      // Nutzer: nur der eigene Steam-Account, außer ausdrücklich bestätigt; Token der Kommandozeile haben keinen
+      const own = who.userId === null ? undefined : account?.users.byId(who.userId)?.steamId;
+      const accept = own === undefined || body.allowOther === true ? undefined : (steamId: string) => steamId === own;
+      linkingBy.add(key);
+      let r;
+      try {
+        r = await core.link(code, accept ? { accept } : {});
+      } finally {
+        linkingBy.delete(key);
+      }
+      if (r.code === 'linked') {
+        log('api', `${device}: Rust+-Account #${r.account.id} ${r.renewal ? 'erneuert' : 'gekoppelt'}`);
+        return send(res, r.renewal ? 200 : 201, {
+          result: r.renewal ? 'renewed' : 'linked',
+          account: accountWire(r.account),
+        });
+      }
+      if (r.code === 'other_account') {
+        throw new HttpError(
+          403,
+          'other_account',
+          'Im Fenster war ein anderer Steam-Account angemeldet als deiner; einen anderen Account koppelst du nur nach ausdrücklicher Bestätigung',
+        );
+      }
+      if (r.code === 'code_invalid') {
+        throw new HttpError(
+          400,
+          'code_invalid',
+          'Die Anmeldung bei Facepunch war ungültig oder abgelaufen; bitte neu anmelden',
+        );
+      }
+      if (r.code === 'push_failed') {
+        throw new HttpError(
+          502,
+          'push_failed',
+          'Die Push-Registrierung bei Facepunch ist fehlgeschlagen; die Anmeldung ist verbraucht, bitte neu anmelden',
+        );
+      }
+      if (r.code === 'conflict') throw new HttpError(409, 'conflict', 'Der Account ist schon anders gekoppelt');
+      throw new HttpError(502, 'facepunch_error', 'Facepunch ist nicht erreichbar; bitte später erneut versuchen');
+    }
+    if (name === 'setupaccount') {
+      const r = await core.unlink(Number(m[1]));
+      if (r.code === 'not_found') throw new HttpError(404, 'not_found', 'keine Kopplung mit dieser Kennung');
+      log('api', `${device}: Rust+-Account #${m[1]} entkoppelt`);
+      return send(res, 200, { result: 'unlinked', unregistered: r.unregistered });
+    }
+    const body = await readJson(req, limits.setupBodyBytes);
+    if (name === 'setupmain') {
+      const r = core.setMain(idField(body, 'account'));
+      if (r.code === 'not_found') throw new HttpError(404, 'not_found', 'keine Kopplung mit dieser Kennung');
+      if (r.code === 'no_player') {
+        throw new HttpError(
+          409,
+          'no_player',
+          'Der Account hat keine gültige Kopplung mit Spieler-Token für den aktiven Server (im Spiel mit dem Server koppeln)',
+        );
+      }
+      log('api', `${device}: Haupt-Account #${r.account.id}`);
+      return send(res, 200, { result: 'main', account: accountWire(r.account) });
+    }
+    const r = core.useServer(idField(body, 'server'));
+    if (r.code === 'not_found') throw new HttpError(404, 'not_found', 'kein Server mit dieser Kennung');
+    log('api', `${device}: aktiver Server ${r.server.name}`);
+    return send(res, 200, { result: 'active', server: r.server });
+  }
+
   /** Ein geteilter Karteneintrag in der Form der API, aus der Sicht `a` (RCP-0054) */
   const mapWire = (a: MapAccess, row: MapRow) => ({
     id: String(row.id),
@@ -1078,9 +1248,9 @@ export function createApiServer(opts: {
     if (!own?.valid) throw new HttpError(403, NO_REPORT.error, NO_REPORT.text);
     account!.bases?.cleanup();
     map.cleanup();
-    map.seen(user.id, relay, wipe);
-    // RCP-0055: meldet der Nutzer hier einen anderen Wipe, gehen seine geteilten Codes früherer Wipes sofort
-    account!.bases?.purge(user.id, relay);
+    // Nacharbeit RCP-0055: `peek=1` liest nur (Stand „letzter bekannter Wipe“ der App), meldet keine Kennung; der Weg
+    // der Karte löst nie das Löschen geteilter Codes aus
+    if (param('peek') !== '1') map.seen(user.id, relay, wipe);
     const a = map.access(user.id, relay);
     const device = label(who);
     if (method === 'GET') {
@@ -1146,7 +1316,10 @@ export function createApiServer(opts: {
     createdAt: c.createdAt,
     updatedAt: c.updatedAt,
     updatedBy: nameIn(a, c.updatedBy),
-    lastViewed: c.lastViewed ? { by: nameIn(a, c.lastViewed.userId) ?? 'Teammitglied', at: c.lastViewed.at } : null,
+    // Abrufe von Nutzern außerhalb der Sicht sieht nur der Besitzer der Basis, ohne Namen (Nacharbeit RCP-0055)
+    lastViewed: c.lastViewed
+      ? { by: nameIn(a, c.lastViewed.userId) ?? 'ehemaliges Teammitglied', at: c.lastViewed.at }
+      : null,
   });
   /** Eine geteilte Basis in der Form der API, aus der Sicht `a`; die Codes nur mit Bezeichnung */
   const baseWire = (a: MapAccess, b: ListedBase) => ({
@@ -1235,8 +1408,12 @@ export function createApiServer(opts: {
     if (!own?.valid) throw new HttpError(403, NO_REPORT.error, NO_REPORT.text);
     bases.cleanup();
     map.cleanup();
-    map.seen(user.id, relay, wipe);
-    bases.purge(user.id, relay);
+    // Nacharbeit RCP-0055: `peek=1` liest nur; sonst zählt die Meldung für die Bestätigung des Wipes (zweimal dieselbe
+    // neue Kennung, 60 s auseinander), erst dann gehen Codes früherer Wipes
+    if (param('peek') !== '1') {
+      map.seen(user.id, relay, wipe);
+      bases.reported(user.id, relay, wipe);
+    }
     const a = map.access(user.id, relay);
     const baseId = m[1] === undefined ? 0 : Number(m[1]);
     const codeId = m[2] === undefined ? 0 : Number(m[2]);
@@ -1303,9 +1480,18 @@ export function createApiServer(opts: {
       throw new HttpError(409, 'too_many', r.text);
     }
     if (reveal) {
-      const r = bases.reveal(a, wipe, baseId, codeId, () => revealsByCode.take(String(codeId)) === 0);
+      const r = bases.reveal(
+        a,
+        wipe,
+        baseId,
+        codeId,
+        // je Code und Nutzer: fremde Abrufe sperren den Besitzer nie (Nacharbeit RCP-0055)
+        () => revealsByCode.take(`${codeId}:${user.id}`) === 0,
+      );
       if (r === undefined) {
-        throw new HttpError(429, 'rate_limited', 'Dieser Code wurde gerade zu oft abgerufen', { 'Retry-After': '60' });
+        throw new HttpError(429, 'rate_limited', 'Du hast diesen Code gerade zu oft abgerufen', {
+          'Retry-After': '60',
+        });
       }
       if (r.code === 'not_found') throw NOT_FOUND;
       if (r.code === 'stale_team') throw stale(r.owner, 'code');

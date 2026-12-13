@@ -1,5 +1,7 @@
 // Nutzer des Companion-Servers (RCP-0052): per Steam angemeldete, mit dem Beitrittscode zugelassene Steam-Accounts
-// (`api_users`) und ihre Geräte (`api_tokens` mit `user_id`). Kommandozeile `user list|block|unblock`.
+// (`api_users`) und ihre Geräte (`api_tokens` mit `user_id`). Kommandozeile `user list|block|unblock|operator`.
+// RCP-0057: Betreiber (`api_users.operator`) dürfen den Server einrichten; der Mensch am Host macht Nutzer dazu
+// (`user operator <SteamID> [off]` oder `RC_API_OPERATORS`).
 // SteamIDs stehen nie im Log; die Kommandozeile zeigt sie dem Betreiber auf dem Host.
 import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
@@ -37,6 +39,13 @@ export interface UserStore {
   block(steamId: string): { devices: number; codes: number } | undefined;
   /** Hebt die Sperre auf (widerrufene Geräte bleiben widerrufen); `false` ohne gesperrten Nutzer */
   unblock(steamId: string): boolean;
+  /**
+   * Betreiber-Rolle (RCP-0057). `on`: setzt sie; ein Nutzer, der nur über den Haupt-Account zugelassen war oder ihn
+   * verloren hat (`main`/`revoked`), gilt danach als Betreiber zugelassen (`operator`), damit ein Wechsel des
+   * Haupt-Accounts ihn nicht aussperrt. Ohne Nutzer: mit `create` neu angelegt (zugelassen ohne Beitrittscode), sonst
+   * `missing`. `off`: nimmt nur die Rolle (die Zulassung bleibt). Liefert, ob sich etwas geändert hat.
+   */
+  setOperator(steamId: string, on: boolean, create?: boolean): 'changed' | 'unchanged' | 'missing';
   /** mit Geräten und den Rust-Servern, auf denen der Nutzer Einträge hat (Nacharbeit RCP-0053) */
   list(): (UserRow & { devices: DeviceInfo[]; trackers: { server: string; entries: number }[] })[];
 }
@@ -118,6 +127,24 @@ export function createUserStore(db: Db, now: () => number = Date.now): UserStore
       if (done.codes > 0) checkpointNow(db);
       return done;
     },
+    setOperator(steamId, on, create = false) {
+      const user = bySteamId(steamId);
+      if (!user) {
+        if (!on || !create) return 'missing';
+        db.insert(apiUsers)
+          .values({ steamId, admittedAt: now(), lastSeen: null, admittedBy: 'operator', operator: true })
+          .onConflictDoNothing()
+          .run();
+        return 'changed';
+      }
+      const admittedBy = on && (user.admittedBy === 'main' || user.admittedBy === 'revoked') ? 'operator' : undefined;
+      if (user.operator === on && !admittedBy) return 'unchanged';
+      db.update(apiUsers)
+        .set({ operator: on, ...(admittedBy && { admittedBy }) })
+        .where(eq(apiUsers.id, user.id))
+        .run();
+      return 'changed';
+    },
     unblock(steamId) {
       const done = db
         .update(apiUsers)
@@ -142,6 +169,8 @@ const USAGE = [
   '  node dist/main.js user list                listet die zugelassenen Steam-Accounts mit ihren Geräten',
   '  node dist/main.js user block <SteamID>     sperrt den Account und widerruft seine Geräte',
   '  node dist/main.js user unblock <SteamID>   hebt die Sperre auf (Geräte bleiben widerrufen)',
+  '  node dist/main.js user operator <SteamID>  macht den Account zum Betreiber (darf den Server einrichten)',
+  '  node dist/main.js user operator <SteamID> off   nimmt die Betreiber-Rolle',
   'Datenordner: RC_DATA_DIR',
 ].join('\n');
 
@@ -163,9 +192,16 @@ export function runUserCli(
       err('keine Nutzer');
       return 0;
     }
-    out(['SteamID', 'zugelassen', 'zuletzt gesehen', 'Status', 'Geräte', 'Tracker'].join('\t'));
+    out(['SteamID', 'zugelassen', 'zuletzt gesehen', 'Status', 'Rolle', 'Geräte', 'Tracker'].join('\t'));
     for (const u of rows) {
-      const via = u.admittedBy === 'main' ? ' (Haupt-Account)' : u.admittedBy === 'revoked' ? ' (Code nötig)' : '';
+      const via =
+        u.admittedBy === 'main'
+          ? ' (Haupt-Account)'
+          : u.admittedBy === 'revoked'
+            ? ' (Code nötig)'
+            : u.admittedBy === 'operator'
+              ? ' (ohne Code)'
+              : '';
       const status = (u.blockedAt === null ? 'aktiv' : `gesperrt ${iso(u.blockedAt)}`) + via;
       const trackers = u.trackers.map((t) => `${cell(t.server)}: ${t.entries}`).join(', ') || '-';
       const names = u.devices.map((d) => cell(d.name)).join(', ');
@@ -175,6 +211,7 @@ export function runUserCli(
           iso(u.admittedAt),
           iso(u.lastSeen),
           status,
+          u.operator ? 'Betreiber' : 'Nutzer',
           `${u.devices.length}${names ? ` (${names})` : ''}`,
           trackers,
         ].join('\t'),
@@ -203,6 +240,33 @@ export function runUserCli(
       return 1;
     }
     err('Sperre aufgehoben; frühere Geräte bleiben widerrufen, eine neue Anmeldung braucht keinen Beitrittscode');
+    return 0;
+  }
+  if (
+    command === 'operator' &&
+    steamId !== undefined &&
+    (rest.length === 0 || (rest.length === 1 && rest[0] === 'off'))
+  ) {
+    if (!STEAM_ID_RE.test(steamId)) {
+      err('SteamID: 17 Ziffern, beginnt mit 7656');
+      return 2;
+    }
+    const on = rest.length === 0;
+    // RCP-0057: ein noch nie angemeldeter Account darf vorab Betreiber werden (erste Einrichtung ohne Piscord)
+    const r = store.setOperator(steamId, on, on);
+    if (r === 'missing') {
+      err('Kein Nutzer mit dieser SteamID');
+      return 1;
+    }
+    err(
+      on
+        ? r === 'changed'
+          ? 'Betreiber: der Account darf den Server einrichten (Rust+-Accounts koppeln, aktiven Server und Haupt-Account wählen); eine Anmeldung per Steam braucht keinen Beitrittscode'
+          : 'Der Account ist schon Betreiber'
+        : r === 'changed'
+          ? 'Betreiber-Rolle genommen; die Zulassung bleibt (sperren: user block)'
+          : 'Der Account ist kein Betreiber',
+    );
     return 0;
   }
   err(USAGE);

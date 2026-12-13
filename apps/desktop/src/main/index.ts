@@ -520,6 +520,17 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
                 ? captureCompanionLogin({ parent: mainWindow, address, startUrl })
                 : Promise.resolve(null),
           },
+    // „Server einrichten“ (RCP-0057): dasselbe Facepunch-Fenster wie bei der eigenen Kopplung (im Probe-Modus mit der
+    // gestellten Anmeldeseite); der Rücksprung geht nur an den Companion-Server, die App löst ihn nie ein
+    companionSetupWindow: () =>
+      mainWindow && !mainWindow.isDestroyed()
+        ? captureLogin({
+            parent: mainWindow,
+            loginUrl: ports.auth.loginUrl(),
+            returnUrl: ports.returnUrl,
+            title: 'Rust+-Account für den Companion-Server koppeln',
+          })
+        : Promise.resolve(null),
   });
   core = desktop;
   const area = (d: Electron.Display): Bounds => ({ ...d.workArea });
@@ -551,6 +562,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
       ),
     unlink: () => desktop.unlink(),
     useServer: (id) => desktop.useServer(id),
+    serverSetup: desktop.serverSetup,
     overview: () => desktop.overview(),
     devices: () => desktop.devices(),
     switchDevice: (relayId, entityId, on) => desktop.switchDevice(relayId, entityId, on),
@@ -634,7 +646,8 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
             // `kicked`/`team` (Dresh meldet dich nicht mehr/wieder als Teammitglied)
             if (name === 'companion') {
               if (typeof arg !== 'string' || !ports.probe.companion(arg as never)) return false;
-              return desktop.companion.check().then(() => true);
+              // RCP-0057: `operator`/`noOperator` gilt sofort auch für „Server einrichten“
+              return Promise.all([desktop.companion.check(), desktop.serverSetup.refresh()]).then(() => true);
             }
             // Hotkey gedrückt (RCP-0042): `false`, wenn die Kombination nicht angemeldet ist
             if (name === 'hotkey') return typeof arg === 'string' && !!probeHotkeys?.press(arg.slice(0, 40));
@@ -654,6 +667,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
                 steamApiRequests: ports.probe.steamApiRequests(),
                 companionRequests: ports.probe.companionRequests(),
                 companionReports: ports.probe.companionReports(),
+                companionSetup: ports.probe.companionSetup(),
               };
             }
             return null;

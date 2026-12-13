@@ -12,7 +12,10 @@ export function captureLogin(opts: {
   parent: BrowserWindow;
   loginUrl: string;
   returnUrl: string;
+  /** Titel des Fensters (RCP-0057: eigene Anmeldung für den Companion-Server); Standard „Rust+-Account koppeln“ */
+  title?: string;
 }): Promise<string | null> {
+  const title = opts.title ?? 'Rust+-Account koppeln';
   return new Promise((resolve) => {
     // Die Partition ist nicht dauerhaft (kein Präfix dafür), die Sitzung lebt nur im Speicher: Steam-Cookies enden mit dem Fenster.
     const partition = `rc-login-${Date.now()}-${++counter}`;
@@ -25,7 +28,7 @@ export function captureLogin(opts: {
       height: 780,
       minimizable: false,
       maximizable: false,
-      title: 'Rust+-Account koppeln',
+      title,
       webPreferences: {
         session: ses,
         contextIsolation: true,
@@ -60,7 +63,7 @@ export function captureLogin(opts: {
     wc.on('did-navigate', (_e, url) => {
       if (check(url)) return;
       const host = loginHost(url);
-      win.setTitle(host ? `Rust+-Account koppeln – ${host}` : 'Rust+-Account koppeln');
+      win.setTitle(host ? `${title} – ${host}` : title);
     });
     // Der Seitentitel kommt von der fremden Seite: Die Titelzeile zeigt stattdessen den Host.
     win.on('page-title-updated', (e) => e.preventDefault());

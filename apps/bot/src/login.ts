@@ -128,6 +128,11 @@ export function createLogin(opts: {
   publicUrl: PublicUrl;
   joinCode: string;
   users: UserStore;
+  /**
+   * SteamIDs aus `RC_API_OPERATORS` (RCP-0057): werden beim Anmelden Betreiber und brauchen dafür keinen
+   * Beitrittscode (der Mensch am Host hat sie ausdrücklich genannt)
+   */
+  operators?: ReadonlySet<string>;
   tokens: TokenStore;
   steam: SteamOpenId;
   log: Log;
@@ -360,6 +365,13 @@ export function createLogin(opts: {
         };
       }
       let admitted = false;
+      // RCP-0057: in `RC_API_OPERATORS` genannt: Betreiber, zugelassen ohne Beitrittscode
+      if (opts.operators?.has(steamId)) {
+        const before = user;
+        users.setOperator(steamId, true, true);
+        user = users.bySteamId(steamId)!;
+        if (!before?.operator) log('api', `Nutzer #${user.id} ist Betreiber (RC_API_OPERATORS)`);
+      }
       // Nacharbeit RCP-0053: ein früherer Haupt-Account ohne Beitrittscode braucht ihn jetzt
       if (!user || user.admittedBy === 'revoked') {
         const mine = accountFails.get(steamId);

@@ -361,10 +361,17 @@ type Env = Awaited<ReturnType<typeof boot>>;
 const settle = () => sleep(40);
 
 async function link(env: Env, fp: string) {
-  const before = env.chat.to(DM[fp]!).length;
-  env.chat.say(CODE[fp]!, fp, true);
-  await vi.waitFor(() => expect(env.chat.to(DM[fp]!).length).toBeGreaterThan(before));
+  // RCP-0057: Kopplung über die Einrichtung des Kerns; `owner` steht für eine frühere Kopplung per `!rust link`
+  const r = await env.app.setup.link(CODE[fp]!, { owner: fp });
+  expect(r.code).toBe('linked');
   await settle();
+}
+
+/** RCP-0057: aktiven Server wählen wie früher `!rust server use <n>` (n = Nummer in `!rust server`) */
+function useServer(env: Env, n: number) {
+  const server = env.app.setup.servers()[n - 1];
+  expect(server).toBeDefined();
+  expect(env.app.setup.useServer(server!.id).code).toBe('active');
 }
 
 async function pairing(env: Env, servers = [SRV1]) {
@@ -982,7 +989,7 @@ describe('RCP-0015-geraete Nachrichten', () => {
     });
     const old = env.chat.live(GER).map((m) => m.id);
     expect(old).toHaveLength(2);
-    env.chat.say('!rust server use 2', ADMIN, false, CH);
+    useServer(env, 2);
     await vi.waitFor(() => expect(env.relay.open().some((c) => c.opts.serverId === 'relay-2')).toBe(true));
     await settle();
     await env.app.devicesTick();
@@ -1000,7 +1007,7 @@ describe('RCP-0015-geraete Nachrichten', () => {
     await addDevices(env, [DEVS[0]!]);
     await addDevices(env, [{ id: 5001, type: 1, name: 'Zweitschalter' }], SRV2);
     env.chat.gone.add(msgOf(env, 1).id);
-    env.chat.say('!rust server use 2', ADMIN, false, CH);
+    useServer(env, 2);
     await vi.waitFor(() => expect(env.relay.open().some((c) => c.opts.serverId === 'relay-2')).toBe(true));
     await settle();
     await env.app.devicesTick();

@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../packages/core/src/app.js';
+import { createApp, SETUP_IN_APP } from '../packages/core/src/app.js';
 import type { ChatMessage, ChatPort } from '../packages/core/src/chat.js';
 import { openDb } from '../packages/core/src/db/index.js';
 import { RustPlusError } from '../packages/core/src/rustplus/ports.js';
@@ -212,10 +212,23 @@ async function settle() {
 }
 
 async function link(env: Env, fp: string) {
-  const before = env.chat.to(DM[fp]!).length;
-  env.chat.say(CODE[fp]!, fp, true);
-  await vi.waitFor(() => expect(env.chat.to(DM[fp]!).length).toBeGreaterThan(before));
+  // RCP-0057: Kopplung über die Einrichtung des Kerns; `owner` steht für eine frühere Kopplung per `!rust link`
+  const r = await env.app.setup.link(CODE[fp]!, { owner: fp });
+  expect(r.code).toBe('linked');
   await settle();
+}
+
+/** RCP-0057: Einrichtung statt `!rust server use`, `!rust main`, `!rust unlink` */
+function useServer(env: Env, n: number) {
+  expect(env.app.setup.useServer(env.app.setup.servers()[n - 1]!.id).code).toBe('active');
+}
+function setMain(env: Env, fp: string) {
+  const account = env.app.setup.accounts().find((a) => a.steamId === STEAM[fp]);
+  return env.app.setup.setMain(account!.id).code;
+}
+async function unlinkOf(env: Env, fp: string) {
+  const account = env.app.setup.accounts().find((a) => a.steamId === STEAM[fp]);
+  expect((await env.app.setup.unlink(account!.id)).code).toBe('unlinked');
 }
 
 async function cmd(env: Env, text: string, author = ADMIN) {
@@ -313,9 +326,8 @@ describe('RCP-0003 Verlauf', () => {
     const env = await boot(newDbFile(), { t: T0 }, auth);
     await link(env, ALICE);
     expect(auth.historyCalls).toContain(TOKEN[ALICE]);
-    const dms = env.chat.to(DM[ALICE]!);
-    expect(dms).toHaveLength(1); // nur die Kopplungsbestätigung
-    expect(dms.join('\n')).not.toContain('RustForNoobs');
+    // RCP-0057: die Kopplung über die Einrichtung schickt keine DM; der Verlauf auch nicht
+    expect(env.chat.to(DM[ALICE]!)).toHaveLength(0);
     const r = await cmd(env, '!rust server', ALICE);
     expect(r).toContain('RustForNoobs');
     expect(r).toContain('(aktiv)');
@@ -356,42 +368,40 @@ describe('RCP-0003 !rust server', () => {
     expect(await cmd(env, '!rust server', ALICE)).toContain('keine Server');
   });
 
-  it.each([
-    ['admin', ADMIN],
-    ['moderator', MOD],
-  ])('[AK server use] %s wechselt den aktiven Server', async (_n, who) => {
+  // RCP-0057: den aktiven Server wählt ein Betreiber in der App (`AppSetup.useServer`); Piscord antwortet mit dem
+  // festen Satz, gleich wer fragt
+  it('[AK server use] Einrichtung wechselt den aktiven Server', async () => {
     const env = await boot();
     await link(env, ALICE);
     await pairServer(env, ALICE, SRV1);
     await pairServer(env, ALICE, SRV2);
-    const r = await cmd(env, '!rust server use 2', who);
-    expect(r).toContain('aktiv');
-    expect(r).toContain('Zweiter Server');
+    const r = env.app.setup.useServer(env.app.setup.servers()[1]!.id);
+    expect(r).toMatchObject({ code: 'active', server: { name: 'Zweiter Server' } });
     const list = await cmd(env, '!rust server', ALICE);
     expect(list.split('\n').find((l) => l.includes('Zweiter Server'))).toContain('(aktiv)');
     expect(list.split('\n').find((l) => l.includes('RustForNoobs'))).not.toContain('(aktiv)');
   });
 
   it.each([
+    ['admin', ADMIN],
+    ['moderator', MOD],
     ['user', ALICE],
     ['guest', GUEST],
-  ])('[AK server use] %s bekommt "nur Admins und Moderatoren", nichts geändert', async (_n, who) => {
+  ])('[AK server use] %s bekommt den festen Satz, nichts geändert', async (_n, who) => {
     const env = await boot();
     await link(env, ALICE);
     await pairServer(env, ALICE, SRV1);
     await pairServer(env, ALICE, SRV2);
-    const r = await cmd(env, '!rust server use 2', who);
-    expect(r).toContain('nur Admins und Moderatoren');
+    expect(await cmd(env, '!rust server use 2', who)).toBe(SETUP_IN_APP);
     const list = await cmd(env, '!rust server', ALICE);
     expect(list.split('\n').find((l) => l.includes('RustForNoobs'))).toContain('(aktiv)');
   });
 
-  it.each(['9', '0', 'abc'])('[AK server use] unbekannte Nummer %s -> "unbekannt"', async (n) => {
+  it('[AK server use] unbekannte Kennung -> not_found', async () => {
     const env = await boot();
     await link(env, ALICE);
     await pairServer(env, ALICE);
-    const r = await cmd(env, `!rust server use ${n}`, ADMIN);
-    expect(r).toContain('unbekannt');
+    expect(env.app.setup.useServer(999).code).toBe('not_found');
   });
 });
 
@@ -439,7 +449,7 @@ describe('RCP-0003 Haupt-Account und Verbindung', () => {
     expect(env.relay.open()[0]!.opts.token).toBe(TOKEN[BOB]);
   });
 
-  it('[AK main] Admin setzt Haupt-Account; alte Verbindung zu, neue mit Token des Mitglieds', async () => {
+  it('[AK main] Einrichtung setzt Haupt-Account; alte Verbindung zu, neue mit Token des Accounts', async () => {
     const env = await boot();
     await link(env, ALICE);
     env.time.t = T0 + MIN;
@@ -448,54 +458,42 @@ describe('RCP-0003 Haupt-Account und Verbindung', () => {
     await pairServer(env, BOB);
     await vi.waitFor(() => expect(env.relay.open()).toHaveLength(1));
     const old = env.relay.open()[0]!;
-    const r = await cmd(env, `!rust main <@${BOB}>`, ADMIN);
-    expect(r).toContain('Haupt-Account');
+    expect(setMain(env, BOB)).toBe('main');
     expect(old.closed).toBeGreaterThan(0);
     await vi.waitFor(() => expect(env.relay.open()).toHaveLength(1));
     expect(env.relay.open()[0]!.opts.token).toBe(TOKEN[BOB]);
   });
 
-  it('[AK main] Moderator darf setzen', async () => {
-    const env = await boot();
-    await link(env, ALICE);
-    await link(env, BOB);
-    await pairServer(env, ALICE);
-    await pairServer(env, BOB);
-    const r = await cmd(env, `!rust main <@${BOB}>`, MOD);
-    expect(r).toContain('Haupt-Account');
-    await vi.waitFor(() => expect(env.relay.open()[0]?.opts.token).toBe(TOKEN[BOB]));
-  });
-
   it.each([
+    ['admin', ADMIN],
+    ['moderator', MOD],
     ['user', ALICE],
     ['guest', GUEST],
-  ])('[AK main] %s darf nicht setzen', async (_n, who) => {
+  ])('[AK main] !rust main von %s: fester Satz, nichts geändert', async (_n, who) => {
     const env = await boot();
     await link(env, ALICE);
     env.time.t = T0 + MIN;
     await link(env, BOB);
     await pairServer(env, ALICE);
     await pairServer(env, BOB);
-    await cmd(env, `!rust main <@${BOB}>`, who);
+    expect(await cmd(env, `!rust main <@${BOB}>`, who)).toBe(SETUP_IN_APP);
     expect(env.relay.open()).toHaveLength(1);
     expect(env.relay.open()[0]!.opts.token).toBe(TOKEN[ALICE]);
   });
 
-  it('[AK main] Mitglied ohne Kopplung -> "keine Kopplung"', async () => {
+  it('[AK main] unbekannte Kennung -> not_found', async () => {
     const env = await boot();
     await link(env, ALICE);
     await pairServer(env, ALICE);
-    const r = await cmd(env, `!rust main <@${GUEST}>`, ADMIN);
-    expect(r).toContain('keine Kopplung');
+    expect(env.app.setup.setMain(999).code).toBe('not_found');
   });
 
-  it('[AK main] Mitglied mit Account, aber ohne Spieler-Token für den aktiven Server -> "keine Kopplung"', async () => {
+  it('[AK main] Account ohne Spieler-Token für den aktiven Server -> no_player', async () => {
     const env = await boot();
     await link(env, ALICE);
     await link(env, BOB);
     await pairServer(env, ALICE);
-    const r = await cmd(env, `!rust main <@${BOB}>`, ADMIN);
-    expect(r).toContain('keine Kopplung');
+    expect(setMain(env, BOB)).toBe('no_player');
     expect(env.relay.open()[0]!.opts.token).toBe(TOKEN[ALICE]);
   });
 
@@ -506,7 +504,7 @@ describe('RCP-0003 Haupt-Account und Verbindung', () => {
     await pairServer(env, ALICE, SRV2);
     await vi.waitFor(() => expect(env.relay.open()).toHaveLength(1));
     const old = env.relay.open()[0]!;
-    await cmd(env, '!rust server use 2', ADMIN);
+    useServer(env, 2);
     await vi.waitFor(() => expect(env.relay.open()).toHaveLength(1));
     expect(old.closed).toBeGreaterThan(0);
     expect(env.relay.open()[0]!.opts).toMatchObject({ serverId: 'relay-2', playerToken: '-333' });
@@ -521,7 +519,7 @@ describe('RCP-0003 Haupt-Account und Verbindung', () => {
     await pairServer(env, BOB);
     await vi.waitFor(() => expect(env.relay.open()).toHaveLength(1));
     const old = env.relay.open()[0]!;
-    env.chat.say('!rust unlink', ALICE, true);
+    await unlinkOf(env, ALICE);
     await vi.waitFor(() => expect(old.closed).toBeGreaterThan(0));
     await vi.waitFor(() => expect(env.relay.open()).toHaveLength(1));
     expect(env.relay.open()[0]!.opts.token).toBe(TOKEN[BOB]);
@@ -551,10 +549,10 @@ describe('RCP-0003 Haupt-Account und Verbindung', () => {
     await pairServer(env, ALICE, SRV1);
     await pairServer(env, BOB, SRV1);
     await pairServer(env, BOB, SRV2); // nur Bob hat Token für Server 2
-    await cmd(env, `!rust main <@${BOB}>`, ADMIN);
-    await cmd(env, '!rust server use 2', ADMIN);
+    expect(setMain(env, BOB)).toBe('main');
+    useServer(env, 2);
     await vi.waitFor(() => expect(env.relay.open()[0]?.opts.serverId).toBe('relay-2'));
-    await cmd(env, '!rust server use 1', ADMIN);
+    useServer(env, 1);
     await vi.waitFor(() => expect(env.relay.open()[0]?.opts.serverId).toBe('relay-1'));
     expect(env.relay.open()[0]!.opts.token).toBe(TOKEN[BOB]);
   });
@@ -637,7 +635,7 @@ describe('RCP-0003 Wiederverbinden', () => {
     await vi.waitFor(() => expect(env.relay.open()).toHaveLength(1));
     env.relay.conns[0]!.events.status('closed', 'boom');
     await settle();
-    await cmd(env, '!rust server use 2', ADMIN);
+    useServer(env, 2);
     await vi.waitFor(() => expect(env.relay.open().map((c) => c.opts.serverId)).toEqual(['relay-2']));
     await sleep(50);
     expect(env.relay.open()).toHaveLength(1);
@@ -654,9 +652,9 @@ describe('RCP-0003 Neustart', () => {
     await pairServer(first, ALICE, SRV1);
     await pairServer(first, ALICE, SRV2);
     await pairServer(first, BOB, SRV1);
-    await cmd(first, '!rust server use 2', ADMIN);
-    await cmd(first, '!rust server use 1', ADMIN);
-    await cmd(first, `!rust main <@${BOB}>`, ADMIN);
+    useServer(first, 2);
+    useServer(first, 1);
+    expect(setMain(first, BOB)).toBe('main');
     await first.app.stop();
 
     const env = await boot(file, { t: T0 + 2 * MIN });

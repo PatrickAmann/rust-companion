@@ -18,6 +18,8 @@ import { createFakeDepot } from '../apps/desktop/src/main/fake-teambase.js';
 import { createMapItems } from '../apps/desktop/src/main/mapitems.js';
 import { createStore } from '../apps/desktop/src/main/settings.js';
 import { BASES_POLL_MS, createSharedBases } from '../apps/desktop/src/main/sharedbases.js';
+import { createSharedMap } from '../apps/desktop/src/main/sharedmap.js';
+import { eq } from 'drizzle-orm';
 import { CHANNELS } from '../apps/desktop/src/shared/api.js';
 import { SHARE_CODE_WARNING, type BaseContext } from '../apps/desktop/src/shared/bases.js';
 import { openDb, type Db } from '../packages/core/src/db/index.js';
@@ -39,7 +41,16 @@ afterEach(async () => {
 
 /** Companion-Server im Speicher (dieselbe Fassung wie im Probe-Modus) mit Schaltern für Fehler; zählt Aufrufe */
 function stubServer(now: () => number) {
-  const s = { fresh: true, down: false, fail: new Set<string>(), calls: [] as string[], sent: [] as unknown[] };
+  const s = {
+    fresh: true,
+    down: false,
+    fail: new Set<string>(),
+    /** Nacharbeit: ausführen, dann trotzdem einen Netzfehler melden (mehrdeutig); `downAfter`: danach nicht erreichbar */
+    after: new Set<string>(),
+    downAfter: false,
+    calls: [] as string[],
+    sent: [] as unknown[],
+  };
   const depot = createFakeDepot({
     now,
     bot: 'dresh',
@@ -58,7 +69,13 @@ function stubServer(now: () => number) {
       s.sent.push([name, ...args]);
       if (s.down) throw new CompanionError('unreachable');
       if (s.fail.has(name)) throw new CompanionError('unreachable');
-      return (inner[name] as (...a: unknown[]) => Promise<unknown>)(...args);
+      const r = await (inner[name] as (...a: unknown[]) => Promise<unknown>)(...args);
+      if (s.after.has(name)) {
+        s.after.delete(name);
+        if (s.downAfter) s.down = true;
+        throw new CompanionError('timeout');
+      }
+      return r;
     }) as (typeof inner)[K];
   const api = {
     me: async () => {
@@ -87,6 +104,7 @@ function stubServer(now: () => number) {
 }
 
 function setup(o: { access?: boolean } = {}) {
+  const w = { key: WIPE, live: true };
   const dir = mkdtempSync(path.join(tmpdir(), 'rc-0055-'));
   const db = openDb(path.join(dir, 'app.sqlite'));
   const time = { t: T0 };
@@ -106,19 +124,19 @@ function setup(o: { access?: boolean } = {}) {
     now,
     log,
     active: () => ({ relayId: 'r1', name: 'Probe-Server' }),
-    wipe: () => ({ key: WIPE, mapSize: 4000, complete: true, askedAt: time.t }),
-    connected: () => true,
+    wipe: () => (w.live ? { key: w.key, mapSize: 4000, complete: true, askedAt: time.t } : undefined),
+    connected: () => w.live,
     clipboard,
     onChange: () => {},
   });
-  const access = { on: o.access ?? true };
+  const access = { on: o.access ?? true, owner: undefined as string | undefined, api: stub.api };
   const reports: string[] = [];
   const shared = createSharedBases({
     store: createStore(db),
     now,
     log,
     local,
-    access: () => (access.on ? { api: stub.api, key: 'anmeldung-1' } : undefined),
+    access: () => (access.on ? { api: access.api, key: 'anmeldung-1', owner: access.owner } : undefined),
     noReport: (relay) => reports.push(relay),
     blocker: () => undefined,
     onChange: () => {},
@@ -168,6 +186,7 @@ function setup(o: { access?: boolean } = {}) {
     addBase,
     addCode,
     inFiles,
+    w,
   };
 }
 
@@ -539,8 +558,12 @@ describe('RCP-0055 Quelltext: Codes erreichen weder Log noch Cache noch Benachri
     const src = bot('sharedbases.ts');
     expect([...src.matchAll(/sealCode\(/g)]).toHaveLength(1);
     expect(src.indexOf('sealCode(', src.indexOf('function writeCode('))).toBeGreaterThan(0);
-    expect([...src.matchAll(/openCode\(/g)]).toHaveLength(1);
-    expect(src.lastIndexOf('    reveal(', src.indexOf('openCode('))).toBeGreaterThan(0);
+    // entschlüsselt wird in `reveal` und (Wert sofort verworfen) in der Probe des Schlüssels beim Start
+    const opens = [...src.matchAll(/openCode\(/g)].map((m) => m.index);
+    expect(opens).toHaveLength(2);
+    expect(src.lastIndexOf('    reveal(', opens[0])).toBeGreaterThan(0);
+    expect(src.lastIndexOf('function probeKey(', opens[1])).toBeGreaterThan(0);
+    expect(src).toContain('return openCode(key, row.id, row.baseId, row.secret) !== undefined;');
     for (const f of ['sharedbases.ts', 'codekey.ts']) {
       expect(bot(f)).not.toMatch(/\blog\(|console\.|core\/log/);
     }
@@ -709,5 +732,223 @@ describe('RCP-0055 App gegen den echten Companion-Server', () => {
     }
     expect(h.logs.join('\n')).not.toContain(CODE_A);
     expect(h.logs.join('\n')).not.toContain(NOTE);
+  });
+});
+
+describe('RCP-0055 Nacharbeit: Kennung melden oder nur lesen', () => {
+  it('[N1] nur die bestätigte Kennung der bestehenden Verbindung gilt als Meldung; im Stand `last` nur lesen, nichts ändern', async () => {
+    const t = setup();
+    await t.sync();
+    const lists = () => t.stub.s.sent.filter((x) => (x as unknown[])[0] === 'baseList') as unknown[][];
+    expect(lists().at(-1)).toEqual(['baseList', 'r1', WIPE, false]);
+    const id = t.addBase('Hauptbasis');
+    // Verbindung weg: letzter bekannter Wipe, nur lesend
+    t.w.live = false;
+    expect(t.local.state().known).toBe('last');
+    const st = await t.sync();
+    expect(lists().at(-1)).toEqual(['baseList', 'r1', WIPE, true]);
+    expect(await t.shared.setVisibility(t.ctx, 'local', id, 'team')).toMatchObject({
+      ok: false,
+      text: expect.stringContaining('bestehender Verbindung'),
+    });
+    const dresh = st.bases.find((b) => b.name === 'Dreshs Turm')!;
+    expect(await t.shared.reveal(t.ctx, dresh.shared!.id, dresh.codes[0]!.id)).toEqual({ ok: true, code: DRESH_GATE });
+    const reads = t.stub.s.sent.filter((x) => (x as unknown[])[0] === 'readCode') as unknown[][];
+    expect(reads.at(-1)!.at(-1)).toBe(true);
+  });
+
+  it('[N1] Karte: unbestätigte Kennung geht nur lesend hinaus (`peek`); Abmelden leert die lokale Kopie sofort', async () => {
+    const db = openDb(':memory:');
+    const peeks: (boolean | undefined)[] = [];
+    const api = {
+      mapItems: async (_r: string, _w: string, _rev?: string, peek?: boolean) => {
+        peeks.push(peek);
+        return { rev: 'r', unchanged: false as const, items: [], own: { count: 0, max: 200 } };
+      },
+    } as unknown as CompanionAccountApi;
+    const confirmed = { v: false };
+    const map = createSharedMap({
+      store: createStore(db),
+      now: () => Date.now(),
+      log: () => {},
+      access: () => ({ api, key: 'k' }),
+      noReport: () => {},
+      blocker: () => undefined,
+      confirmed: () => confirmed.v,
+      onChange: () => {},
+    });
+    map.read('r1', WIPE, 4000);
+    await sleep(5);
+    confirmed.v = true;
+    expect(await map.check('r1', WIPE, 5)).toBe('absent');
+    expect(peeks).toEqual([true, false]);
+    const cache = () =>
+      db
+        .select()
+        .from(rustState)
+        .all()
+        .find((r) => r.key === 'desktopSharedMap')?.value ?? null;
+    expect(cache()).not.toBeNull();
+    map.forget();
+    expect(JSON.parse(String(cache()))).toBeNull();
+  });
+
+  it('[N1] Anker eigener geteilter Basen zählen als Codes früherer Wipes: ein neuer Wipe gilt erst nach Bestätigung', async () => {
+    const t = setup();
+    await t.sync();
+    const id = t.addBase('Hauptbasis');
+    expect(await t.shared.setVisibility(t.ctx, 'local', id, 'team')).toMatchObject({ ok: true });
+    t.w.key = '222:4000:2000';
+    expect(t.local.state()).toMatchObject({ wipe: WIPE, known: 'pending' });
+  });
+});
+
+describe('RCP-0055 Nacharbeit: mehrdeutige Netzfehler', () => {
+  const shareOne = async (t: ReturnType<typeof setup>) => {
+    await t.sync();
+    const id = t.addBase('Hauptbasis');
+    t.addCode(id, 'Tor', CODE_A);
+    await t.shared.setVisibility(t.ctx, 'local', id, 'team');
+    await t.sync();
+    const code = t.local.anchors('r1', WIPE)[0]!.codes[0]!.id;
+    expect(await t.shared.setCodeVisibility(t.ctx, id, code, 'team', true)).toMatchObject({ ok: true });
+    const mine = (await t.sync()).bases.find((b) => b.name === 'Hauptbasis')!;
+    return { id, remote: mine.shared!.id, code: mine.codes.find((c) => c.shared)!.id };
+  };
+
+  it('[N2] Basis zurückholen: am Server gelöscht trotz Fehler → lokal bleibt; nicht feststellbar → lokal bleibt auch', async () => {
+    const t = setup();
+    const { id, remote } = await shareOne(t);
+    t.stub.s.after.add('deleteBase');
+    expect(await t.shared.setVisibility(t.ctx, 'remote', remote, 'own')).toMatchObject({ ok: true });
+    expect(t.local.state().bases.find((b) => b.id === id)).toMatchObject({ note: NOTE, codes: [{ label: 'Tor' }] });
+
+    const u = setup();
+    const x = await shareOne(u);
+    u.stub.s.after.add('deleteBase');
+    u.stub.s.downAfter = true;
+    const r = await u.shared.setVisibility(u.ctx, 'remote', x.remote, 'own');
+    expect(r).toMatchObject({ ok: false, text: expect.stringContaining('nicht erreichbar') });
+    expect(u.local.state().bases.find((b) => b.id === x.id)).toMatchObject({ note: NOTE, codes: [{ label: 'Tor' }] });
+  });
+
+  it('[N2] Code zurückholen: am Server weg trotz Fehler → lokal bleibt; noch da → lokale Kopie sicher zurückgenommen', async () => {
+    const t = setup();
+    const { remote, code } = await shareOne(t);
+    t.stub.s.after.add('deleteCode');
+    expect(await t.shared.setCodeVisibility(t.ctx, remote, code, 'own', false)).toMatchObject({ ok: true });
+    expect(t.db.select({ id: baseCodes.id }).from(baseCodes).all()).toHaveLength(1);
+
+    const u = setup();
+    const x = await shareOne(u);
+    u.stub.s.fail.add('deleteCode');
+    expect(await u.shared.setCodeVisibility(u.ctx, x.remote, x.code, 'own', false)).toMatchObject({ ok: false });
+    expect(u.db.select({ id: baseCodes.id }).from(baseCodes).all()).toEqual([]);
+    expect(u.inFiles(CODE_A)).toEqual([]);
+  });
+
+  it('[N2] Teilen: angekommen trotz Fehler → die Oberfläche zeigt es richtig (Basis verankert, Code lokal gelöscht)', async () => {
+    const t = setup();
+    await t.sync();
+    const id = t.addBase('Hauptbasis');
+    const code = t.addCode(id, 'Tor', CODE_A);
+    t.stub.s.after.add('createBase');
+    expect(await t.shared.setVisibility(t.ctx, 'local', id, 'team')).toMatchObject({ ok: true });
+    expect(t.local.anchors('r1', WIPE)).toHaveLength(1);
+    await t.sync();
+    t.stub.s.after.add('createCode');
+    expect(await t.shared.setCodeVisibility(t.ctx, id, code, 'team', true)).toMatchObject({ ok: true });
+    expect(t.db.select({ id: baseCodes.id }).from(baseCodes).all()).toEqual([]);
+    const mine = (await t.sync()).bases.filter((b) => b.name === 'Hauptbasis');
+    expect(mine).toHaveLength(1);
+    expect(mine[0]!.codes).toMatchObject([{ label: 'Tor', shared: {} }]);
+  });
+
+  it('[N2] Karte „Team → nur ich“: am Server weg trotz Fehler → `absent`; nicht erreichbar → `unknown`', async () => {
+    const db = openDb(':memory:');
+    let items: { id: number }[] = [{ id: 9 }];
+    let down = false;
+    const api = {
+      mapItems: async () => {
+        if (down) throw new CompanionError('unreachable');
+        return { rev: String(items.length), unchanged: false as const, items, own: { count: 1, max: 200 } };
+      },
+      deleteMapItem: async () => {
+        items = [];
+        throw new CompanionError('timeout');
+      },
+    } as unknown as CompanionAccountApi;
+    const map = createSharedMap({
+      store: createStore(db),
+      now: () => Date.now(),
+      log: () => {},
+      access: () => ({ api, key: 'k' }),
+      noReport: () => {},
+      blocker: () => undefined,
+      onChange: () => {},
+    });
+    map.read('r1', WIPE, 4000);
+    await sleep(5);
+    const r = await map.remove('r1', WIPE, 9, 1);
+    expect(r).toMatchObject({ ok: false });
+    expect(await map.check('r1', WIPE, 9)).toBe('absent');
+    down = true;
+    expect(await map.check('r1', WIPE, 9)).toBe('unknown');
+    // `map.ts` nimmt die lokale Kopie nur bei `present` zurück
+    const src = readFileSync(path.join(import.meta.dirname, '../apps/desktop/src/main/map.ts'), 'utf8');
+    expect(src).toContain(
+      "const there = gone.ambiguous ? await shared.check(scope.relayId, scope.wipe, -id) : 'present';",
+    );
+  });
+});
+
+describe('RCP-0055 Nacharbeit: Anker je Zugang', () => {
+  it('[N3] anderer Server oder Zugang mit gleicher ID: der Anker wird nicht zugeordnet und lässt sich privat behalten', async () => {
+    const t = setup();
+    t.access.owner = 'zugang-1';
+    await t.sync();
+    const id = t.addBase('Hauptbasis');
+    t.addCode(id, 'Tor', CODE_A);
+    await t.shared.setVisibility(t.ctx, 'local', id, 'team');
+    const remote = t.local.anchors('r1', WIPE)[0]!.remoteId;
+    // neu aufgesetzter Server unter anderer Adresse: dort bekommt eine andere Basis dieselbe ID
+    const other = stubServer(() => t.time.t);
+    t.access.api = other.api;
+    t.access.owner = 'zugang-2';
+    await t.sync();
+    await other.api.createBase!('r1', WIPE, { name: 'Andere', note: '', markerId: null });
+    const st = await t.sync();
+    const fresh = st.bases.find((b) => b.name === 'Andere')!;
+    expect(fresh.shared!.id).toBe(remote);
+    expect(fresh.shared!.anchor).toBeNull();
+    expect(fresh.codes).toEqual([]);
+    const kept = st.bases.find((b) => b.id === id)!;
+    expect(kept.shared).toMatchObject({ missing: true, readOnly: expect.stringContaining('anderen Companion-Zugang') });
+    expect(await t.shared.setVisibility(t.ctx, 'local', id, 'own')).toMatchObject({ ok: true });
+    expect(t.local.state().bases.find((b) => b.id === id)).toMatchObject({
+      name: 'Hauptbasis',
+      codes: [{ label: 'Tor' }],
+    });
+    expect(other.s.calls).not.toContain('deleteBase');
+  });
+
+  it('[N3] Altzeilen ohne Zugang: eigene Basis am Server → zugeordnet; sonst private Basis, nichts gelöscht', async () => {
+    const t = setup();
+    t.access.owner = 'zugang-1';
+    await t.sync();
+    const a = t.addBase('Hauptbasis');
+    const b = t.addBase('Zweite');
+    t.addCode(b, 'Tor', CODE_A);
+    await t.shared.setVisibility(t.ctx, 'local', a, 'team');
+    t.db.update(baseTable).set({ remoteKey: null }).run();
+    t.db.update(baseTable).set({ remoteId: 999, visibility: 'team' }).where(eq(baseTable.id, b)).run();
+    // zwei Abrufe: der zweite beginnt sicher nach dem Anker (nur dann gilt „am Server nicht vorhanden“)
+    await t.sync();
+    await t.sync();
+    const rows = t.db.select().from(baseTable).all();
+    expect(rows.find((r) => r.id === a)).toMatchObject({ remoteKey: 'zugang-1' });
+    expect(rows.find((r) => r.id === b)).toMatchObject({ remoteId: null, remoteKey: null, visibility: 'own' });
+    const code = t.local.state().bases.find((x) => x.id === b)!.codes[0]!.id;
+    expect(t.local.reveal(t.ctx, b, code)).toEqual({ ok: true, code: CODE_A });
   });
 });

@@ -162,6 +162,18 @@ function codeKey(login: NonNullable<Config['login']>): Buffer | undefined {
   return undefined;
 }
 
+/** Geteilte Basen (RCP-0055); passt der Schlüssel nicht zu den gespeicherten Codes, steht das im Log (Nacharbeit) */
+function sharedBases(map: ReturnType<typeof createSharedMap>, login: NonNullable<Config['login']>) {
+  const bases = createSharedBases({ db, map, key: codeKey(login) });
+  if (bases.keyState() === 'mismatch') {
+    log(
+      'api',
+      'Türcodes: der Schlüssel öffnet die gespeicherten Codes nicht (ersetzt?); Codes sind nicht lesbar und nicht anlegbar, bis der richtige Schlüssel zurück ist',
+    );
+  }
+  return bases;
+}
+
 /** Anmeldung per Steam, Nutzer und Teams (RCP-0052); nur mit `RC_API_PUBLIC_URL` und `RC_API_JOIN_CODE` */
 function accountOf(login: NonNullable<Config['login']>) {
   let key: Buffer;
@@ -186,7 +198,7 @@ function accountOf(login: NonNullable<Config['login']>) {
       // RCP-0054: im Team geteilte Marker und Zonen der Karte
       map,
       // RCP-0055: geteilte Basen und Türcodes
-      bases: createSharedBases({ db, map, key: codeKey(login) }),
+      bases: sharedBases(map, login),
       login: createLogin({
         publicUrl: login.publicUrl,
         joinCode: login.joinCode,
@@ -194,14 +206,23 @@ function accountOf(login: NonNullable<Config['login']>) {
         tokens,
         steam: steamOpenId(),
         log,
+        ...(config.operators && { operators: new Set(config.operators) }),
       }),
     },
   };
 }
 const withAccount = config.apiListen && config.login ? accountOf(config.login) : undefined;
+// RCP-0057: `RC_API_OPERATORS` macht schon bekannte Nutzer beim Start zu Betreibern (neue beim Anmelden)
+if (config.operators) {
+  const users = createUserStore(db);
+  const changed = config.operators.filter((id) => users.setOperator(id, true) === 'changed').length;
+  if (changed > 0) log('api', `${changed} Nutzer als Betreiber gesetzt (RC_API_OPERATORS)`);
+}
 const api = config.apiListen
   ? createApiServer({
       tracker: app.tracker,
+      // RCP-0057: Einrichtung des Servers durch Betreiber
+      setup: app.setup,
       tokens: withAccount?.tokens ?? createTokenStore(db),
       version,
       piscord: withChat,

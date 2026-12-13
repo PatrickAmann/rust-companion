@@ -98,10 +98,9 @@ async function boot() {
       for (const cb of msgCbs)
         cb({ channelId: dm ? DM[author]! : CH, messageId: msgId++, author, content, dm } as ChatMessage);
     },
+    // RCP-0057: Kopplung über die Einrichtung des Kerns (`owner` wie früher `!rust link` des Mitglieds)
     async link(fp: string) {
-      const before = sent.filter((s) => s.channelId === DM[fp]).length;
-      env.say(CODE[fp]!, fp, true);
-      await vi.waitFor(() => expect(sent.filter((s) => s.channelId === DM[fp]).length).toBeGreaterThan(before));
+      expect((await app.setup.link(CODE[fp]!, { owner: fp })).code).toBe('linked');
       await sleep(30);
     },
     async pair(fp: string, body: Record<string, unknown> = SRV) {

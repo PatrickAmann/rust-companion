@@ -41,7 +41,13 @@ interface Stand {
 export interface SharedMapAccess {
   api: CompanionAccountApi;
   key: string;
+  /** Zugang ohne Token (Adresse und SteamID), für die Anker geteilter Basen (Nacharbeit RCP-0055) */
+  owner?: string;
 }
+
+/** Netzfehler, nach dem offen ist, ob der Server die Änderung ausgeführt hat (Nacharbeit RCP-0055) */
+export const ambiguousError = (e: unknown): boolean =>
+  e instanceof CompanionError && (e.kind === 'unreachable' || e.kind === 'timeout');
 
 export interface SharedMap {
   /** Gibt es Team-Einträge (per Steam angemeldet, Server kennt den Weg)? Ohne Anfrage */
@@ -59,7 +65,17 @@ export interface SharedMap {
     input: MapItemInput,
     expected: number | null,
   ): Promise<MapItemResult>;
-  remove(relay: string, wipe: string, id: number, expected: number | null): Promise<ActionResult>;
+  /** `ambiguous`: Netzfehler, ob der Server gelöscht hat, ist offen (dann `check`) */
+  remove(
+    relay: string,
+    wipe: string,
+    id: number,
+    expected: number | null,
+  ): Promise<ActionResult & { ambiguous?: true }>;
+  /** Fragt den Server neu und sagt, ob der Team-Eintrag (positive Server-ID) noch da ist; `unknown`: nicht erreichbar */
+  check(relay: string, wipe: string, id: number): Promise<'present' | 'absent' | 'unknown'>;
+  /** Verwirft die lokale Kopie sofort (Abmelden, Entfernen des Servers; Nacharbeit RCP-0055) */
+  forget(): void;
 }
 
 export function createSharedMap(opts: {
@@ -72,6 +88,11 @@ export function createSharedMap(opts: {
   noReport: (relay: string) => void;
   /** Warum die App gerade kein Team meldet (Erklärung zu `no_report`) */
   blocker: () => string | undefined;
+  /**
+   * Ist diese Kennung aus der bestehenden, bestätigten Verbindung (Nacharbeit RCP-0055)? Sonst fragt die App nur lesend
+   * (`peek`), der Server leitet daraus keinen Wipe ab. Ohne Angabe: ja.
+   */
+  confirmed?: (relay: string, wipe: string) => boolean;
   onChange: () => void;
 }): SharedMap {
   const { store, now, log, onChange } = opts;
@@ -115,6 +136,7 @@ export function createSharedMap(opts: {
     return stands;
   }
   const save = () => store.write(CACHE_KEY, { key, stands });
+  const peek = (relay: string, wipe: string) => !(opts.confirmed?.(relay, wipe) ?? true);
   const standOf = (relay: string, wipe: string) => stands?.find((s) => s.relay === relay && s.wipe === wipe);
   function put(next: Stand): void {
     stands = [next, ...(stands ?? []).filter((s) => s.relay !== next.relay)].slice(0, STANDS_MAX);
@@ -151,7 +173,7 @@ export function createSharedMap(opts: {
   async function fetchNow(a: SharedMapAccess, relay: string, wipe: string): Promise<void> {
     const old = standOf(relay, wipe);
     try {
-      const res = await a.api.mapItems!(relay, wipe, old?.rev || undefined);
+      const res = await a.api.mapItems!(relay, wipe, old?.rev || undefined, peek(relay, wipe));
       if (key !== a.key) return;
       const at = now();
       if (res.unchanged && old) put({ ...old, at });
@@ -267,6 +289,9 @@ export function createSharedMap(opts: {
     if (!(e instanceof CompanionError && e.kind === 'refused')) {
       failed(relay, wipe, e);
       onChange();
+      // Nacharbeit RCP-0055: ob die Änderung angekommen ist, zeigt erst ein neuer Abruf
+      const a = opts.access();
+      if (a && ambiguousError(e)) refresh(a, relay, wipe, true);
     }
     return { ok: false, text: problemText(e) };
   }
@@ -315,7 +340,7 @@ export function createSharedMap(opts: {
       const parsed = parseItemInput(input, mapSize);
       if (!parsed.ok) return parsed;
       try {
-        const created = await a.api.createMapItem!(relay, wipe, fieldsOf(parsed.item));
+        const created = await a.api.createMapItem!(relay, wipe, fieldsOf(parsed.item), peek(relay, wipe));
         if (key !== a.key) return { ok: false, text: 'Die Anmeldung hat gewechselt.' };
         patch(relay, wipe, created.id, created);
         after(a, relay, wipe);
@@ -337,7 +362,14 @@ export function createSharedMap(opts: {
       if (!old) return { ok: false, text: 'Der Eintrag ist nicht mehr vorhanden.' };
       if (old.kind !== parsed.item.kind) return { ok: false, text: 'Ungültige Eingabe.' };
       try {
-        const updated = await a.api.updateMapItem!(relay, wipe, id, fieldsOf(parsed.item), expected ?? old.updatedAt);
+        const updated = await a.api.updateMapItem!(
+          relay,
+          wipe,
+          id,
+          fieldsOf(parsed.item),
+          expected ?? old.updatedAt,
+          peek(relay, wipe),
+        );
         if (key !== a.key) return { ok: false, text: 'Die Anmeldung hat gewechselt.' };
         patch(relay, wipe, id, updated);
         after(a, relay, wipe);
@@ -356,14 +388,40 @@ export function createSharedMap(opts: {
       const old = standOf(relay, wipe)?.items.find((i) => i.id === id);
       if (!old) return { ok: false, text: 'Der Eintrag ist nicht mehr vorhanden.' };
       try {
-        await a.api.deleteMapItem!(relay, wipe, id, expected ?? old.updatedAt);
+        await a.api.deleteMapItem!(relay, wipe, id, expected ?? old.updatedAt, peek(relay, wipe));
         if (key !== a.key) return { ok: false, text: 'Die Anmeldung hat gewechselt.' };
         patch(relay, wipe, id, null);
         after(a, relay, wipe);
         return { ok: true };
       } catch (e) {
-        return refusal(relay, wipe, id, e);
+        const r = refusal(relay, wipe, id, e);
+        return ambiguousError(e) ? { ...r, ambiguous: true as const } : r;
       }
+    },
+
+    async check(relay, wipe, id) {
+      const a = opts.access();
+      if (!a || !a.api.mapItems) return 'unknown';
+      load(a);
+      try {
+        const res = await a.api.mapItems(relay, wipe, undefined, peek(relay, wipe));
+        if (res.unchanged || key !== a.key) return 'unknown';
+        put({ relay, wipe, rev: res.rev, at: now(), items: res.items, own: res.own });
+        problem = undefined;
+        problemKind = null;
+        onChange();
+        return res.items.some((i) => i.id === id) ? 'present' : 'absent';
+      } catch {
+        return 'unknown';
+      }
+    },
+
+    forget() {
+      if (store.read<unknown>(CACHE_KEY, null) !== null) store.write(CACHE_KEY, null);
+      key = undefined;
+      stands = [];
+      problem = undefined;
+      lastTry = undefined;
     },
   };
 }

@@ -10,6 +10,7 @@ import type { Minimap } from './minimap.js';
 import type { DesktopStats } from './stats.js';
 import type { DesktopSteamKey } from './steamkey.js';
 import type { DesktopCompanion, TrackerBridge } from './companion.js';
+import type { DesktopServerSetup } from './companion-setup.js';
 import type { UpdateCheck } from './update.js';
 import type { BaseCodeSecret, BaseResult } from '../shared/bases.js';
 import {
@@ -83,6 +84,8 @@ export interface BridgeDeps {
   /** Companion-Server (RCP-0051); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
   companion?: Pick<DesktopCompanion, 'state' | 'set' | 'remove' | 'check'> &
     Partial<Pick<DesktopCompanion, 'login' | 'joinCode' | 'cancelLogin' | 'logout' | 'revokeDevice'>>;
+  /** „Server einrichten“ am Companion-Server (RCP-0057); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
+  serverSetup?: Pick<DesktopServerSetup, 'state' | 'link' | 'unlink' | 'setMain' | 'setServer'>;
   /** Öffnet die Token-Seite von Battlemetrics; nimmt bewusst keine Adresse entgegen */
   openBmTokens?: () => boolean;
   /** Eigener Steam-Web-API-Schlüssel (RCP-0047); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
@@ -572,6 +575,39 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
         ),
       );
     }
+  }
+  // RCP-0057: „Server einrichten“ nur aus dem Hauptfenster; die Antworten tragen keine Geheimnisse (der Rücksprung des
+  // Facepunch-Fensters bleibt im Hauptprozess und geht nur an den Companion-Server)
+  const setup = deps.serverSetup;
+  if (setup) {
+    const REFUSED = { ok: false as const, text: 'Nur im Hauptfenster.' };
+    const main =
+      <T>(fn: (...args: unknown[]) => T) =>
+      (event: unknown, ...args: unknown[]): T | typeof REFUSED => {
+        if (!deps.trusted(event)) throw new Error('Aufruf nicht erlaubt');
+        return deps.viewer(event) === 'main' ? fn(...args) : REFUSED;
+      };
+    const isId = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0 && v < 2 ** 31;
+    ipc.handle(
+      CHANNELS.serverSetup,
+      main(() => setup.state()),
+    );
+    ipc.handle(
+      CHANNELS.serverSetupLink,
+      main((allowOther) => (typeof allowOther === 'boolean' ? setup.link(allowOther) : BAD_INPUT)),
+    );
+    ipc.handle(
+      CHANNELS.serverSetupUnlink,
+      main((id) => (isId(id) ? setup.unlink(id) : BAD_INPUT)),
+    );
+    ipc.handle(
+      CHANNELS.serverSetupMain,
+      main((id) => (isId(id) ? setup.setMain(id) : BAD_INPUT)),
+    );
+    ipc.handle(
+      CHANNELS.serverSetupServer,
+      main((id) => (isId(id) ? setup.setServer(id) : BAD_INPUT)),
+    );
   }
   const steamKey = deps.steamKey;
   if (steamKey) {

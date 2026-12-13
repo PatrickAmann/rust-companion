@@ -216,6 +216,12 @@ function BaseForm(props: {
           data-testid="base-note"
           onChange={(e) => setNote(e.target.value)}
         />
+        {shared || visibility === 'team' ? (
+          <span className="m warn" data-testid="base-note-shared">
+            Keine Codes in die Notiz schreiben: Notizen sind für das Team bis zu 30 Tage sichtbar und liegen
+            unverschlüsselt am Server.
+          </span>
+        ) : null}
       </label>
       <label className="fld">
         <span className="k">Marker auf der Karte</span>
@@ -819,21 +825,11 @@ function Detail(props: {
             <button
               type="button"
               className="link"
-              disabled={props.busy}
+              disabled={props.busy || shared.anchor === null}
               data-testid="base-keep-private"
-              onClick={() => run(window.rc.setBaseVisibility(ctx, 'remote', shared.id, 'own'))}
+              onClick={() => run(window.rc.setBaseVisibility(ctx, 'local', shared.anchor!, 'own'))}
             >
               Als private Basis behalten
-            </button>
-            <button
-              type="button"
-              className="link"
-              disabled={props.busy}
-              data-testid="base-drop-missing"
-              onClick={() => run(window.rc.deleteSharedBase(ctx, shared.id), props.onDeleted)}
-            >
-              <IconTrash size={14} stroke={1.75} aria-hidden="true" />
-              Löschen
             </button>
           </div>
         ) : removing ? (

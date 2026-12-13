@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|adoptTrackerList|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionJoin|companionLogin|companionLogout|copyBaseCode|copySharedCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteMySharedBases|deleteRule|deleteScene|deleteSharedBase|deleteSharedCode|devices|dismissTrackerAdopt|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revealSharedCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|saveSharedBase|saveSharedCode|searchBmServers|setAutoServer|setAutomationOptions|setBaseCodeVisibility|setBaseVisibility|setBasesShowTeam|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|adoptTrackerList|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionJoin|companionLogin|companionLogout|copyBaseCode|copySharedCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteMySharedBases|deleteRule|deleteScene|deleteSharedBase|deleteSharedCode|devices|dismissTrackerAdopt|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revealSharedCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|saveSharedBase|saveSharedCode|searchBmServers|serverSetup|serverSetupLink|serverSetupMain|serverSetupServer|serverSetupUnlink|setAutoServer|setAutomationOptions|setBaseCodeVisibility|setBaseVisibility|setBasesShowTeam|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -2146,6 +2146,109 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(logText).toContain('companion: Lokale Liste übernommen: 1 neu, 0 vorhanden, 0 fehlgeschlagen');
       expect(logText).not.toContain(steamTwo);
       expect(logText.split('\n').filter((l) => l.includes('companion:') && /7656\d/.test(l))).toEqual([]);
+    },
+    120_000,
+  );
+
+  // RCP-0057: „Server einrichten“ am unechten Companion-Server: Betreiber koppelt im Probe-Fenster, Nicht-Betreiber
+  it.skipIf(!!packagedApp)(
+    '[RCP-0057] Server einrichten: Betreiber-Ansicht, Hinweis vor dem Fenster, Koppeln ohne echtes Facepunch, Nicht-Betreiber',
+    async () => {
+      const dataDir = tmp();
+      const app = await paired(dataDir);
+      const { cdp } = app;
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const scroll = (sel: string) =>
+        cdp.eval(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ behavior: "instant" })`);
+      // ohne Companion-Server kein Abschnitt
+      await click('nav button[data-view=settings]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion]")', 'Einstellungen');
+      expect(await count('[data-testid=server-setup]')).toBe(0);
+      // Geräte-Token von Hand (der unechte Server behandelt es wie ein Token der Kommandozeile: Betreiber)
+      expect(
+        await cdp.eval(
+          'window.rc.setCompanion("https://probe.invalid", "rc_probe-0123456789abcdefghij").then((r) => r.ok)',
+        ),
+      ).toBe(true);
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=server-setup]")?.dataset.role === "operator"',
+        'Server einrichten: Betreiber',
+      );
+      await cdp.waitFor('document.querySelectorAll("[data-testid=server-setup-account]").length === 1', 'Accounts');
+      expect(await text('[data-testid=server-setup-account]')).toContain('Dresh');
+      expect(await text('[data-testid=server-setup-account]')).toContain('aus Piscord');
+      // Dresh läuft in 5 Tagen ab: Hinweis mit „Erneuern“
+      expect(await text('[data-testid=server-setup-expiry]')).toContain('läuft am');
+      expect(await text('[data-testid=server-setup-connection]')).toContain('verbunden mit');
+      expect(await count('[data-testid=server-setup-server]')).toBe(2);
+      expect(await count('[data-testid=server-setup-server][data-active=true]')).toBe(1);
+      await cdp.waitFor('document.querySelectorAll("[data-testid=skeleton]").length === 0', 'Einstellungen geladen');
+      await new Promise((r) => setTimeout(r, 300));
+      await scroll('[data-testid=server-setup]');
+      await shots(cdp, 'server-einrichten-betreiber');
+
+      // vor dem Fenster: ausdrücklicher Hinweis, was der Server danach kann
+      await click('[data-testid=server-setup-link]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=server-setup-intro]")', 'Hinweis vor dem Fenster');
+      const intro = await text('[data-testid=server-setup-intro]');
+      expect(intro).toContain('Team, Alarme, Geräte, Karte');
+      expect(intro).toContain('Er schaltet nichts.');
+      expect(intro).toContain('speichert es nicht');
+      await cdp.eval(
+        'document.querySelector("[data-testid=server-setup-intro]").scrollIntoView({ behavior: "instant", block: "center" })',
+      );
+      await shots(cdp, 'server-einrichten-hinweis');
+
+      // Koppeln: dasselbe Probe-Anmeldefenster wie bei der eigenen Kopplung, ohne Brücke
+      await click('[data-testid=server-setup-link-go]');
+      const login = await app.attach('/login');
+      await login.waitFor('document.readyState === "complete"', 'Anmeldefenster geladen');
+      expect(await login.eval('typeof window.rc + "," + typeof require')).toBe('undefined,undefined');
+      await login.waitFor('!!document.querySelector("#login")', 'Probe-Anmeldeseite');
+      await login.eval('document.querySelector("#login").click()');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=server-setup-note]")?.innerText.includes("gekoppelt")',
+        'gekoppelt',
+      );
+      await cdp.waitFor(
+        'document.querySelectorAll("[data-testid=server-setup-account]").length === 2',
+        'zwei Accounts',
+      );
+      expect(await cdp.eval('window.rc.probe("state").then((s) => s.companionSetup)')).toEqual({
+        links: 1,
+        allCodes: true,
+        sawToken: false,
+      });
+      // aktiven Server wechseln: die App sagt, was das bewirkt
+      await click('[data-testid=server-setup-activate]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=server-setup-note]")?.innerText.includes("Piscord zeigt jetzt")',
+        'Server gewechselt',
+      );
+
+      // Nicht-Betreiber: nur der Hinweis
+      expect(await cdp.eval('window.rc.probe("companion", "noOperator")')).toBe(true);
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=server-setup]")?.dataset.role === "notOperator"',
+        'Nicht-Betreiber',
+      );
+      expect(await text('[data-testid=server-setup-not-operator]')).toContain('richtet ein Betreiber ein');
+      expect(await count('[data-testid=server-setup-link]')).toBe(0);
+      await scroll('[data-testid=server-setup]');
+      await shots(cdp, 'server-einrichten-nicht-betreiber');
+
+      // Code und eigenes Token nirgends in der App
+      const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(logText).toContain('companion: Server einrichten: Rust+-Account gekoppelt');
+      const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
+      const state = JSON.stringify(db.select().from(rustState).all());
+      db.$client.close();
+      for (const t of [logText, state]) {
+        expect(t).not.toContain('probe-code-0123456789-abcdef');
+        expect(t).not.toContain('#code=');
+      }
     },
     120_000,
   );

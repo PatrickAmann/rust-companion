@@ -389,8 +389,11 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
         (l) => err.push(l),
       );
     expect(cli('list')).toBe(0);
-    expect(out[0]).toBe('SteamID\tzugelassen\tzuletzt gesehen\tStatus\tGeräte\tTracker');
-    expect(out[1]).toBe(`${ALICE}\t2026-12-13T10:00:00Z\t2026-12-13T10:00:00Z\taktiv\t2 (Laptop, PC mit Tab)\t-`);
+    // RCP-0057: Spalte „Rolle“
+    expect(out[0]).toBe('SteamID\tzugelassen\tzuletzt gesehen\tStatus\tRolle\tGeräte\tTracker');
+    expect(out[1]).toBe(
+      `${ALICE}\t2026-12-13T10:00:00Z\t2026-12-13T10:00:00Z\taktiv\tNutzer\t2 (Laptop, PC mit Tab)\t-`,
+    );
     expect(cli('block', ALICE)).toBe(0);
     expect(err.at(-1)).toMatch(/^Nutzer gesperrt, 2 Gerät\(e\) widerrufen/);
     expect((await h.call('GET', '/api/v1/info', { auth: bearer(token) })).status).toBe(401);
@@ -492,6 +495,8 @@ describe('RCP-0052 B: eigene Geräte', () => {
       ],
       teams: [],
       tracker: { allowed: false },
+      // RCP-0057
+      operator: false,
     });
     expect(me.text).not.toContain(BOB);
     const cli = await h.call('GET', '/api/v1/me', { auth: bearer(h.cli) });
@@ -501,6 +506,8 @@ describe('RCP-0052 B: eigene Geräte', () => {
       devices: [],
       teams: [],
       tracker: { allowed: true },
+      // RCP-0057: Token der Kommandozeile gelten als Betreiber
+      operator: true,
     });
   });
 

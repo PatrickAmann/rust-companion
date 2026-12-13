@@ -6,7 +6,7 @@ import type { Db } from './db/index.js';
 import { accounts, rustState, serverPlayers, servers as serversTable } from './db/schema.js';
 import type { Log } from './log.js';
 import { neutral, type HistoryEntry, type PushNotification } from './rustplus/ports.js';
-import type { ServerLink } from './servers.js';
+import { isAppOwner, type ServerLink } from './servers.js';
 
 const DUPLICATE_MS = 10_000;
 const AMEND_MS = 2 * 60_000;
@@ -109,7 +109,13 @@ export function createAlarms(opts: {
   /** Fingerprints aktiver Kopplungen, die im Team sind; ohne Team die mit Spieler-Token für den Server plus `extra` */
   async function mentions(relayId: string, extra?: string): Promise<{ fingerprints: string[]; online: string }> {
     const team = await servers.team(relayId);
-    const active = db.select().from(accounts).where(eq(accounts.status, 'active')).all();
+    // RCP-0057: über die App gekoppelte Accounts gehören keinem Mitglied (keine Erwähnung, keine DM)
+    const active = db
+      .select()
+      .from(accounts)
+      .where(eq(accounts.status, 'active'))
+      .all()
+      .filter((a) => !isAppOwner(a.fingerprint));
     let fingerprints: string[];
     if (team) {
       const ids = new Set(team.map((m) => m.steamId));

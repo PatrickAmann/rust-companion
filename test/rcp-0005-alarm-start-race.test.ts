@@ -19,7 +19,8 @@ describe('RCP-0005 Start: Push vor Ende des Verlaufsimports', () => {
         steamId: '1',
         steamName: 'A',
         token: 'T',
-        expiresAt: T0 + 100 * MIN,
+        // RCP-0057: weit vor dem Ablauf (die Erinnerung ginge sonst als DM hinaus; früher scheiterte sie still)
+        expiresAt: T0 + 30 * 24 * 60 * MIN,
         push: {},
         linkedAt: 1,
       })

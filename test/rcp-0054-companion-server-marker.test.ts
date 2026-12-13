@@ -27,6 +27,8 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const WIPE = '4242:3500:1796000000';
 const WIPE2 = '4243:3500:1798000000';
+/** Nacharbeit RCP-0055: eine ältere Kennung ändert die gemerkte nicht (Abfragen damit sehen nur ihre Einträge) */
+const WIPE0 = '4241:3500:1794000000';
 const LIMITS = {
   perToken: { burst: 100_000, perSec: 1000 },
   writesPerToken: { burst: 100_000, perSec: 1000 },
@@ -121,7 +123,7 @@ describe('RCP-0054 Server: Sichtbarkeit', () => {
     expect(full.json!.items[0]).toMatchObject({ note: MARKER.note, updatedBy: 'Alice', writable: true });
 
     // anderer Wipe, anderer Rust-Server: nie
-    expect(names(await s.list(s.tok.bob, RELAY, WIPE2))).toEqual([]);
+    expect(names(await s.list(s.tok.bob, RELAY, WIPE0))).toEqual([]);
     await s.report(s.tok.bob, BOB, [ALICE], 'relay-zwei');
     await s.report(s.tok.alice, ALICE, [BOB], 'relay-zwei');
     expect(names(await s.list(s.tok.bob, 'relay-zwei'))).toEqual([]);
@@ -228,7 +230,7 @@ describe('RCP-0054 Server: Ändern und Löschen', () => {
     expect(fremd.text).toBe(unbekannt.text);
     expect((await s.del(s.tok.carl, a.id)).text).toBe((await s.del(s.tok.carl, '987654')).text);
     // anderer Wipe für denselben Eintrag: auch für Alice selbst wie unbekannt
-    expect((await s.del(s.tok.alice, a.id, undefined, RELAY, WIPE2)).text).toBe(unbekannt.text);
+    expect((await s.del(s.tok.alice, a.id, undefined, RELAY, WIPE0)).text).toBe(unbekannt.text);
     // Carls Marke ändert sich durch Alices Einträge nicht, Bobs schon
     expect((await s.list(s.tok.carl, RELAY, WIPE, before.json!.rev)).json).toEqual({
       rev: before.json!.rev,

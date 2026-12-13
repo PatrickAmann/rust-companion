@@ -1,4 +1,5 @@
-import { and, eq, isNull, ne, sql } from 'drizzle-orm';
+import { randomBytes } from 'node:crypto';
+import { and, asc, eq, isNull, ne, sql } from 'drizzle-orm';
 import { CHANNEL_ROLES, channelByName, isChannelRole, type ChannelRole } from './channels.js';
 import type { Card, ChatMessage, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
@@ -18,11 +19,20 @@ import {
   type BmTrackOutcome,
 } from './bm.js';
 import { CONFIRM_MS, createBmHistory, weekStart, type BmSection, type BmSummary } from './bmhistory.js';
-import { apiTokens, apiUsers, bmTracked, channelRoles, accounts, serverPlayers } from './db/schema.js';
+import {
+  apiTokens,
+  apiUsers,
+  bmTracked,
+  channelRoles,
+  accounts,
+  serverPlayers,
+  servers as serverTable,
+  rustState,
+} from './db/schema.js';
 import { createInfo } from './info.js';
 import { createPlayers } from './players.js';
 import { createLog } from './log.js';
-import { createServerLink, mainSteamId } from './servers.js';
+import { APP_OWNER_PREFIX, createServerLink, isAppOwner, mainSteamId } from './servers.js';
 import { createDevices } from './devices.js';
 import { createEvents } from './events.js';
 import { createMap, type MapRenderer } from './map.js';
@@ -144,9 +154,88 @@ export interface AppTeam {
     | undefined;
 }
 
+/** Ein gekoppelter Rust+-Account in der Einrichtung (RCP-0057); ohne Geheimnisse */
+export interface SetupAccount {
+  /** Kennung der Kopplung (`rowid` in `accounts`; bleibt beim Erneuern desselben Accounts) */
+  id: number;
+  steamId: string;
+  steamName: string;
+  status: 'active' | 'expired';
+  expiresAt: number;
+  linkedAt: number;
+  /** gilt als Haupt-Account für den aktiven Server (gesetzt oder am frühesten gekoppelt) */
+  main: boolean;
+  /** `app`: über die App gekoppelt (RCP-0057); `piscord`: früher per `!rust link` */
+  via: 'app' | 'piscord';
+  /** Server (`servers.id`), für die der Account ein Spieler-Token hat */
+  servers: number[];
+}
+
+/** Ein gekoppelter Rust-Server in der Einrichtung (RCP-0057) */
+export interface SetupServer {
+  id: number;
+  name: string;
+  active: boolean;
+  /** zuletzt gekoppelt (ms seit Epoche); `null` bei Servern von vor RCP-0057 */
+  pairedAt: number | null;
+  /** Kopplungen (`SetupAccount.id`) mit Spieler-Token für diesen Server */
+  accounts: number[];
+}
+
+/** Stand der Verbindung des Servers zu Rust+ (RCP-0057) */
+export interface SetupStatus {
+  server: { id: number; name: string } | null;
+  connected: boolean;
+  /** verbunden seit (ms seit Epoche) */
+  since: number | null;
+  /** warum keine Verbindung besteht (Text wie in `!rust status`); verbunden `null` */
+  reason: string | null;
+  /** Haupt-Account für den aktiven Server (`SetupAccount.id`) */
+  main: number | null;
+}
+
+export type SetupLinkOutcome =
+  | { code: 'linked'; renewal: boolean; account: SetupAccount }
+  /** Code ungültig, abgelaufen oder schon benutzt */
+  | { code: 'code_invalid' }
+  /** Facepunch nicht erreichbar */
+  | { code: 'unavailable' }
+  /** Push-Registrierung gescheitert (der Code ist verbraucht) */
+  | { code: 'push_failed' }
+  /** `accept` hat die SteamID des angemeldeten Accounts abgelehnt; nichts registriert */
+  | { code: 'other_account' }
+  /** nur mit `owner`: die SteamID gehört schon einem anderen Besitzer */
+  | { code: 'conflict' };
+
+/**
+ * Einrichtung des Servers ohne Chat (RCP-0057, Wege `/api/v1/setup…` der API): Koppeln, Entkoppeln, Haupt-Account und
+ * aktiver Server. Dieselbe Kernlogik, die früher `!rust link`/`unlink`/`main`/`server use` nutzten.
+ */
+export interface AppSetup {
+  accounts(): SetupAccount[];
+  servers(): SetupServer[];
+  status(): SetupStatus;
+  /**
+   * Koppelt mit einem Code der Facepunch-Anmeldung (`input`: Code oder Adresse mit `#code=`): Token holen, `accept`
+   * fragen (vor jeder Registrierung), Push registrieren, Verlauf lesen, Server und Geräte übernehmen. Besitzer: der
+   * bisherige derselben SteamID (Erneuerung, auch für Kopplungen aus Piscord), sonst ein neuer `app:…`. `owner` setzt
+   * den Besitzer ausdrücklich (nur für Bestandsdaten und Tests; die API setzt ihn nie): dann wie früher `!rust link`
+   * eines Mitglieds, eine SteamID eines anderen Besitzers ergibt `conflict`.
+   */
+  link(input: string, opts?: { accept?: (steamId: string) => boolean; owner?: string }): Promise<SetupLinkOutcome>;
+  /** Entkoppelt wie früher `!rust unlink`: Token, Spieler-Token löschen, Push abmelden */
+  unlink(id: number): Promise<{ code: 'unlinked'; steamName: string; unregistered: boolean } | { code: 'not_found' }>;
+  /** Setzt den Haupt-Account; `no_player`: ohne gültige Kopplung mit Spieler-Token für den aktiven Server */
+  setMain(id: number): { code: 'main'; account: SetupAccount } | { code: 'not_found' } | { code: 'no_player' };
+  /** Setzt den aktiven Server */
+  useServer(id: number): { code: 'active'; server: { id: number; name: string } } | { code: 'not_found' };
+}
+
 export interface App {
   /** Tracker ohne Chat (RCP-0051, API des Servers) */
   readonly tracker: AppTracker;
+  /** Einrichtung ohne Chat (RCP-0057, API des Servers) */
+  readonly setup: AppSetup;
   /** Team des Haupt-Accounts (RCP-0052) */
   readonly team: AppTeam;
   start(): Promise<void>;
@@ -182,6 +271,9 @@ type Account = typeof accounts.$inferSelect;
 
 const HELP_COMMAND = /^!rust(?:\s+(?:help|hilfe))?\s*$/i;
 const STATUS_COMMAND = /^!rust status(?!\S)/i;
+/** RCP-0057: Antwort auf `!rust link`, `!rust unlink`, `!rust server use`, `!rust main` und auf Codes per DM */
+export const SETUP_IN_APP =
+  'Rust+-Accounts koppeln, entkoppeln, den aktiven Server und den Haupt-Account wählen geschieht jetzt in der App durch einen Betreiber des Companion-Servers (Einstellungen, Companion-Server, Server einrichten); Piscord zeigt sie nur an.';
 const LINK_COMMAND = /^!rust link(?!\S)/i;
 const UNLINK_COMMAND = /^!rust unlink(?!\S)/i;
 const ACCOUNTS_COMMAND = /^!rust accounts(?!\S)/i;
@@ -207,7 +299,6 @@ const MAP_COMMAND = /^!rust karte(?!\S)/i;
 const TIME_COMMAND = /^!time$/i;
 const DEVICES_COMMAND = /^!rust geraete(?!\S)/i;
 const DEVICE_COMMAND = /^!rust geraet(?!\S)/i;
-const INVALID_CODE_TEXT = 'Code ungültig, abgelaufen oder schon benutzt. Hole mit `!rust link` einen neuen Link.';
 const PUSH_ID_LIMIT = 200;
 const STOP_WAIT_MS = 5_000;
 const REMINDER_MS = 3 * 24 * 3_600_000;
@@ -237,7 +328,8 @@ export function createApp(opts: AppOptions): App {
     relay,
     now,
     log,
-    memberName: (fingerprint) => chat.memberName(fingerprint),
+    // RCP-0057: über die App gekoppelte Accounts gehören keinem Mitglied: Steam-Name mit Hinweis
+    memberName: (fingerprint) => (isAppOwner(fingerprint) ? appOwnerName(fingerprint) : chat.memberName(fingerprint)),
     formatDuration,
     onConnected: () => {
       team.connected();
@@ -293,10 +385,11 @@ export function createApp(opts: AppOptions): App {
         .set({ admittedBy: 'main' })
         .where(and(eq(apiUsers.steamId, main.steamId), eq(apiUsers.admittedBy, 'revoked')))
         .run();
+      // RCP-0057: Betreiber verlieren die Zulassung nie durch einen Wechsel des Haupt-Accounts
       const former = db
         .select()
         .from(apiUsers)
-        .where(and(eq(apiUsers.admittedBy, 'main'), ne(apiUsers.steamId, main.steamId)))
+        .where(and(eq(apiUsers.admittedBy, 'main'), ne(apiUsers.steamId, main.steamId), eq(apiUsers.operator, false)))
         .all();
       for (const f of former) {
         db.update(apiUsers).set({ admittedBy: 'revoked' }).where(eq(apiUsers.id, f.id)).run();
@@ -548,13 +641,11 @@ export function createApp(opts: AppOptions): App {
     await chat.send(await chat.openDm(fingerprint), text);
   }
 
-  const linkInstructions = () =>
-    [
-      'Rust+-Account koppeln:',
-      `1. Diese Adresse im Browser öffnen und mit Steam anmelden: ${auth.loginUrl()}`,
-      '2. Du landest auf app.playrust.com (eine JSON-Datei). Kopiere die komplette Adresse aus der Adresszeile (sie enthält #code=…).',
-      '3. Schicke mir die Adresse (oder nur den Code) hier in dieser DM, möglichst sofort: der Code gilt nur einmal und kurz.',
-    ].join('\n');
+  /** Name eines über die App gekoppelten Accounts für Anzeigen (RCP-0057): Steam-Name mit Hinweis */
+  function appOwnerName(fingerprint: string): string {
+    const row = db.select().from(accounts).where(eq(accounts.fingerprint, fingerprint)).get();
+    return `${row?.steamName ?? 'Rust+-Account'} (über die App)`;
+  }
 
   function onPush(account: Account, entry: { stopped: boolean }, p: PushNotification): void {
     if (entry.stopped) return;
@@ -562,7 +653,7 @@ export function createApp(opts: AppOptions): App {
     if (!row || row.steamId !== account.steamId || row.pushIds.includes(p.id)) return;
     const pushIds = [...row.pushIds, p.id].slice(-PUSH_ID_LIMIT);
     db.update(accounts).set({ pushIds }).where(eq(accounts.fingerprint, account.fingerprint)).run();
-    log('rustplus', `Push ${p.channel} für ${account.steamId}`);
+    log('rustplus', `Push ${p.channel}`);
     if (p.channel === 'alarm') {
       alarms.onPush(account, p);
       if (typeof p.body.id === 'string') devices.alarmed(p.body.id, printable(p.title, 100), now());
@@ -576,7 +667,8 @@ export function createApp(opts: AppOptions): App {
         ? `Server gekoppelt: ${pairing.name}`
         : `${pairing.type} gekoppelt: ${pairing.name} (Server ${pairing.server})`;
     if (pairing.kind === 'device') void devicesTick().catch(failed('Geräte'));
-    sendDm(account.fingerprint, text).catch(failed('Pairing-DM'));
+    // RCP-0057: über die App gekoppelte Accounts haben kein Mitglied, an das eine DM ginge
+    if (!isAppOwner(account.fingerprint)) sendDm(account.fingerprint, text).catch(failed('Pairing-DM'));
   }
 
   /** Startet den Push-Empfang im Hintergrund, ohne auf den Port zu warten. */
@@ -589,9 +681,9 @@ export function createApp(opts: AppOptions): App {
         (handle) => {
           if (entry.stopped) return handle.stop().catch(failed('Push-Empfang beenden'));
           entry.handle = handle;
-          log('rustplus', `Push-Empfang für ${account.steamId} gestartet`);
+          log('rustplus', 'Push-Empfang gestartet');
         },
-        (e: unknown) => log('rustplus', `Push-Empfang für ${account.steamId} fehlgeschlagen: ${String(e)}`),
+        (e: unknown) => log('rustplus', `Push-Empfang fehlgeschlagen: ${String(e)}`),
       );
   }
 
@@ -610,54 +702,122 @@ export function createApp(opts: AppOptions): App {
       await push.unregister(account.token, account.push);
       return true;
     } catch (e) {
-      log('rustplus', `Abmeldung von ${account.steamId} fehlgeschlagen: ${String(e)}`);
+      log('rustplus', `Abmeldung bei Facepunch fehlgeschlagen: ${String(e)}`);
       return false;
     }
   }
 
-  async function handleLink(m: ChatMessage): Promise<void> {
-    if (m.dm) return reply(m.channelId, linkInstructions());
-    try {
-      await sendDm(m.author, linkInstructions());
-    } catch (e) {
-      log('rustplus', `DM an ${m.author} fehlgeschlagen: ${String(e)}`);
-      return reply(m.channelId, 'DM nicht möglich, Link konnte nicht gesendet werden');
-    }
-    await reply(m.channelId, 'Link per DM geschickt');
+  // --- Einrichtung (RCP-0057): früher `!rust link`/`unlink`/`main`/`server use`, jetzt über die API des Servers ---
+
+  /** Kopplungen mit Kennung (`rowid`), früheste zuerst */
+  const accountRows = () =>
+    db
+      .select({ id: sql<number>`${accounts}.rowid`, account: accounts })
+      .from(accounts)
+      .orderBy(asc(accounts.linkedAt), sql`${accounts}.rowid`)
+      .all();
+  const accountRow = (id: number) =>
+    db
+      .select({ id: sql<number>`${accounts}.rowid`, account: accounts })
+      .from(accounts)
+      .where(sql`${accounts}.rowid = ${id}`)
+      .get();
+  const idOf = (fingerprint: string) => accountRows().find((r) => r.account.fingerprint === fingerprint)?.id;
+
+  function setupAccounts(): SetupAccount[] {
+    const t = now();
+    const main = mainSteamId(db, t);
+    const serverIds = new Map(
+      db
+        .select()
+        .from(serverTable)
+        .all()
+        .map((s) => [s.relayId, s.id]),
+    );
+    const players = db.select().from(serverPlayers).orderBy(asc(serverPlayers.id)).all();
+    return accountRows().map(({ id, account: a }) => ({
+      id,
+      steamId: a.steamId,
+      steamName: a.steamName,
+      status: a.status === 'active' && a.expiresAt > t ? 'active' : 'expired',
+      expiresAt: a.expiresAt,
+      linkedAt: a.linkedAt,
+      main: main?.steamId === a.steamId,
+      via: isAppOwner(a.fingerprint) ? 'app' : 'piscord',
+      servers: players
+        .filter((p) => p.fingerprint === a.fingerprint)
+        .flatMap((p) => {
+          const sid = serverIds.get(p.relayId);
+          return sid === undefined ? [] : [sid];
+        }),
+    }));
   }
 
-  async function handleCode(m: ChatMessage): Promise<void> {
-    if (!CODE_PATTERN.test(codeFromInput(m.content))) return reply(m.channelId, INVALID_CODE_TEXT);
+  function setupServers(): SetupServer[] {
+    const active = db.select().from(rustState).where(eq(rustState.key, 'activeServer')).get()?.value;
+    const list = setupAccounts();
+    return db
+      .select()
+      .from(serverTable)
+      .orderBy(asc(serverTable.id))
+      .all()
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        active: s.relayId === active,
+        pairedAt: s.pairedAt ?? null,
+        accounts: list.filter((a) => a.servers.includes(s.id)).map((a) => a.id),
+      }));
+  }
+
+  function setupStatus(): SetupStatus {
+    const active = servers.active();
+    const row = active && db.select().from(serverTable).where(eq(serverTable.relayId, active.relayId)).get();
+    const since = servers.connectedSince();
+    const connected = servers.connected() && since !== undefined;
+    return {
+      server: row ? { id: row.id, name: row.name } : null,
+      connected,
+      since: connected ? since : null,
+      reason: connected ? null : servers.reason(),
+      main: setupAccounts().find((a) => a.main)?.id ?? null,
+    };
+  }
+
+  /** laufende Kopplungen; `stop()` wartet höchstens 5 s auf sie */
+  const linking = new Set<Promise<unknown>>();
+
+  async function linkAccount(
+    input: string,
+    o: { accept?: (steamId: string) => boolean; owner?: string } = {},
+  ): Promise<SetupLinkOutcome> {
+    if (!CODE_PATTERN.test(codeFromInput(input))) return { code: 'code_invalid' };
     const ownerOf = (steamId: string) => db.select().from(accounts).where(eq(accounts.steamId, steamId)).get();
-    const alreadyText = (steamId: string) =>
-      `Dieser Steam-Account ist bereits mit einem anderen Mitglied gekoppelt (${steamId}).`;
     let login;
     try {
-      login = await auth.exchange(m.content);
+      login = await auth.exchange(input);
     } catch (e) {
-      if (e instanceof RustPlusError && e.code === 'CODE_INVALID') {
-        return reply(m.channelId, INVALID_CODE_TEXT);
-      }
-      log('rustplus', `Login fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`);
-      return reply(m.channelId, 'Facepunch ist nicht erreichbar, bitte später erneut versuchen.');
+      if (e instanceof RustPlusError && e.code === 'CODE_INVALID') return { code: 'code_invalid' };
+      log('rustplus', `Login fehlgeschlagen: ${e instanceof RustPlusError ? e.message : 'Fehler'}`);
+      return { code: 'unavailable' };
     }
-    // Vorabprüfung, damit für einen fremden Steam-Account nichts registriert wird
-    const owner = ownerOf(login.steamId);
-    if (owner && owner.fingerprint !== m.author) return reply(m.channelId, alreadyText(login.steamId));
+    // vor jeder Registrierung: für einen abgelehnten oder fremden Steam-Account wird nichts registriert
+    if (o.accept && !o.accept(login.steamId)) {
+      log('rustplus', 'Kopplung abgelehnt: angemeldet ist ein anderer Steam-Account');
+      return { code: 'other_account' };
+    }
+    const prior = ownerOf(login.steamId);
+    if (o.owner !== undefined && prior && prior.fingerprint !== o.owner) return { code: 'conflict' };
     let creds;
     try {
       creds = await push.register(login.token);
     } catch (e) {
-      log('rustplus', `Push-Registrierung fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`);
-      // Der Code ist verbraucht: neu anmelden
-      return reply(
-        m.channelId,
-        'Push-Registrierung bei Facepunch nicht erreichbar. Der Code ist verbraucht, hole mit `!rust link` einen neuen Link.',
-      );
+      log('rustplus', `Push-Registrierung fehlgeschlagen: ${e instanceof RustPlusError ? e.message : 'Fehler'}`);
+      return { code: 'push_failed' };
     }
     const steamName = (await auth.steamName(login.steamId).catch(() => null)) ?? login.steamId;
     const row: Account = {
-      fingerprint: m.author,
+      fingerprint: '',
       steamId: login.steamId,
       steamName,
       token: login.token,
@@ -668,64 +828,108 @@ export function createApp(opts: AppOptions): App {
       reminded: false,
       linkedAt: now(),
     };
-    // DB-Phase: Besitzer neu lesen, denn während der Netzaufrufe kann ein anderes Mitglied den Account gekoppelt haben
+    // DB-Phase: Besitzer neu lesen, denn während der Netzaufrufe kann sich die Kopplung geändert haben
     const result = await global(() => {
       const current = ownerOf(login.steamId);
-      if (current && current.fingerprint !== m.author) return { conflict: true as const };
-      const previous = db.select().from(accounts).where(eq(accounts.fingerprint, m.author)).get();
+      if (o.owner !== undefined && current && current.fingerprint !== o.owner) return { conflict: true as const };
+      const fingerprint = o.owner ?? current?.fingerprint ?? `${APP_OWNER_PREFIX}${randomBytes(8).toString('hex')}`;
+      row.fingerprint = fingerprint;
+      const previous = db.select().from(accounts).where(eq(accounts.fingerprint, fingerprint)).get();
       const renewal = previous?.steamId === login.steamId;
       if (renewal) row.linkedAt = previous.linkedAt;
       db.transaction((tx) => {
-        tx.delete(accounts).where(eq(accounts.fingerprint, m.author)).run();
-        tx.insert(accounts).values(row).run();
-        // Eine Erneuerung desselben Steam-Accounts behält Spieler-Token und Kopplungszeitpunkt
-        if (!renewal) tx.delete(serverPlayers).where(eq(serverPlayers.fingerprint, m.author)).run();
+        // Eine Erneuerung desselben Steam-Accounts behält Zeile (Kennung), Spieler-Token und Kopplungszeitpunkt
+        if (renewal) tx.update(accounts).set(row).where(eq(accounts.fingerprint, fingerprint)).run();
+        else {
+          tx.delete(accounts).where(eq(accounts.fingerprint, fingerprint)).run();
+          tx.insert(accounts).values(row).run();
+          tx.delete(serverPlayers).where(eq(serverPlayers.fingerprint, fingerprint)).run();
+        }
       });
       servers.reselect();
-      stopListen(m.author);
+      stopListen(fingerprint);
       startListen(row);
-      return { conflict: false as const, previous };
+      return { conflict: false as const, previous, renewal };
     });
     if (result.conflict) {
       void unregister(row);
-      return reply(m.channelId, alreadyText(login.steamId));
+      return { code: 'conflict' };
     }
     if (result.previous) await unregister(result.previous);
-    log('rustplus', `${login.steamId} gekoppelt`);
-    await reply(
-      m.channelId,
-      `Gekoppelt: ${steamName} (SteamID ${login.steamId}), gültig bis ${formatDate(login.expiresAt)}`,
-    );
+    const id = idOf(row.fingerprint);
+    log('rustplus', `Account #${id ?? '?'} ${result.renewal ? 'erneuert' : 'gekoppelt'}`);
     await servers.importHistory(row);
     void devicesTick().catch(failed('Geräte'));
+    const account = setupAccounts().find((a) => a.id === id);
+    // während des Verlaufs entkoppelt: gilt trotzdem als gekoppelt gewesen, die Liste sagt den Stand
+    return account ? { code: 'linked', renewal: result.renewal, account } : { code: 'unavailable' };
   }
 
-  async function handleUnlink(m: ChatMessage): Promise<void> {
+  async function unlinkAccount(
+    id: number,
+  ): Promise<{ code: 'unlinked'; steamName: string; unregistered: boolean } | { code: 'not_found' }> {
     const account = await global(() => {
-      const found = db.select().from(accounts).where(eq(accounts.fingerprint, m.author)).get();
+      const found = accountRow(id)?.account;
       if (!found) return undefined;
       db.delete(accounts).where(eq(accounts.fingerprint, found.fingerprint)).run();
       servers.forget(found.fingerprint);
       stopListen(found.fingerprint);
       return found;
     });
-    if (!account) return reply(m.channelId, 'Du bist nicht gekoppelt.');
+    if (!account) return { code: 'not_found' };
     const unregistered = await unregister(account);
-    log('rustplus', `${account.steamId} entfernt`);
-    await reply(
-      m.channelId,
-      unregistered
-        ? 'Kopplung entfernt.'
-        : 'Kopplung entfernt (die Abmeldung bei Facepunch ist fehlgeschlagen, der Push-Empfang läuft dort bis zum Ablauf).',
-    );
+    log('rustplus', `Account #${id} entfernt`);
+    return { code: 'unlinked', steamName: account.steamName, unregistered };
   }
+
+  /** Nach einem Wechsel des aktiven Servers: Module neu aufsetzen (wie früher `!rust server use`) */
+  function switched(name: string): void {
+    log('app', `Server ${name} aktiv`);
+    team.switched();
+    events.switched();
+    infoTick().catch(failed('Info-Karte'));
+    teamTick().catch(failed('Team'));
+    playersTick().catch(failed('Spieler-Karte'));
+    devicesTick().catch(failed('Geräte'));
+    mapTick().catch(failed('Karte'));
+  }
+
+  const setup: AppSetup = {
+    accounts: setupAccounts,
+    servers: setupServers,
+    status: setupStatus,
+    link(input, o) {
+      const task = linkAccount(input, o);
+      linking.add(task);
+      void task.finally(() => linking.delete(task)).catch(() => {});
+      return task;
+    },
+    unlink: unlinkAccount,
+    setMain(id) {
+      const found = accountRow(id)?.account;
+      if (!found) return { code: 'not_found' };
+      if (!servers.setMain(found.fingerprint)) return { code: 'no_player' };
+      log('app', `Haupt-Account: Account #${id}`);
+      const account = setupAccounts().find((a) => a.id === id);
+      return account ? { code: 'main', account } : { code: 'not_found' };
+    },
+    useServer(id) {
+      const row = db.select().from(serverTable).where(eq(serverTable.id, id)).get();
+      const name = row && servers.select(row.relayId);
+      if (!row || name === undefined) return { code: 'not_found' };
+      switched(name);
+      return { code: 'active', server: { id: row.id, name } };
+    },
+  };
 
   async function handleAccounts(m: ChatMessage): Promise<void> {
     const rows = db.select().from(accounts).all();
     if (rows.length === 0) return reply(m.channelId, 'keine Kopplungen');
     const lines = rows.map((a) => {
       const until = a.status === 'active' ? `gültig bis ${formatDate(a.expiresAt)}` : 'abgelaufen';
-      return `${chat.memberName(a.fingerprint) ?? a.fingerprint}: ${a.steamName}, ${until}`;
+      // RCP-0057: über die App gekoppelte Accounts gehören keinem Mitglied
+      const owner = isAppOwner(a.fingerprint) ? 'über die App' : (chat.memberName(a.fingerprint) ?? a.fingerprint);
+      return `${owner}: ${a.steamName}, ${until}`;
     });
     await reply(m.channelId, lines.join('\n'));
   }
@@ -737,21 +941,8 @@ export function createApp(opts: AppOptions): App {
 
   async function handleServer(m: ChatMessage): Promise<void> {
     const words = m.content.trim().slice('!rust server'.length).trim().split(/\s+/).filter(Boolean);
-    if (words[0]?.toLowerCase() === 'use') {
-      if (!isStaff(m.author)) return reply(m.channelId, 'Den Server wechseln dürfen nur Admins und Moderatoren.');
-      const n = /^\d+$/.test(words[1] ?? '') ? Number(words[1]) : 0;
-      const name = servers.use(n);
-      if (!name) return reply(m.channelId, 'Server unbekannt. Die Nummern stehen in `!rust server`.');
-      log('app', `Server ${name} aktiv`);
-      team.switched();
-      events.switched();
-      infoTick().catch(failed('Info-Karte'));
-      teamTick().catch(failed('Team'));
-      playersTick().catch(failed('Spieler-Karte'));
-      devicesTick().catch(failed('Geräte'));
-      mapTick().catch(failed('Karte'));
-      return reply(m.channelId, `Server ${name} ist jetzt aktiv`);
-    }
+    // RCP-0057: den aktiven Server wählt ein Betreiber in der App
+    if (words[0]?.toLowerCase() === 'use') return reply(m.channelId, SETUP_IN_APP);
     const list = servers.list();
     if (list.length === 0) return reply(m.channelId, 'keine Server');
     await reply(m.channelId, list.map((s, i) => `${i + 1}. ${s.name}${s.active ? ' (aktiv)' : ''}`).join('\n'));
@@ -762,17 +953,6 @@ export function createApp(opts: AppOptions): App {
   async function handleDevices(m: ChatMessage): Promise<void> {
     const list = devices.list();
     await reply(m.channelId, list.length === 0 ? 'Keine Geräte gekoppelt.' : list.map(deviceLine).join('\n'));
-  }
-
-  async function handleMain(m: ChatMessage): Promise<void> {
-    if (!isStaff(m.author)) return reply(m.channelId, 'Den Haupt-Account setzen dürfen nur Admins und Moderatoren.');
-    const target = /<@([^>\s]+)>/.exec(m.content)?.[1];
-    if (!target) return reply(m.channelId, 'Aufruf: `!rust main @Mitglied`');
-    if (!servers.setMain(target)) {
-      return reply(m.channelId, 'keine Kopplung: das Mitglied hat keine aktive Kopplung für den aktiven Server.');
-    }
-    log('app', `Haupt-Account ${target}`);
-    await reply(m.channelId, `Haupt-Account: ${chat.memberName(target) ?? target}`);
   }
 
   async function handleAlarm(m: ChatMessage): Promise<void> {
@@ -918,12 +1098,13 @@ export function createApp(opts: AppOptions): App {
       return { ownChain: false, task: async () => reply(m.channelId, await gameTime.command()) };
     }
     if (HELP_COMMAND.test(text)) return { ownChain: false, task: () => handleHelp(m) };
-    if (LINK_COMMAND.test(text)) return { ownChain: true, task: () => handleLink(m) };
-    if (UNLINK_COMMAND.test(text)) return { ownChain: true, task: () => handleUnlink(m) };
+    // RCP-0057: Koppeln, Entkoppeln und den Haupt-Account wählen geschieht in der App durch einen Betreiber
+    if (LINK_COMMAND.test(text) || UNLINK_COMMAND.test(text) || MAIN_COMMAND.test(text)) {
+      return { ownChain: false, task: () => reply(m.channelId, SETUP_IN_APP) };
+    }
     if (ACCOUNTS_COMMAND.test(text)) return { ownChain: false, task: () => handleAccounts(m) };
     if (SETUP_COMMAND.test(text)) return { ownChain: false, task: () => handleSetup(m) };
     if (SERVER_COMMAND.test(text)) return { ownChain: false, task: () => handleServer(m) };
-    if (MAIN_COMMAND.test(text)) return { ownChain: false, task: () => handleMain(m) };
     if (ALARM_COMMAND.test(text)) return { ownChain: false, task: () => handleAlarm(m) };
     if (DEVICES_COMMAND.test(text)) return { ownChain: false, task: () => handleDevices(m) };
     // RCP-0056: Geräte verwalten geschieht in der App
@@ -954,7 +1135,10 @@ export function createApp(opts: AppOptions): App {
         },
       };
     }
-    if (m.dm && (/code=/i.test(text) || CODE_PATTERN.test(text))) return { ownChain: true, task: () => handleCode(m) };
+    // RCP-0057: ein Code per DM wird nicht mehr eingelöst
+    if (m.dm && (/code=/i.test(text) || CODE_PATTERN.test(text))) {
+      return { ownChain: false, task: () => reply(m.channelId, SETUP_IN_APP) };
+    }
     return undefined;
   }
 
@@ -996,23 +1180,27 @@ export function createApp(opts: AppOptions): App {
         eq(accounts.steamId, account.steamId),
         eq(accounts.expiresAt, account.expiresAt),
       );
+      // RCP-0057: über die App gekoppelte Accounts haben kein Mitglied; ihren Ablauf zeigt die App des Betreibers
+      const member = !isAppOwner(account.fingerprint);
       if (account.expiresAt <= t) {
         db.update(accounts).set({ status: 'expired' }).where(same).run();
         stopListen(account.fingerprint);
         servers.reselect();
-        log('rustplus', `Kopplung ${account.steamId} abgelaufen`);
-        messages.push(() =>
-          sendDm(
-            account.fingerprint,
-            `Deine Rust+-Kopplung (${account.steamName}) ist abgelaufen. Mit \`!rust link\` koppelst du neu.`,
-          ).catch(failed('Ablauf-DM')),
-        );
-      } else if (account.expiresAt - t <= REMINDER_MS && !account.reminded && !opts.withoutChat) {
+        log('rustplus', `Kopplung Account #${idOf(account.fingerprint) ?? '?'} abgelaufen`);
+        if (member) {
+          messages.push(() =>
+            sendDm(
+              account.fingerprint,
+              `Deine Rust+-Kopplung (${account.steamName}) ist abgelaufen. Neu koppeln geschieht jetzt in der App durch einen Betreiber des Companion-Servers.`,
+            ).catch(failed('Ablauf-DM')),
+          );
+        }
+      } else if (member && account.expiresAt - t <= REMINDER_MS && !account.reminded && !opts.withoutChat) {
         messages.push(async () => {
           try {
             await sendDm(
               account.fingerprint,
-              `Deine Rust+-Kopplung (${account.steamName}) läuft am ${formatDate(account.expiresAt)} ab. Zum Erneuern:\n${linkInstructions()}`,
+              `Deine Rust+-Kopplung (${account.steamName}) läuft am ${formatDate(account.expiresAt)} ab. Erneuern geschieht jetzt in der App: ein Betreiber des Companion-Servers koppelt den Account dort neu (Einstellungen, Companion-Server, Server einrichten).`,
             );
             db.update(accounts).set({ reminded: true }).where(same).run();
           } catch (e) {
@@ -1035,6 +1223,7 @@ export function createApp(opts: AppOptions): App {
 
   return {
     tracker,
+    setup,
     team: appTeam,
     async start() {
       startedAt = now();
@@ -1065,7 +1254,7 @@ export function createApp(opts: AppOptions): App {
       // Laufende Kopplungen höchstens 5 s abwarten, bevor `main` die Datenbank schließt
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([
-        Promise.all([...chains.values(), battlemetrics.settled()]),
+        Promise.all([...chains.values(), ...linking, battlemetrics.settled()]),
         new Promise((resolve) => {
           timer = setTimeout(resolve, STOP_WAIT_MS);
         }),

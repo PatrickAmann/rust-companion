@@ -12,13 +12,15 @@
 // - Dieses Modul loggt nichts; die API loggt nur Nummern.
 // - Gelöschte und überschriebene Werte nullt SQLite (`secure_delete`, für die Verbindung des Dienstes gesetzt), danach
 //   wird das WAL geleert (`scrub`).
-// - Codes früherer Wipes löscht `purge` sofort, sobald der Besitzer einen anderen Wipe meldet (je Besitzer, wie in
-//   RCP-0054: eine falsche Kennung trifft nur eigene Daten); Basen früherer Wipes (Name, Notiz) nach 30 Tagen.
+// - Codes früherer Wipes löscht `reported` erst, wenn der Besitzer dieselbe neue, vollständige Kennung mit größerer
+//   Wipe-Zeit zweimal über die Basen gemeldet hat, mindestens 60 s auseinander (Nacharbeit RCP-0055; je Besitzer,
+//   Dritte lösen nichts aus, die Karte auch nicht); Basen früherer Wipes (Name, Notiz) nach 30 Tagen.
+// - Passt der Schlüssel nicht zu den gespeicherten Codes (Probe beim Start), sind Codes weder lesbar noch anlegbar.
 import { and, asc, desc, eq, inArray, lte, ne, notInArray, sql } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
 import { apiBaseCodes, apiBaseCodeViews, apiBases, apiMapWipes } from '@rust-companion/core/db/schema.js';
 import { openCode, sealCode } from './codekey.js';
-import { clean, type MapAccess, type SharedMap } from './mapitems.js';
+import { clean, wipeParts, type MapAccess, type SharedMap } from './mapitems.js';
 
 const DAY = 24 * 3_600_000;
 
@@ -39,8 +41,10 @@ export const BASE_LIMITS = {
   /** gemerkte Abrufe je Code */
   viewsPerCode: 20,
 };
-/** Basen früherer Wipes (je Besitzer) werden so lange nach dessen Wechsel gelöscht; ihre Codes sofort */
+/** Basen früherer Wipes (je Besitzer) werden so lange nach dessen Wechsel gelöscht; ihre Codes nach Bestätigung */
 export const BASE_OLD_WIPE_MS = 30 * DAY;
+/** Zwei Meldungen derselben neuen Kennung über die Basen müssen so weit auseinander liegen (wie `WIPE_CONFIRM_MS` der App) */
+export const WIPE_CONFIRM_MS = 60_000;
 
 export type BaseRow = typeof apiBases.$inferSelect;
 /** Ein Code ohne seinen Geheimtext */
@@ -138,10 +142,15 @@ export function parseCodeFields(
 }
 
 export interface SharedBases {
-  /** Lassen sich Codes lesen und anlegen (Schlüssel geladen)? */
+  /** Lassen sich Codes lesen und anlegen (Schlüssel geladen und passend)? */
   codesReadable(): boolean;
-  /** Löscht sofort die Codes früherer Wipes dieses Besitzers auf diesem Server (nach jeder Wipe-Meldung) */
-  purge(userId: number, relayId: string): number;
+  /** `none`: kein Schlüssel; `mismatch`: der Schlüssel öffnet die gespeicherten Codes nicht */
+  keyState(): 'ok' | 'none' | 'mismatch';
+  /**
+   * Meldung einer Kennung über die Basen (nach `SharedMap.seen`): zählt für die Bestätigung des Wipes und löscht, wenn
+   * bestätigt, die Codes der Basen dieses Besitzers mit kleinerer Wipe-Zeit. Liefert die Zahl gelöschter Codes.
+   */
+  reported(userId: number, relayId: string, wipe: string): number;
   /** Basen früherer Wipes (je Besitzer, nach 30 Tagen) und Basen lange nicht gesehener Nutzer; höchstens stündlich */
   cleanup(force?: boolean): number;
   /** Alle sichtbaren Basen auf diesem Server und Wipe, älteste zuerst */
@@ -178,13 +187,24 @@ export function createSharedBases(opts: {
   key: Buffer | undefined;
   now?: () => number;
 }): SharedBases {
-  const { db, map, key } = opts;
+  const { db, map } = opts;
   const now = opts.now ?? Date.now;
   let cleaned = -Infinity;
   let scrubPending = false;
   // gelöschte und überschriebene Seiten nullt SQLite: gilt für die ganze Verbindung des Dienstes (kleine Kosten beim
   // Schreiben), damit auch Löschungen über Fremdschlüssel (Basis samt Codes) und `user block` erfasst sind
   db.$client.pragma('secure_delete = ON');
+  // ein ersetzter Schlüssel: einen gespeicherten Code probeweise öffnen; scheitert das, gilt kein Schlüssel (kein
+  // Gemisch aus alten, unlesbaren und neuen Codes)
+  const sample = opts.key
+    ? db
+        .select({ id: apiBaseCodes.id, baseId: apiBaseCodes.baseId, secret: apiBaseCodes.secret })
+        .from(apiBaseCodes)
+        .limit(1)
+        .get()
+    : undefined;
+  const mismatch = !!opts.key && !!sample && !probeKey(opts.key, sample);
+  const key = mismatch ? undefined : opts.key;
 
   /** Leert das WAL ohne zu warten; hält eine andere Verbindung es fest, versucht es der nächste Aufruf wieder */
   function scrub(): void {
@@ -233,17 +253,23 @@ export function createSharedBases(opts: {
           .where(inArray(apiBaseCodes.baseId, baseIds))
           .orderBy(asc(apiBaseCodes.id))
           .all();
-  /** Letzter Abruf je Code durch jemanden aus der eigenen Sicht (sonst bleibt er offen: kein Orakel) */
-  function lastViews(a: MapAccess, codeIds: number[]): Map<number, { userId: number; at: number }> {
+  /**
+   * Letzter Abruf je Code: für Codes eigener Basen jeder Abruf (auch von Nutzern, die der Besitzer nicht mehr sieht),
+   * sonst nur durch jemanden aus der eigenen Sicht (kein Orakel). `own`: IDs der Codes an eigenen Basen.
+   */
+  function lastViews(a: MapAccess, codeIds: number[], own: Set<number>): Map<number, { userId: number; at: number }> {
     const out = new Map<number, { userId: number; at: number }>();
     if (codeIds.length === 0) return out;
     const rows = db
       .select()
       .from(apiBaseCodeViews)
-      .where(and(inArray(apiBaseCodeViews.codeId, codeIds), inArray(apiBaseCodeViews.userId, [...a.visible])))
+      .where(inArray(apiBaseCodeViews.codeId, codeIds))
       .orderBy(desc(apiBaseCodeViews.at), desc(apiBaseCodeViews.id))
       .all();
-    for (const r of rows) if (!out.has(r.codeId)) out.set(r.codeId, { userId: r.userId, at: r.at });
+    for (const r of rows) {
+      if (out.has(r.codeId) || (!own.has(r.codeId) && !a.visible.has(r.userId))) continue;
+      out.set(r.codeId, { userId: r.userId, at: r.at });
+    }
     return out;
   }
   const markerOf = (a: MapAccess, wipe: string, id: number | null): number | null => {
@@ -253,9 +279,11 @@ export function createSharedBases(opts: {
   };
   function listed(a: MapAccess, wipe: string, rows: BaseRow[]): ListedBase[] {
     const codes = codesOf(rows.map((r) => r.id));
+    const mine = new Set(rows.filter((r) => r.ownerId === a.userId).map((r) => r.id));
     const views = lastViews(
       a,
       codes.map((c) => c.id),
+      new Set(codes.filter((c) => mine.has(c.baseId)).map((c) => c.id)),
     );
     return rows.map((row) => ({
       row,
@@ -305,6 +333,23 @@ export function createSharedBases(opts: {
       .from(apiBaseCodes)
       .where(and(eq(apiBaseCodes.id, codeId), eq(apiBaseCodes.baseId, baseId)))
       .get();
+  /**
+   * Codes der Basen dieses Besitzers mit kleinerer Wipe-Zeit als seine gemerkte Kennung, wenn diese bestätigt ist:
+   * vollständig, zweimal über die Basen gemeldet, mindestens `WIPE_CONFIRM_MS` auseinander
+   */
+  function purgeConfirmed(w: typeof apiMapWipes.$inferSelect): number {
+    const next = wipeParts(w.wipe);
+    if (!next?.complete || w.basesFirst === null || now() - w.basesFirst < WIPE_CONFIRM_MS) return 0;
+    const old = db
+      .select({ id: apiBases.id, wipe: apiBases.wipe })
+      .from(apiBases)
+      .where(and(eq(apiBases.ownerId, w.userId), eq(apiBases.relayId, w.relayId), ne(apiBases.wipe, w.wipe)))
+      .all()
+      .filter((b) => (wipeParts(b.wipe)?.wipeAt ?? 0) < next.wipeAt)
+      .map((b) => b.id);
+    if (old.length === 0) return 0;
+    return db.delete(apiBaseCodes).where(inArray(apiBaseCodes.baseId, old)).run().changes;
+  }
   /** Schreibt den Geheimtext eines Codes (einzige Stelle, die verschlüsselt) */
   function writeCode(codeId: number, baseId: number, code: string): void {
     db.update(apiBaseCodes)
@@ -315,21 +360,21 @@ export function createSharedBases(opts: {
 
   return {
     codesReadable: () => key !== undefined,
+    keyState: () => (mismatch ? 'mismatch' : key ? 'ok' : 'none'),
 
-    purge(userId, relayId) {
-      const w = latest(relayId, [userId]).get(userId);
-      if (w === undefined) return 0;
-      const old = db
-        .select({ id: apiBases.id })
-        .from(apiBases)
-        .where(and(eq(apiBases.ownerId, userId), eq(apiBases.relayId, relayId), ne(apiBases.wipe, w)))
-        .all()
-        .map((b) => b.id);
-      if (old.length === 0) {
+    reported(userId, relayId, wipe) {
+      const row = db
+        .select()
+        .from(apiMapWipes)
+        .where(and(eq(apiMapWipes.userId, userId), eq(apiMapWipes.relayId, relayId)))
+        .get();
+      if (!row || row.wipe !== wipe) return 0;
+      if (row.basesFirst === null) {
+        db.update(apiMapWipes).set({ basesFirst: now() }).where(eq(apiMapWipes.id, row.id)).run();
         if (scrubPending) scrub();
         return 0;
       }
-      const n = db.delete(apiBaseCodes).where(inArray(apiBaseCodes.baseId, old)).run().changes;
+      const n = purgeConfirmed(row);
       if (n > 0 || scrubPending) scrub();
       return n;
     },
@@ -360,16 +405,8 @@ export function createSharedBases(opts: {
           .where(and(eq(apiBases.ownerId, p.ownerId), eq(apiBases.relayId, p.relayId)))
           .run().changes;
       }
-      // Codes früherer Wipes, falls ein `purge` ausfiel
-      for (const w of db.select().from(apiMapWipes).all()) {
-        const old = db
-          .select({ id: apiBases.id })
-          .from(apiBases)
-          .where(and(eq(apiBases.ownerId, w.userId), eq(apiBases.relayId, w.relayId), ne(apiBases.wipe, w.wipe)))
-          .all()
-          .map((b) => b.id);
-        if (old.length > 0) db.delete(apiBaseCodes).where(inArray(apiBaseCodes.baseId, old)).run();
-      }
+      // Codes früherer Wipes (bestätigt), falls ein Löschen nach der Meldung ausfiel
+      for (const w of db.select().from(apiMapWipes).all()) purgeConfirmed(w);
       scrub();
       return removed;
     },
@@ -396,6 +433,11 @@ export function createSharedBases(opts: {
     visibleBase,
 
     create(a, wipe, fields) {
+      // Nacharbeit RCP-0055: nur im zuletzt gemeldeten Wipe (eine ältere Kennung legt nichts Unsichtbares an)
+      const w = latest(a.relayId, [a.userId]).get(a.userId);
+      if (w !== undefined && w !== wipe) {
+        return { code: 'bad_request', text: 'Basen lassen sich nur im zuletzt gemeldeten Wipe anlegen' };
+      }
       if (!markerOk(a, wipe, fields.markerId)) return { code: 'bad_request', text: 'Den Marker gibt es nicht (mehr)' };
       if (
         count(and(eq(apiBases.ownerId, a.userId), eq(apiBases.relayId, a.relayId), eq(apiBases.wipe, wipe))) >=
@@ -524,7 +566,7 @@ export function createSharedBases(opts: {
       const found = guard(a, wipe, baseId);
       if ('code' in found) return found;
       if (!found.codes.some((c) => c.id === codeId)) return { code: 'not_found' };
-      if (!key) return { code: 'codes_unavailable', why: 'missing' };
+      if (!key) return { code: 'codes_unavailable', why: mismatch ? 'unreadable' : 'missing' };
       if (granted && !granted()) return undefined;
       const row = db
         .select({ secret: apiBaseCodes.secret })
@@ -593,4 +635,9 @@ export function checkpointNow(db: Db): boolean {
   } catch {
     return false;
   }
+}
+
+/** Öffnet einen gespeicherten Code probeweise (Wert wird sofort verworfen) */
+function probeKey(key: Buffer, row: { id: number; baseId: number; secret: Buffer }): boolean {
+  return openCode(key, row.id, row.baseId, row.secret) !== undefined;
 }
