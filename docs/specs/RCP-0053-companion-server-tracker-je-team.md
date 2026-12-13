@@ -1,7 +1,8 @@
 ---
 id: RCP-0053
 title: Companion-Server, getrackte Spieler je Team
-status: draft
+status: active
+started: 2026-12-13
 type: feature
 priority: 1
 depends_on: [RCP-0051, RCP-0052]
