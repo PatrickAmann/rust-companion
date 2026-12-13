@@ -36,7 +36,7 @@ import {
   type BmPlayerStatus,
 } from '../packages/core/src/battlemetrics/ports.js';
 import { openDb, type Db } from '../packages/core/src/db/index.js';
-import { bmServers, bmTracked, rustState, servers } from '../packages/core/src/db/schema.js';
+import { accounts, bmServers, bmTracked, rustState, serverPlayers, servers } from '../packages/core/src/db/schema.js';
 import { NullChat } from '../apps/bot/src/null-chat.js';
 
 const T0 = Date.parse('2026-12-12T12:00:00Z');
@@ -943,6 +943,21 @@ describe('RCP-0051 D: echte App-Umsetzung gegen den echten Server', () => {
     db.insert(servers).values({ relayId: 'relay-1', name: 'Mein Rust-Server' }).run();
     db.insert(rustState).values({ key: 'activeServer', value: 'relay-1' }).run();
     db.insert(bmServers).values({ relayId: 'relay-1', bmId: '32425690', name: 'Probe-Server BM' }).run();
+    // RCP-0053: Token der Kommandozeile handeln als Nutzer des Haupt-Accounts (gekoppelter Rust+-Account)
+    db.insert(accounts)
+      .values({
+        fingerprint: 'aa:01',
+        steamId: '76561198000000001',
+        steamName: 'Ich',
+        token: 'geheim',
+        expiresAt: Date.now() + 86_400_000,
+        push: {},
+        linkedAt: 0,
+      })
+      .run();
+    db.insert(serverPlayers)
+      .values({ fingerprint: 'aa:01', relayId: 'relay-1', playerId: '76561198000000001', playerToken: '-1' })
+      .run();
     const bm = new ServerBm();
     const time = { t: Date.now() };
     const never = () => {

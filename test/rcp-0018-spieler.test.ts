@@ -4,6 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { mapAsApp, trackAsApp } from './helpers/tracker.js';
 import { createApp } from '../packages/core/src/app.js';
 import type { ChatMessage } from '../packages/core/src/chat.js';
 import { openDb } from '../packages/core/src/db/index.js';
@@ -310,6 +311,7 @@ async function boot(o: BootOpts = {}) {
   const push = new FakePush();
   const relay = new FakeRelay();
   if (o.noAutoConnect) relay.autoConnect = false;
+  const db = openDb(file);
   const app = createApp({
     chat,
     version: '1.0.0',
@@ -317,7 +319,7 @@ async function boot(o: BootOpts = {}) {
     log: (line: string) => {
       o.logs?.push(line);
     },
-    db: openDb(file),
+    db,
     auth: new FakeAuth(),
     push,
     relay,
@@ -325,7 +327,7 @@ async function boot(o: BootOpts = {}) {
     ...(o.timeZone ? { timeZone: o.timeZone } : {}),
   } as never) as InfoApp;
   await app.start();
-  return { chat, push, relay, app, time, file, bm: o.bm };
+  return { chat, push, relay, app, time, file, bm: o.bm, db };
 }
 type Env = Awaited<ReturnType<typeof boot>>;
 
@@ -388,7 +390,7 @@ const lines = (c: Card) => (c.fields ?? []).flatMap((f) => f.value.split('\n'));
 
 const UTC = { timeZone: 'UTC' };
 
-/** Pairing, Zuordnung `!rust bm`, erster Abruf mit drei Spielern; Uhr danach bei T0 + 10 s (10:00 UTC) */
+/** Pairing, Zuordnung (RCP-0053: wie die App), erster Abruf mit drei Spielern; Uhr danach bei T0 + 10 s (10:00 UTC) */
 async function ready(o: BootOpts = {}, players: (t: number) => BmOnlinePlayer[] = BASE) {
   const bm = o.bm ?? new FakeBm();
   const env = await boot({ ...UTC, caps: CARDS, ...o, bm });
@@ -396,7 +398,7 @@ async function ready(o: BootOpts = {}, players: (t: number) => BmOnlinePlayer[] 
   env.time.t = T0 + 10 * SEC;
   bm.searchResults = [{ id: BMID, name: BMNAME, players: 0, maxPlayers: 200 }];
   bm.players = players(env.time.t);
-  env.chat.say(`!rust bm ${BMID}`, ADMIN, false, CH);
+  await mapAsApp(env.app, SRV1.id, BMID);
   await settle();
   await poll(env);
   return env;
@@ -483,9 +485,9 @@ describe('RCP-0018-spieler getrackte Spieler', () => {
   it('[AK getrackt] getrackte Spieler tragen „(getrackt: <Gruppe>)“, mehrere Gruppen durch Komma', async () => {
     const env = await ready();
     // Liste von !rust players: 1 Anna, 2 Bernd, 3 Anton
-    env.chat.say('!rust track 2 Raid', ADMIN, false, CH);
+    await trackAsApp(env.db, env.app, '2 Raid');
     await settle();
-    env.chat.say('!rust track 2 Freunde', ADMIN, false, CH);
+    await trackAsApp(env.db, env.app, '2 Freunde');
     await settle();
     await ptick(env);
     const ls = lines(cardOf(spieler(env)[0]!));
@@ -494,7 +496,7 @@ describe('RCP-0018-spieler getrackte Spieler', () => {
 
   it('[AK getrackt, Textmodus] Markierung auch im Text', async () => {
     const env = await ready({ caps: ['alarms'] });
-    env.chat.say('!rust track 1 Raid', ADMIN, false, CH);
+    await trackAsApp(env.db, env.app, '1 Raid');
     await settle();
     await ptick(env);
     const ls = spieler(env)[0]!.content.split('\n');
@@ -793,7 +795,7 @@ describe('RCP-0018-spieler Neustart, Kanalwechsel, gelöschte Nachricht', () => 
 describe('RCP-0018-spieler Neutralisierung, Gleichzeitigkeit', () => {
   it('[AK Neutralisierung] Namen und Gruppen ohne wirksame Erwähnung, eine Zeile je Spieler', async () => {
     const env = await ready({}, (t) => [pl(t, '1001', 'Evil <@aa:01>\nZweite Zeile', 90), pl(t, '1002', 'Bob', 10)]);
-    env.chat.say('!rust track 1 "Grp <@bb:02>"', ADMIN, false, CH);
+    await trackAsApp(env.db, env.app, '1 "Grp <@bb:02>"');
     await settle();
     await ptick(env);
     const card = cardOf(spieler(env)[0]!);
@@ -820,7 +822,7 @@ describe('RCP-0018-spieler Neutralisierung, Gleichzeitigkeit', () => {
     bm.searchResults = [{ id: BMID, name: BMNAME, players: 0, maxPlayers: 200 }];
     bm.players = BASE(env.time.t);
     env.chat.sendDelay = 30;
-    env.chat.say(`!rust bm ${BMID}`, ADMIN, false, CH);
+    void mapAsApp(env.app, SRV1.id, BMID);
     await Promise.all([env.app.bmPoll(), env.app.playersTick(), env.app.playersTick()]);
     await sleep(150);
     await settle();

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createAlarms } from '../packages/core/src/alarms.js';
+import { trackAsApp } from './helpers/tracker.js';
 import { createApp } from '../packages/core/src/app.js';
 import type { ChatMessage } from '../packages/core/src/chat.js';
 import { openDb } from '../packages/core/src/db/index.js';
@@ -267,19 +268,20 @@ async function boot(o: BootOpts = {}) {
   relay.teams['relay-2'] = TEAM_ALL;
   const bm = o.bm ?? new FakeBm();
   const logs: string[] = [];
+  const db = openDb(file);
   const app = createApp({
     chat,
     version: '1.0.0',
     now: () => time.t,
     log: (l: string) => logs.push(l),
-    db: openDb(file),
+    db,
     auth,
     push,
     relay,
     ...(o.noBm ? {} : { bm }),
   } as never) as BmApp;
   await app.start();
-  return { chat, auth, push, relay, bm, app, time, file, logs };
+  return { chat, auth, push, relay, bm, app, time, file, logs, db };
 }
 type Env = Awaited<ReturnType<typeof boot>>;
 
@@ -308,17 +310,12 @@ async function pairing(env: Env, servers = [SRV1]) {
   await settle();
 }
 
-async function cmd(env: Env, text: string, author = ALICE, channel = CH) {
-  const before = env.chat.to(channel).length;
-  env.chat.say(text, author, false, channel);
-  await vi.waitFor(() => expect(env.chat.to(channel).length).toBeGreaterThan(before));
-  await settle();
-  return env.chat.to(channel).slice(before).join('\n');
-}
-
-/** `!rust track <ref>`; die Antwort muss „getrackt“ melden (Vorbedingung der Tests) */
+/**
+ * Trackt wie früher `!rust track <ref>` (RCP-0053: über die Trackerliste des Haupt-Accounts wie die App); die Antwort
+ * muss „getrackt“ melden (Vorbedingung der Tests)
+ */
 async function track(env: Env, ref: string) {
-  const r = await cmd(env, `!rust track ${ref}`);
+  const r = await trackAsApp(env.db, env.app, ref);
   expect(r).toContain('getrackt');
   expect(r).not.toContain('nicht gefunden');
   expect(r).not.toContain('mehrdeutig');

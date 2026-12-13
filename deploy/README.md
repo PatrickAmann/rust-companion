@@ -111,6 +111,7 @@ Run the installer again (`install.sh` or `install.sh --version <x.y.z>`). It rep
 | `RC_API_LISTEN`        | `<host>:<port>` for the companion server API, e.g. `127.0.0.1:8787` (optional, default: no listen)                                                                       |
 | `RC_API_PUBLIC_URL`    | public address of the API behind the reverse proxy, e.g. `https://companion.example.org` (only with `RC_API_LISTEN`; with `RC_API_JOIN_CODE` enables sign-in with Steam) |
 | `RC_API_JOIN_CODE`     | join code new Steam accounts need once, 8 to 128 printable characters (secret; only with `RC_API_LISTEN`)                                                                |
+| `RC_STEAM_KEY`         | Steam Web API key of the operator, 20 to 64 letters and digits (secret; optional, only with `RC_API_LISTEN`): resolves SteamIDs and profile URLs for all members         |
 | `RC_API_TEAM_KEY_FILE` | absolute path of the team key file instead of `<RC_DATA_DIR>/team.key` (optional, only with sign-in with Steam; the directory must exist)                                |
 
 At least one of `RC_PISCORD_URL` and `RC_API_LISTEN` is required; with neither, the service exits with code 2 (it would have nothing to do).
@@ -138,7 +139,7 @@ The bot does not create channels. Create channels in Piscord (e.g. `rust-info`, 
 
 ## Companion server API (optional)
 
-With `RC_API_LISTEN` the service serves a JSON API for the desktop app: the tracked players (the same list as `!rust tracked`), their online/offline history, and tracking, untracking and regrouping. Without the variable nothing listens, exactly as before. The service records the history of tracked players on every successful Battlemetrics poll (every 60 s, needs `RC_BM_TOKEN`), whether or not the API is on; it keeps 90 days.
+With `RC_API_LISTEN` the service serves a JSON API for the desktop app: the tracked players (the same list as `!rust tracked`), their online/offline history, and tracking, untracking and regrouping. Without the variable nothing listens, exactly as before. The service records the history of tracked players on every successful Battlemetrics poll (each server once a minute, needs `RC_BM_TOKEN`), whether or not the API is on; it keeps 90 days.
 
 - Listen on loopback only (`127.0.0.1:<port>` or `[::1]:<port>`) and put a reverse proxy in front that does TLS. The service speaks plain HTTP and never redirects; there is no CORS (the app calls it from its main process, not from a browser).
 - Every request needs `Authorization: Bearer <device token>` (except the sign-in with Steam, when it is on). Missing, wrong and revoked tokens get the same `401`.
@@ -148,7 +149,17 @@ With `RC_API_LISTEN` the service serves a JSON API for the desktop app: the trac
 
 Endpoints (all under `/api/v1`, JSON): `GET /info`, `GET /tracker`, `GET /tracker/<bmPlayerId>/history?from=<ms>`, `POST /tracker` (`{"ref": "<BM ID, BM URL or name>", "group": "<optional>"}`; a plain number is always a Battlemetrics player ID), `DELETE /tracker/<bmPlayerId>`, `PATCH /tracker/<bmPlayerId>` (`{"group": "<name or empty>"}`). The exact response shapes are in `docs/specs/RCP-0051-companion-server-tracker.md`. With sign-in with Steam (below) also `GET /auth` and `POST /auth/token` (no device token needed, like the pages under `/auth/` outside `/api/v1`), `GET /me`, `DELETE /me/devices/<id>`, `GET /team?relay=<id>` and `PUT /team`; shapes in `docs/specs/RCP-0052-companion-server-login-team.md`.
 
-Linking Rust+ accounts (`!rust link`) and assigning the Battlemetrics server (`!rust bm`) still happen in Piscord only. A server that never was connected to Piscord therefore has no active Rust server yet; it runs and the API answers, and `GET /api/v1/info` lists what is missing (`missing`: `rustServer`, `battlemetrics`, `bmServer`).
+### Tracked players per team (since RCP-0053)
+
+There is one tracker list, kept by the companion server. Every entry belongs to a member (Steam account) and a Rust server; members see their own entries and those of their current team members (mutual team reports, see sign-in below). The desktop app tracks, untracks, regroups, renames and removes groups, searches and sets the Battlemetrics server of a Rust server, and resolves SteamIDs and Steam profile URLs (with `RC_STEAM_KEY`). The service polls every Battlemetrics server that has entries, at most once a minute each and at most 30 servers, spread over the minute; one `RC_BM_TOKEN` serves everyone. The SteamID a member enters for resolving goes to the service and Steam only; it is neither stored nor logged. Searches are limited to 10 per minute per member.
+
+**What changes in Piscord:** Piscord only displays. `!rust track`, `!rust untrack` and `!rust bm` now answer with a fixed sentence that this happens in the app. `!rust tracked`, `!rust players`, login/logout messages in the `events` channel, the "Spieler online" card and the raid alarm lines show what the Steam account of the main Rust+ account sees on the active server: its own entries and those of its team members (marked `von <name>`). Without `RC_API_LISTEN` nothing can be tracked any more; `!rust tracked` says so when there are no entries. Device tokens from `token add` act as the main account on the active server. The main account counts as an admitted member without the join code.
+
+**Upgrade note:** the existing tracker list (from before this version) is taken over by the main Rust+ account and the active server as soon as both are known (log line `bm: <n> Einträge der bisherigen Liste übernommen …`). Until then the entries are invisible but kept. Make sure the main account (`!rust main`) and the active server (`!rust server use`) are the ones the list belongs to before updating.
+
+Endpoints added by RCP-0053 (shapes in `docs/specs/RCP-0053-companion-server-tracker-je-team.md`): `relay` on all tracker endpoints, `PATCH`/`DELETE /tracker/groups/<key>`, `POST /tracker/resolve`, `GET`/`PUT /servers/<relay>/bm`, `GET /servers/<relay>/bm/search`, `GET /servers/<relay>/players`. New network target with `RC_STEAM_KEY`: `api.steampowered.com` (one or two requests per resolve, no redirects).
+
+Linking Rust+ accounts (`!rust link`) still happens in Piscord only; the Battlemetrics server is assigned automatically by name or from the app. A server that never was connected to Piscord therefore has no active Rust server yet; it runs and the API answers, and `GET /api/v1/info` lists what is missing (`missing`: `rustServer`, `battlemetrics`, `bmServer`).
 
 ### Device tokens
 

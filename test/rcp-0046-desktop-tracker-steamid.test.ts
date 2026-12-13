@@ -442,8 +442,10 @@ describe('RCP-0046 Battlemetrics-API (Kern, additiv)', () => {
     expect(ports).toMatch(/matchSteamId\?\(/);
     expect(ports).toMatch(/searchPlayers\?\(/);
     for (const f of ['packages/core/src/bm.ts', 'packages/core/src/app.ts', 'apps/bot/src/main.ts']) {
-      expect(read(f)).not.toMatch(/matchSteamId|searchPlayers/);
+      expect(read(f)).not.toMatch(/matchSteamId/);
     }
+    // RCP-0053: die Namenssuche des Companion-Servers nutzt `searchPlayers` (Kandidaten), nur im Kern-Modul
+    for (const f of ['packages/core/src/app.ts', 'apps/bot/src/main.ts']) expect(read(f)).not.toMatch(/searchPlayers/);
   });
 });
 

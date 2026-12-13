@@ -1,4 +1,5 @@
 import { parsePublicUrl, type PublicUrl } from './login.js';
+import { STEAM_KEY_RE } from './steamweb.js';
 
 export interface Config {
   /** WebSocket-Adresse von Piscord; ohne sie läuft der Server ohne Chat (RCP-0051) */
@@ -7,6 +8,11 @@ export interface Config {
   botCode?: string;
   /** Battlemetrics-API-Token; ohne ihn ist das Modul aus */
   bmToken?: string;
+  /**
+   * Steam-Web-API-Schlüssel des Betreibers (`RC_STEAM_KEY`, RCP-0053, nur mit `RC_API_LISTEN`): Auflösen von SteamIDs
+   * und Profiladressen für alle Nutzer. Geheimnis: nie im Log, nie in einer Fehlermeldung.
+   */
+  steamKey?: string;
   /** Adresse der API des Servers (`RC_API_LISTEN`, RCP-0051); ohne sie lauscht der Bot auf nichts */
   apiListen?: { host: string; port: number };
   /**
@@ -77,6 +83,14 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       `RC_API_TEAM_KEY_FILE muss ein absoluter Dateipfad sein und gilt nur mit RC_API_LISTEN, ist aber "${teamKeyFile}"`,
     );
   }
+  const steamKey = env.RC_STEAM_KEY?.trim() || undefined;
+  if (steamKey !== undefined && !apiListen) throw new ConfigError('RC_STEAM_KEY gilt nur mit RC_API_LISTEN');
+  // Inhalt des Schlüssels nie in der Meldung
+  if (steamKey !== undefined && !STEAM_KEY_RE.test(steamKey)) {
+    throw new ConfigError(
+      'RC_STEAM_KEY muss 20 bis 64 Buchstaben und Ziffern haben (der Wert steht hier bewusst nicht)',
+    );
+  }
   const login = publicUrl && joinCode ? { publicUrl, joinCode, ...(teamKeyFile && { teamKeyFile }) } : undefined;
   const loginMissing =
     login || (!publicUrl && !joinCode) ? undefined : publicUrl ? 'RC_API_JOIN_CODE' : 'RC_API_PUBLIC_URL';
@@ -85,6 +99,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     dataDir,
     botCode: env.RC_BOT_CODE?.trim() || undefined,
     bmToken: env.RC_BM_TOKEN?.trim() || undefined,
+    ...(steamKey && { steamKey }),
     ...(apiListen && { apiListen }),
     ...(login && { login }),
     ...(loginMissing && { loginMissing }),

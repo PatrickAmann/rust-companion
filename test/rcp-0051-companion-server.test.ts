@@ -8,10 +8,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApiServer, type ApiLimits } from '../apps/bot/src/api.js';
+import { trackAsApp } from './helpers/tracker.js';
 import { ConfigError, loadConfig, parseListen } from '../apps/bot/src/config.js';
 import { NullChat } from '../apps/bot/src/null-chat.js';
 import { createTokenStore, runTokenCli, type TokenStore } from '../apps/bot/src/tokens.js';
-import { createApp } from '../packages/core/src/app.js';
+import { createApp, TRACK_IN_APP } from '../packages/core/src/app.js';
 import {
   BattlemetricsError,
   type Battlemetrics,
@@ -250,11 +251,11 @@ describe('RCP-0051 A: der Bot zeichnet den Verlauf auf', () => {
     const { bm, time, app, chat } = env;
     bm.players = [online('1001', 'Alpha', 30, time.t), online('1002', 'Albert', 10, time.t)];
     await app.bmPoll();
-    // im Chat ist eine kleine Zahl eine Listennummer
-    expect(await chat.say('!rust track 2 Nachbarn')).toBe('getrackt: Albert (Gruppe Nachbarn)');
-    expect(await chat.say('!rust track "Alpha"')).toBe('getrackt: Alpha (Gruppe Allgemein)');
-    expect(await chat.say('!rust track 2 Nachbarn')).toBe('schon getrackt: Albert (Nachbarn)');
-    expect(await chat.say('!rust track Al')).toBe('mehrdeutig: 1. Alpha, 2. Albert');
+    // RCP-0053: Piscord trackt nicht mehr; Einträge entstehen in der App (hier wie die App über den Kern)
+    expect(await chat.say('!rust track 2 Nachbarn')).toBe(TRACK_IN_APP);
+    expect(await trackAsApp(env.db, app, '2 Nachbarn')).toBe('getrackt: Albert (Gruppe Nachbarn)');
+    expect(await trackAsApp(env.db, app, '"Alpha"')).toBe('getrackt: Alpha (Gruppe Allgemein)');
+    expect(await trackAsApp(env.db, app, '2 Nachbarn')).toBe('schon getrackt: Albert (Nachbarn)');
     // über die API ist eine Zahl immer eine BM-ID
     bm.statuses['2'] = { id: '2', name: 'Zwei', online: false, lastSeen: T0 - DAY };
     expect(await app.tracker.track('2', 'Nachbarn')).toMatchObject({ code: 'tracked', player: { id: '2' } });
@@ -262,7 +263,8 @@ describe('RCP-0051 A: der Bot zeichnet den Verlauf auf', () => {
     expect(await chat.say('!rust tracked')).toContain('2. Zwei – offline seit 24 h 0 min');
     expect(app.tracker.regroup('2', '')).toMatchObject({ code: 'regrouped', player: { group: 'Allgemein' } });
     expect(await chat.say('!rust tracked')).toMatch(/Tracker „Allgemein“: 1 von 2 online\n.*Alpha.*\n.*Zwei/);
-    await chat.say('!rust untrack Alpha');
+    expect(await chat.say('!rust untrack Alpha')).toBe(TRACK_IN_APP);
+    app.tracker.untrack('1001');
     expect(app.tracker.state().groups.flatMap((g) => g.members.map((m) => m.id))).toEqual(['1002', '2']);
   });
 });
@@ -409,6 +411,8 @@ describe('RCP-0051 B: Endpunkte', () => {
     time.t += 20_000;
     const r = await call('GET', '/api/v1/tracker');
     expect(r.status).toBe(200);
+    // RCP-0053: Besitzer, Herkunft, letzter Login und Online-Zeit der Woche je Mitglied (additiv)
+    const mine = { owner: 'self', owners: ['self'], origin: 'bot', weekMs: 0 };
     expect(r.json).toEqual({
       at: T0,
       ageMs: 20_000,
@@ -430,9 +434,21 @@ describe('RCP-0051 B: Endpunkte', () => {
               sinceKnown: false,
               lastSeen: T0 - 2 * 60 * MIN,
               changedAt: T0 - 2 * 60 * MIN,
+              ...mine,
+              lastLogin: null,
             },
             // online getrackt, aber noch kein Abruf seitdem: „zuletzt gesehen“ ist noch unbekannt
-            { id: '1002', name: 'Beta', online: true, since: T0, sinceKnown: false, lastSeen: null, changedAt: T0 },
+            {
+              id: '1002',
+              name: 'Beta',
+              online: true,
+              since: T0,
+              sinceKnown: false,
+              lastSeen: null,
+              changedAt: T0,
+              ...mine,
+              lastLogin: T0,
+            },
           ],
         },
         {
@@ -449,12 +465,17 @@ describe('RCP-0051 B: Endpunkte', () => {
               sinceKnown: true,
               lastSeen: null,
               changedAt: T0 - 30 * MIN,
+              ...mine,
+              lastLogin: T0 - 30 * MIN,
             },
           ],
         },
       ],
       entries: 3,
       truncated: false,
+      // RCP-0053
+      server: { name: 'Mein Rust-Server' },
+      weekStart: expect.any(Number),
     });
     time.t += 6 * MIN;
     expect((await call('GET', '/api/v1/tracker')).json).toMatchObject({ stale: true, ageMs: 6 * MIN + 20_000 });
@@ -540,7 +561,15 @@ describe('RCP-0051 B: Endpunkte', () => {
     });
     const amb = await call('POST', '/api/v1/tracker', { body: { ref: 'Al' } });
     expect(amb.status).toBe(409);
-    expect(amb.json).toEqual({ error: 'ambiguous', text: 'mehrdeutig: 1. Alpha, 2. Albert' });
+    // RCP-0053: mit Kandidaten zur Auswahl
+    expect(amb.json).toEqual({
+      error: 'ambiguous',
+      text: 'mehrdeutig: 2 Spieler online',
+      candidates: [
+        { id: '1001', name: 'Alpha', online: true },
+        { id: '1002', name: 'Albert', online: true },
+      ],
+    });
     expect((await call('POST', '/api/v1/tracker', { body: { ref: '424242' } })).json).toEqual({
       error: 'not_found',
       text: 'nicht gefunden',

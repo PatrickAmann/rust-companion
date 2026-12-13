@@ -12,9 +12,11 @@ import { STEAM_OPENID_ENDPOINT, type SteamOpenId } from '../../apps/bot/src/stea
 import { createTeams, type BotStand } from '../../apps/bot/src/teams.js';
 import { createTokenStore } from '../../apps/bot/src/tokens.js';
 import { createUserStore } from '../../apps/bot/src/users.js';
-import { createApp } from '../../packages/core/src/app.js';
+import { createApp, type App } from '../../packages/core/src/app.js';
+import type { Battlemetrics } from '../../packages/core/src/battlemetrics/ports.js';
+import type { SteamLookup } from '../../apps/bot/src/steamweb.js';
 import { openDb, type Db } from '../../packages/core/src/db/index.js';
-import { bmServers, rustState, servers } from '../../packages/core/src/db/schema.js';
+import { accounts, bmServers, rustState, serverPlayers, servers } from '../../packages/core/src/db/schema.js';
 
 export const T0 = Date.parse('2026-12-13T10:00:00Z');
 export const RELAY = 'relay-geheim-52';
@@ -60,6 +62,8 @@ export interface Harness {
   base: string;
   /** Token von der Kommandozeile („laptop“) */
   cli: string;
+  /** Kern des Bots (RCP-0053) */
+  app: App;
   close(): Promise<void>;
   /** Anfrage an den Server; `p` ist der Pfad, wie der Server ihn sieht */
   call(
@@ -79,6 +83,14 @@ export async function harness(
     db?: Db;
     dir?: string;
     noServer?: boolean;
+    /** Battlemetrics des Kerns (RCP-0053); ohne: ein einfacher Ersatz */
+    bm?: Battlemetrics;
+    /** Haupt-Account des Bots (RCP-0053): SteamID eines gekoppelten Rust+-Accounts mit Spieler-Token für `RELAY` */
+    main?: string;
+    /** Steam Web API des Servers (RCP-0053) */
+    steamLookup?: SteamLookup;
+    /** Zeitzone der Woche (RCP-0053) */
+    timeZone?: string;
   } = {},
 ): Promise<Harness> {
   const dir = o.dir ?? mkdtempSync(path.join(tmpdir(), 'rc-0052-'));
@@ -91,6 +103,26 @@ export async function harness(
   const time = { t: T0 };
   const now = () => time.t;
   const logs: string[] = [];
+  if (o.main) {
+    db.insert(accounts)
+      .values({
+        fingerprint: 'fp:main',
+        steamId: o.main,
+        steamName: 'Haupt',
+        token: 'TOKEN-GEHEIM',
+        expiresAt: T0 + 365 * 24 * 3_600_000,
+        push: { geheim: 'PUSH-GEHEIM' },
+        status: 'active',
+        pushIds: [],
+        reminded: false,
+        linkedAt: T0,
+      })
+      .run();
+    db.insert(serverPlayers)
+      .values({ fingerprint: 'fp:main', relayId: RELAY, playerId: o.main, playerToken: '-1' })
+      .run();
+  }
+  const ref: { teams?: ReturnType<typeof createTeams> } = {};
   const app = createApp({
     chat: {
       connect: async () => {},
@@ -111,7 +143,7 @@ export async function harness(
     auth: { loginUrl: () => 'https://example.invalid', exchange: never, steamName: never, history: async () => [] },
     push: { register: never, unregister: never, listen: never },
     relay: { connect: never },
-    bm: {
+    bm: o.bm ?? {
       searchServers: async () => [],
       server: async (id: string) => ({
         server: { id, name: 'Probe-Server BM', players: 0, maxPlayers: 100, ip: '192.0.2.1', queryPort: 28015 },
@@ -122,13 +154,21 @@ export async function harness(
     version: '9.9.9',
     now,
     log: (l: string) => logs.push(l),
-  } as never);
+    // RCP-0053: Teammitglieder aus den Team-Meldungen (wie `service.ts`)
+    teammates: (userId: number, relayId: string) =>
+      (ref.teams?.teammates(userId, relayId) ?? []).flatMap((m) =>
+        m.userId === null ? [] : [{ userId: m.userId, name: m.name }],
+      ),
+    trackerApi: true,
+    ...(o.timeZone && { timeZone: o.timeZone }),
+  } as never) as App;
   const steam = new FakeSteam();
   const bot: { stand: BotStand | undefined } = { stand: undefined };
   const key = randomBytes(32);
   const tokens = createTokenStore(db, now);
   const users = createUserStore(db, now);
   const teams = createTeams({ db, key, now, bot: () => bot.stand });
+  ref.teams = teams;
   const log = (area: string, text: string) => logs.push(`${area}: ${text}`);
   const publicUrl = parsePublicUrl(o.publicUrl ?? PUBLIC)!;
   const login = createLogin({ publicUrl, joinCode: JOIN, users, tokens, steam, log, now, limits: o.loginLimits });
@@ -141,6 +181,7 @@ export async function harness(
     now,
     limits: o.limits,
     ...(o.noLogin ? {} : { account: { login, users, teams } }),
+    ...(o.steamLookup && { steam: o.steamLookup }),
   });
   const port = await server.listen('127.0.0.1', 0);
   const base = `http://127.0.0.1:${port}`;
@@ -178,6 +219,7 @@ export async function harness(
     teams,
     base,
     cli,
+    app,
     close: () => server.close(),
     call,
   };

@@ -35,10 +35,8 @@ const COMMANDS: [string, string, boolean | null][] = [
   ['Server', '!time', false],
   ['Server', '!rust server use <n>', true],
   ['Server', '!rust main @Mitglied', true],
-  ['Battlemetrics', '!rust bm [<id|url>]', null],
+  // RCP-0053: `!rust bm`, `!rust track` und `!rust untrack` entfallen (Tracken in der App)
   ['Battlemetrics', '!rust players', false],
-  ['Battlemetrics', '!rust track <nr|url> [<Gruppe>]', false],
-  ['Battlemetrics', '!rust untrack <nr|url>|<Gruppe> alle', false],
   ['Battlemetrics', '!rust tracked', false],
   ['Geräte', '!rust geraete', false],
   ['Geräte', '!rust geraet <n> name <Name>', true],

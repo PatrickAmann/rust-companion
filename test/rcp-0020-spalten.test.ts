@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../packages/core/src/app.js';
 import type { ChatMessage } from '../packages/core/src/chat.js';
 import { openDb } from '../packages/core/src/db/index.js';
+import { mapAsApp, trackAsApp } from './helpers/tracker.js';
 import type {
   BattlemetricsError,
   Battlemetrics,
@@ -309,6 +310,7 @@ async function boot(o: BootOpts = {}) {
   const push = new FakePush();
   const relay = new FakeRelay();
   if (o.noAutoConnect) relay.autoConnect = false;
+  const db = openDb(file);
   const app = createApp({
     chat,
     version: '1.0.0',
@@ -316,7 +318,7 @@ async function boot(o: BootOpts = {}) {
     log: (line: string) => {
       o.logs?.push(line);
     },
-    db: openDb(file),
+    db,
     auth: new FakeAuth(),
     push,
     relay,
@@ -324,7 +326,7 @@ async function boot(o: BootOpts = {}) {
     ...(o.timeZone ? { timeZone: o.timeZone } : {}),
   } as never) as InfoApp;
   await app.start();
-  return { chat, push, relay, app, time, file, bm: o.bm };
+  return { chat, push, relay, app, time, file, bm: o.bm, db };
 }
 type Env = Awaited<ReturnType<typeof boot>>;
 
@@ -381,7 +383,7 @@ const cardOf = (s: Sent | Edit): Card => {
 
 const UTC = { timeZone: 'UTC' };
 
-/** Pairing, Zuordnung `!rust bm`, erster Abruf mit drei Spielern; Uhr danach bei T0 + 10 s (10:00 UTC) */
+/** Pairing, Zuordnung (wie die App, RCP-0053), erster Abruf mit drei Spielern; Uhr danach bei T0 + 10 s (10:00 UTC) */
 async function ready(o: BootOpts = {}, players: (t: number) => BmOnlinePlayer[] = BASE) {
   const bm = o.bm ?? new FakeBm();
   const env = await boot({ ...UTC, caps: CARDS, ...o, bm });
@@ -389,7 +391,7 @@ async function ready(o: BootOpts = {}, players: (t: number) => BmOnlinePlayer[] 
   env.time.t = T0 + 10 * SEC;
   bm.searchResults = [{ id: BMID, name: BMNAME, players: 0, maxPlayers: 200 }];
   bm.players = players(env.time.t);
-  env.chat.say(`!rust bm ${BMID}`, ADMIN, false, CH);
+  await mapAsApp(env.app, SRV1.id, BMID);
   await settle();
   await poll(env);
   return env;
@@ -523,7 +525,8 @@ describe('RCP-0020-spalten Spaltenzahl und Verteilung (mit Karten)', () => {
 describe('RCP-0020-spalten getrackt, Aktualisierung (mit Karten)', () => {
   it('[AK getrackt bleiben markiert] getrackter Spieler in der zweiten Spalte trägt „(getrackt: Raid)“', async () => {
     const env = await ready({}, many(20));
-    env.chat.say('!rust track 18 Raid', ADMIN, false, CH);
+    // RCP-0053: Tracken geschieht in der App
+    expect(await trackAsApp(env.db, env.app, '18 Raid')).toContain('getrackt');
     await settle();
     await ptick(env);
     const fs = fieldsOf(cardOf(spieler(env)[0]!));

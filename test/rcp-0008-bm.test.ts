@@ -4,7 +4,8 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createApp } from '../packages/core/src/app.js';
+import { createApp, TRACK_IN_APP, TRACK_NEEDS_API } from '../packages/core/src/app.js';
+import { mapAsApp, mappingRow, trackAsApp, trackedRows, untrackAsApp } from './helpers/tracker.js';
 import type { ChatMessage } from '../packages/core/src/chat.js';
 import { openDb } from '../packages/core/src/db/index.js';
 import { BattlemetricsError } from '../packages/core/src/battlemetrics/ports.js';
@@ -226,19 +227,20 @@ async function boot(o: BootOpts = {}) {
   const relay = new FakeRelay();
   const bm = o.bm ?? new FakeBm();
   const logs: string[] = [];
+  const db = openDb(file);
   const app = createApp({
     chat,
     version: '1.0.0',
     now: () => time.t,
     log: (l: string) => logs.push(l),
-    db: openDb(file),
+    db,
     auth: new FakeAuth(),
     push,
     relay,
     ...(o.noBm ? {} : { bm }),
   } as never) as BmApp;
   await app.start();
-  return { chat, push, relay, bm, app, time, file, logs };
+  return { chat, push, relay, bm, app, time, file, logs, db };
 }
 type Env = Awaited<ReturnType<typeof boot>>;
 
@@ -274,6 +276,13 @@ async function cmd(env: Env, text: string, author = ALICE, channel = CH) {
   await settle();
   return env.chat.to(channel).slice(before).join('\n');
 }
+
+/** RCP-0053: Tracken geschieht in der App; die Tests legen Einträge wie die App an (Nutzer des Haupt-Accounts) */
+const track = async (env: Env, args: string) => {
+  const r = await trackAsApp(env.db, env.app, args);
+  await settle();
+  return r;
+};
 
 const pl = (env: Env, id: string, name: string, minutesAgo: number | null): BmOnlinePlayer => ({
   id,
@@ -315,10 +324,12 @@ describe('RCP-0008-bm Ein- und Ausschalten', () => {
   it('[AK ohne Token] BM-Befehle antworten „Battlemetrics ist nicht eingerichtet“', async () => {
     const env = await boot({ noBm: true });
     await pairing(env);
-    for (const c of ['!rust bm', '!rust players', '!rust track 1', '!rust untrack 1', '!rust tracked']) {
+    for (const c of ['!rust players', '!rust tracked']) {
       expect(await cmd(env, c)).toContain('Battlemetrics ist nicht eingerichtet');
     }
-    expect(await cmd(env, '!rust bm 32425690', ADMIN)).toContain('Battlemetrics ist nicht eingerichtet');
+    // RCP-0053: Tracken und Zuordnen geschehen in der App, Piscord antwortet nur mit dem festen Satz
+    for (const c of ['!rust bm', '!rust track 1', '!rust untrack 1']) expect(await cmd(env, c)).toBe(TRACK_IN_APP);
+    expect(await cmd(env, '!rust bm 32425690', ADMIN)).toBe(TRACK_IN_APP);
   });
 
   it('[AK ohne Token] bmPoll tut nichts, !rust status nennt „nicht eingerichtet“, Rest läuft wie bisher', async () => {
@@ -353,10 +364,7 @@ describe('RCP-0008-bm Zuordnung', () => {
     await env.app.bmPoll();
     expect(env.bm.searchCalls).toEqual([BMNAME]);
     expect(env.bm.serverCalls).toEqual([BMID]);
-    const r = await cmd(env, '!rust bm');
-    expect(r).toContain('Battlemetrics:');
-    expect(r).toContain(BMNAME);
-    expect(r).toContain(BMID);
+    expect(mappingRow(env.db, SRV1.id)).toEqual({ relayId: SRV1.id, bmId: BMID, name: BMNAME });
   });
 
   it('[AK automatische Zuordnung] mehrere exakte Treffer → keine Zuordnung', async () => {
@@ -368,7 +376,7 @@ describe('RCP-0008-bm Zuordnung', () => {
     ];
     await env.app.bmPoll();
     expect(env.bm.serverCalls).toEqual([]);
-    expect(await cmd(env, '!rust bm')).toContain('keine Zuordnung');
+    expect(mappingRow(env.db, SRV1.id)).toBeUndefined();
   });
 
   it('[AK automatische Zuordnung] nur ähnliche Namen → keine Zuordnung, Status „kein Server zugeordnet“', async () => {
@@ -393,75 +401,60 @@ describe('RCP-0008-bm Zuordnung', () => {
     expect(env.bm.searchCalls).toHaveLength(2);
   });
 
-  it('[AK Ablauf] ohne aktiven Server tut bmPoll nichts; !rust bm sagt „kein Server gekoppelt“', async () => {
+  it('[AK Ablauf] ohne aktiven Server tut bmPoll nichts', async () => {
     const env = await boot();
     await env.app.bmPoll();
     expect(env.bm.searchCalls).toEqual([]);
     expect(env.bm.serverCalls).toEqual([]);
-    expect(await cmd(env, '!rust bm')).toContain('kein Server gekoppelt');
   });
 
-  it('[AK !rust bm ohne Zuordnung] Hinweis auf den Befehl zum Setzen', async () => {
+  // RCP-0053: Die Zuordnung setzt die App (`PUT /api/v1/servers/<relay>/bm`); Piscord nennt nur den festen Satz
+  it('[AK !rust bm entfällt] Admin, Moderator, Mitglied: fester Satz, keine Zuordnung, keine Anfrage', async () => {
     const env = await boot();
     await pairing(env);
-    const r = await cmd(env, '!rust bm');
-    expect(r).toContain('keine Zuordnung');
-    expect(r).toContain('!rust bm <BM-Server-ID oder URL>');
+    env.bm.setPlayers([]);
+    for (const [who, text] of [
+      [ADMIN, `!rust bm ${BMID}`],
+      [MOD, `!rust bm https://www.battlemetrics.com/servers/rust/${BMID}`],
+      [USER, `!rust bm ${BMID}`],
+      [USER, '!rust bm'],
+    ] as const) {
+      expect(await cmd(env, text, who)).toBe(TRACK_IN_APP);
+    }
+    expect(env.bm.serverCalls).toEqual([]);
+    expect(mappingRow(env.db, SRV1.id)).toBeUndefined();
   });
 
-  it.each([
-    ['Admin mit ID', ADMIN, BMID],
-    ['Moderator mit ID', MOD, BMID],
-    ['Admin mit URL', ADMIN, `https://www.battlemetrics.com/servers/rust/${BMID}`],
-  ])('[AK !rust bm setzen] %s: Antwort „zugeordnet“ mit BM-Name, danach Abruf', async (_n, who, ref) => {
+  it('[AK Zuordnung über die App] setzen mit Adresse, danach Daten in !rust players; unbekannte ID wird abgelehnt', async () => {
     const env = await boot();
     await pairing(env);
     env.bm.setPlayers([pl(env, '1001', 'Anna', 5)]);
-    const r = await cmd(env, `!rust bm ${ref}`, who);
-    expect(r).toContain('zugeordnet');
-    expect(r).toContain(BMNAME);
-    await vi.waitFor(() => expect(env.bm.serverCalls.length).toBeGreaterThanOrEqual(2));
-    expect(await cmd(env, '!rust bm')).toContain(BMID);
+    expect(await mapAsApp(env.app, SRV1.id, '99999')).toContain('nicht gefunden');
+    expect(mappingRow(env.db, SRV1.id)).toBeUndefined();
+    expect(await mapAsApp(env.app, SRV1.id, `https://www.battlemetrics.com/servers/rust/${BMID}`)).toContain(
+      'zugeordnet',
+    );
+    await env.app.bmPoll();
     expect(await cmd(env, '!rust players')).toContain('Anna');
-  });
-
-  it('[AK !rust bm Rechte] normales Mitglied: „nur Admins und Moderatoren“, keine Zuordnung', async () => {
-    const env = await boot();
-    await pairing(env);
-    env.bm.setPlayers([]);
-    expect(await cmd(env, `!rust bm ${BMID}`, USER)).toContain('nur Admins und Moderatoren');
-    expect(await cmd(env, '!rust bm')).toContain('keine Zuordnung');
-  });
-
-  it.each([
-    ['unbekannte ID (NOT_FOUND)', '99999'],
-    ['unbekannte URL', 'https://www.battlemetrics.com/servers/rust/99999'],
-    ['ungültige Referenz', 'kein-server'],
-  ])('[AK !rust bm unbekannt] %s wird mit „unbekannt“ abgelehnt', async (_n, ref) => {
-    const env = await boot();
-    await pairing(env);
-    env.bm.setPlayers([]);
-    expect(await cmd(env, `!rust bm ${ref}`, ADMIN)).toContain('unbekannt');
-    expect(await cmd(env, '!rust bm')).toContain('keine Zuordnung');
   });
 
   it('[AK je Server + Neustart] Zuordnung gilt je Rust-Server, Wechsel nutzt dessen Zuordnung, bleibt nach Neustart', async () => {
     const env = await boot();
     await pairing(env, [SRV1, SRV2]);
     env.bm.setPlayers([]);
-    await cmd(env, `!rust bm ${BMID}`, ADMIN);
+    await mapAsApp(env.app, SRV1.id, BMID);
     expect(await cmd(env, '!rust server use 2', ADMIN)).toBeTruthy();
     await settle();
-    expect(await cmd(env, '!rust bm')).toContain('keine Zuordnung');
+    expect(await statusLine(env)).toContain('kein Server zugeordnet');
     await cmd(env, '!rust server use 1', ADMIN);
     await settle();
-    expect(await cmd(env, '!rust bm')).toContain(BMID);
+    await env.app.bmPoll();
+    expect(await statusLine(env)).toContain(BMNAME);
     await env.app.stop();
 
     const env2 = await boot({ file: env.file });
-    const r = await cmd(env2, '!rust bm');
-    expect(r).toContain(BMID);
-    expect(r).toContain(BMNAME);
+    expect(mappingRow(env2.db, SRV1.id)).toMatchObject({ bmId: BMID, name: BMNAME });
+    expect(mappingRow(env2.db, SRV2.id)).toBeUndefined();
   });
 });
 
@@ -490,7 +483,7 @@ describe('RCP-0008-bm !rust players', () => {
   it('[AK players] getrackte Spieler markiert „(getrackt: <Gruppe>)“', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 2 Raid');
+    await track(env, '2 Raid');
     const r = await cmd(env, '!rust players');
     expect(r).toMatch(/Bernd – 30 min \(getrackt: Raid\)/);
     expect(r.split('\n').filter((l) => l.includes('getrackt')).length).toBe(1);
@@ -554,88 +547,36 @@ describe('RCP-0008-bm !rust status', () => {
   });
 });
 
-describe('RCP-0008-bm !rust track', () => {
-  it('[AK track] per Nummer aus players: „getrackt“ mit Name und Standardgruppe Allgemein', async () => {
-    const env = await boot();
-    await ready(env);
-    const r = await cmd(env, '!rust track 2');
-    expect(r).toContain('getrackt');
-    expect(r).toContain('Bernd');
-    expect(r).toContain('Allgemein');
-  });
-
-  it('[AK track] per BM-Spieler-ID eines Offline-Spielers (Name über player), mit Gruppe', async () => {
+// RCP-0053: Piscord trackt nicht mehr; Namen, Listennummern und Gruppen prüfen die Tests der API (rcp-0053-*)
+describe('RCP-0008-bm !rust track entfällt', () => {
+  it('[AK track entfällt] jedes Mitglied bekommt den festen Satz; nichts getrackt, keine Anfrage an Battlemetrics', async () => {
     const env = await boot();
     await ready(env);
     offlinePlayer(env, '100005', 'Erwin');
-    const r = await cmd(env, '!rust track 100005 Raid');
-    expect(env.bm.playerCalls).toContain('100005');
-    expect(r).toContain('getrackt');
-    expect(r).toContain('Erwin');
-    expect(r).toContain('Raid');
+    const calls = env.bm.serverCalls.length;
+    for (const [who, text] of [
+      [ALICE, '!rust track 2'],
+      [USER, '!rust track 100005 Raid'],
+      [ADMIN, '!rust track https://www.battlemetrics.com/players/100005'],
+      [BOB, '!rust track "Max Mustermann" Gruppe'],
+      [ALICE, '!rust untrack 1'],
+      [ALICE, '!rust untrack Raid alle'],
+    ] as const) {
+      expect(await cmd(env, text, who)).toBe(TRACK_IN_APP);
+    }
+    expect(env.bm.playerCalls).toEqual([]);
+    expect(env.bm.serverCalls.length).toBe(calls);
+    expect(trackedRows(env.db)).toEqual([]);
+    expect(await cmd(env, '!rust tracked')).toBe(TRACK_NEEDS_API);
   });
 
-  it('[AK track] per BM-Spieler-URL', async () => {
+  it('[AK schon getrackt] gleiche Gruppe ohne Beachtung der Schreibweise: ein Eintrag, Schreibweise der ersten', async () => {
     const env = await boot();
     await ready(env);
-    offlinePlayer(env, '100005', 'Erwin');
-    const r = await cmd(env, '!rust track https://www.battlemetrics.com/players/100005');
-    expect(r).toContain('getrackt');
-    expect(r).toContain('Erwin');
-  });
-
-  it('[AK track] per Name: gleich ohne Groß/Klein, sonst eindeutiger Teilstring', async () => {
-    const env = await boot();
-    await ready(env);
-    expect(await cmd(env, '!rust track bernd')).toContain('Bernd');
-    expect(await cmd(env, '!rust track lEo')).toContain('Cleo');
-    // „anna“ gleich Anna, obwohl „An“ auch Anton träfe
-    expect(await cmd(env, '!rust track anna')).toContain('Anna');
-  });
-
-  it('[AK track] mehrdeutiger Teilstring: „mehrdeutig“, Treffer genannt, nichts getrackt', async () => {
-    const env = await boot();
-    await ready(env);
-    const r = await cmd(env, '!rust track An');
-    expect(r).toContain('mehrdeutig');
-    expect(r).toContain('Anna');
-    expect(r).toContain('Anton');
-    expect(await cmd(env, '!rust tracked')).toContain('keine Spieler getrackt');
-  });
-
-  it('[AK track] mehrdeutig nennt höchstens 5 Treffer', async () => {
-    const env = await boot();
-    await pairing(env);
-    env.bm.searchResults = [{ id: BMID, name: BMNAME, players: 8, maxPlayers: 200 }];
-    env.bm.setPlayers(Array.from({ length: 8 }, (_, i) => pl(env, String(4000 + i), `Klon${i}`, 10 + i)));
-    await env.app.bmPoll();
-    const r = await cmd(env, '!rust track Klon');
-    expect(r).toContain('mehrdeutig');
-    expect((r.match(/Klon\d/g) ?? []).length).toBe(5);
-  });
-
-  it('[AK track] unbekannter Name, ungültige Nummer, unbekannte ID: „nicht gefunden“', async () => {
-    const env = await boot();
-    await ready(env);
-    expect(await cmd(env, '!rust track Niemand')).toContain('nicht gefunden');
-    expect(await cmd(env, '!rust track 99')).toContain('nicht gefunden');
-    expect(await cmd(env, '!rust track 987654321')).toContain('nicht gefunden');
-    expect(await cmd(env, '!rust tracked')).toContain('keine Spieler getrackt');
-  });
-
-  it('[AK track] schon in dieser Gruppe: „schon getrackt“ (Gruppe ohne Beachtung der Schreibweise)', async () => {
-    const env = await boot();
-    await ready(env);
-    await cmd(env, '!rust track 1 Raid');
-    expect(await cmd(env, '!rust track 1 raid')).toContain('schon getrackt');
+    await track(env, '1 Raid');
+    expect(await track(env, '1 raid')).toContain('schon getrackt');
     expect(await cmd(env, '!rust tracked')).toContain('Tracker „Raid“');
     expect(await cmd(env, '!rust tracked')).not.toContain('Tracker „raid“');
-  });
-
-  it('[AK track] jedes Mitglied darf tracken', async () => {
-    const env = await boot();
-    await ready(env);
-    expect(await cmd(env, '!rust track 1', USER)).toContain('getrackt');
   });
 });
 
@@ -645,9 +586,9 @@ describe('RCP-0008-bm !rust tracked und untrack', () => {
     await ready(env);
     offlinePlayer(env, '100005', 'Erwin', 120);
     offlinePlayer(env, '100006', 'Frieda', null);
-    await cmd(env, '!rust track 1 Raid');
-    await cmd(env, '!rust track 100005 Raid');
-    await cmd(env, '!rust track 100006 Raid');
+    await track(env, '1 Raid');
+    await track(env, '100005 Raid');
+    await track(env, '100006 Raid');
     const r = await cmd(env, '!rust tracked');
     expect(r).toContain('Tracker „Raid“: 1 von 3 online');
     expect(r).toMatch(/\d+\. Anna – online seit 1 h 30 min/);
@@ -659,8 +600,8 @@ describe('RCP-0008-bm !rust tracked und untrack', () => {
   it('[AK tracked] mehrere Gruppen getrennt', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 1');
-    await cmd(env, '!rust track 2 Raid');
+    await track(env, '1');
+    await track(env, '2 Raid');
     const r = await cmd(env, '!rust tracked');
     expect(r).toContain('Tracker „Allgemein“: 1 von 1 online');
     expect(r).toContain('Tracker „Raid“: 1 von 1 online');
@@ -672,44 +613,26 @@ describe('RCP-0008-bm !rust tracked und untrack', () => {
     expect(await cmd(env, '!rust tracked')).toContain('keine Spieler getrackt');
   });
 
-  it('[AK untrack] per Nummer aus tracked: „nicht mehr getrackt: <name>“', async () => {
+  it('[AK untrack] per BM-ID (wie die App): „nicht mehr getrackt: <name>“, unbekannt „nicht gefunden“', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 1');
-    await cmd(env, '!rust track 2');
-    const list = await cmd(env, '!rust tracked');
-    const nr = /(\d+)\. Bernd/.exec(list)![1];
-    expect(await cmd(env, `!rust untrack ${nr}`)).toContain('nicht mehr getrackt: Bernd');
+    await track(env, '1');
+    await track(env, '2');
+    expect(untrackAsApp(env.app, '1001')).toContain('nicht mehr getrackt: Anna');
+    expect(untrackAsApp(env.app, '1001')).toContain('nicht gefunden');
     const after = await cmd(env, '!rust tracked');
-    expect(after).not.toContain('Bernd');
-    expect(after).toContain('Anna');
+    expect(after).not.toContain('Anna');
+    expect(after).toContain('Bernd');
   });
 
-  it('[AK untrack] per BM-ID und per Name', async () => {
+  it('[AK untrack Gruppe] Gruppe entfernen (wie die App) entfernt die ganze Gruppe, andere bleiben', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 1');
-    await cmd(env, '!rust track 2');
-    expect(await cmd(env, '!rust untrack 1001')).toContain('nicht mehr getrackt: Anna');
-    expect(await cmd(env, '!rust untrack bernd')).toContain('nicht mehr getrackt: Bernd');
-    expect(await cmd(env, '!rust tracked')).toContain('keine Spieler getrackt');
-  });
-
-  it('[AK untrack] unbekannt: „nicht gefunden“', async () => {
-    const env = await boot();
-    await ready(env);
-    await cmd(env, '!rust track 1');
-    expect(await cmd(env, '!rust untrack Niemand')).toContain('nicht gefunden');
-    expect(await cmd(env, '!rust untrack 9')).toContain('nicht gefunden');
-  });
-
-  it('[AK untrack Gruppe] „<Gruppe> alle“ entfernt die ganze Gruppe, andere bleiben', async () => {
-    const env = await boot();
-    await ready(env);
-    await cmd(env, '!rust track 1 Raid');
-    await cmd(env, '!rust track 2 Raid');
-    await cmd(env, '!rust track 4');
-    expect(await cmd(env, '!rust untrack Raid alle')).toContain('Gruppe Raid entfernt (2 Spieler)');
+    await track(env, '1 Raid');
+    await track(env, '2 Raid');
+    await track(env, '4');
+    const scope = env.app.tracker.mainScope('cli')!;
+    expect(env.app.tracker.scoped(scope).removeGroup('raid').text).toContain('Gruppe Raid entfernt (2 Spieler)');
     const r = await cmd(env, '!rust tracked');
     expect(r).not.toContain('Raid');
     expect(r).toContain('Cleo');
@@ -721,7 +644,7 @@ describe('RCP-0008-bm Meldungen im Events-Kanal', () => {
     const env = await boot();
     await ready(env);
     offlinePlayer(env, '100005', 'Erwin');
-    await cmd(env, '!rust track 100005 Raid');
+    await track(env, '100005 Raid');
     expect(events(env)).toBe('');
 
     env.time.t += MIN;
@@ -758,7 +681,7 @@ describe('RCP-0008-bm Meldungen im Events-Kanal', () => {
   it('[AK Namenswechsel] getrackter Spieler: Meldung mit altem und neuem Namen, Tracking bleibt (BM-ID)', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 1 Raid');
+    await track(env, '1 Raid');
     env.time.t += MIN;
     env.bm.setPlayers([
       pl(env, '1001', 'Anna2', 91),
@@ -777,7 +700,7 @@ describe('RCP-0008-bm Meldungen im Events-Kanal', () => {
   it('[AK Namenswechsel] wird auch beim ersten Abruf nach einem Neustart gemeldet, Login dagegen nicht', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 1');
+    await track(env, '1');
     await env.app.stop();
 
     const env2 = await boot({ file: env.file, t: env.time.t + 5 * MIN });
@@ -791,8 +714,8 @@ describe('RCP-0008-bm Meldungen im Events-Kanal', () => {
   it('[AK kein Login beim ersten Abruf] Neustart mit schon online befindlichem getrackten Spieler: keine Meldung', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 1');
-    await cmd(env, '!rust track 2');
+    await track(env, '1');
+    await track(env, '2');
     await env.app.stop();
 
     const env2 = await boot({ file: env.file, t: env.time.t + 5 * MIN });
@@ -811,12 +734,13 @@ describe('RCP-0008-bm Meldungen im Events-Kanal', () => {
   it('[AK kein Login beim ersten Abruf] erster Abruf nach neuer Zuordnung von Hand meldet keine Logins', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 1');
+    await track(env, '1');
     const other = '555';
     env.bm.world(other, 'Anderer Server');
     env.bm.setPlayers([pl(env, '1001', 'Anna', 5)], other);
-    await cmd(env, `!rust bm ${other}`, ADMIN);
-    await vi.waitFor(() => expect(env.bm.serverCalls).toContain(other));
+    await mapAsApp(env.app, SRV1.id, other);
+    await env.app.bmPoll();
+    expect(env.bm.serverCalls).toContain(other);
     await settle();
     expect(env.chat.to(EV)).toEqual([]);
   });
@@ -825,8 +749,8 @@ describe('RCP-0008-bm Meldungen im Events-Kanal', () => {
     const env = await boot();
     await ready(env);
     offlinePlayer(env, '100005', 'Erwin');
-    await cmd(env, '!rust track 100005 Raid');
-    await cmd(env, '!rust track 100005 Team');
+    await track(env, '100005 Raid');
+    await track(env, '100005 Team');
     env.time.t += MIN;
     env.bm.setPlayers([...env.bm.world().players, pl(env, '100005', 'Erwin', 0)]);
     await env.app.bmPoll();
@@ -838,7 +762,7 @@ describe('RCP-0008-bm Meldungen im Events-Kanal', () => {
     const env = await boot({ noChannel: true });
     await ready(env);
     offlinePlayer(env, '100005', 'Erwin');
-    await cmd(env, '!rust track 100005');
+    await track(env, '100005');
     const before = env.chat.sent.length;
     env.time.t += MIN;
     env.bm.setPlayers([...env.bm.world().players, pl(env, '100005', 'Erwin', 0)]);
@@ -852,7 +776,7 @@ describe('RCP-0008-bm Meldungen im Events-Kanal', () => {
     const env = await boot();
     await ready(env);
     offlinePlayer(env, '100005', 'Erwin');
-    await cmd(env, '!rust track 100005');
+    await track(env, '100005');
     env.time.t += MIN;
     env.bm.setPlayers([...env.bm.world().players, pl(env, '100005', 'Böse <@999>\u0007\nZeile', 0)]);
     await env.app.bmPoll();
@@ -868,8 +792,8 @@ describe('RCP-0008-bm Persistenz', () => {
     const env = await boot();
     await ready(env);
     offlinePlayer(env, '100005', 'Erwin');
-    await cmd(env, '!rust track 1 Raid');
-    await cmd(env, '!rust track 100005');
+    await track(env, '1 Raid');
+    await track(env, '100005');
     await env.app.stop();
 
     const env2 = await boot({ file: env.file, t: env.time.t + MIN });
@@ -1012,7 +936,7 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
   it('[AK Stand vor, Daten > 5 min] players und tracked zeigen weiter Daten plus Zeile „Stand vor <dauer>“', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 1 Raid');
+    await track(env, '1 Raid');
     env.time.t += 7 * MIN;
     const p = await cmd(env, '!rust players');
     expect(p).toContain('Anna');
@@ -1027,7 +951,7 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
   it('[AK Stand vor, Daten > 5 min] bei frischen Daten (2 min) keine zusätzliche Zeile', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 1');
+    await track(env, '1');
     env.time.t += 2 * MIN;
     expect(await cmd(env, '!rust players')).not.toMatch(/^Stand vor/m);
     expect(await cmd(env, '!rust tracked')).not.toMatch(/^Stand vor/m);
@@ -1037,8 +961,8 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
     const env = await boot();
     await ready(env);
     offlinePlayer(env, '100005', 'Erwin');
-    await cmd(env, '!rust track 1 Raid');
-    await cmd(env, '!rust track 100005 Raid');
+    await track(env, '1 Raid');
+    await track(env, '100005 Raid');
     env.bm.fail = new BattlemetricsError('UNAVAILABLE', 'down');
     // Welt ändert sich, aber der Abruf scheitert
     env.bm.setPlayers([pl(env, '100005', 'Erwin', 0), pl(env, '1002', 'Bernd', 30)]);
@@ -1058,10 +982,10 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
   it('[AK tracked Nummerierung] fortlaufend über Gruppen; Gruppen in Anlege-Reihenfolge, Spieler in Hinzufüge-Reihenfolge', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 3'); // Anton → Allgemein (Gruppe 1)
-    await cmd(env, '!rust track 1 Raid'); // Anna → Raid (Gruppe 2)
-    await cmd(env, '!rust track 4'); // Cleo → Allgemein
-    await cmd(env, '!rust track 2 Raid'); // Bernd → Raid
+    await track(env, '3'); // Anton → Allgemein (Gruppe 1)
+    await track(env, '1 Raid'); // Anna → Raid (Gruppe 2)
+    await track(env, '4'); // Cleo → Allgemein
+    await track(env, '2 Raid'); // Bernd → Raid
     const r = await cmd(env, '!rust tracked');
     const lines = r.split('\n').filter((l) => /^\d+\. /.test(l));
     expect(lines.map((l) => /^(\d+)\. (\S+)/.exec(l)!.slice(1, 3).join(' '))).toEqual([
@@ -1075,55 +999,21 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
     expect(r.indexOf('Tracker „Raid“')).toBeLessThan(r.indexOf('3. Anna'));
   });
 
-  it('[AK untrack Nummer] Nummer aus der zweiten Gruppe entfernt den richtigen Spieler', async () => {
-    const env = await boot();
-    await ready(env);
-    await cmd(env, '!rust track 3');
-    await cmd(env, '!rust track 4');
-    await cmd(env, '!rust track 1 Raid');
-    await cmd(env, '!rust track 2 Raid');
-    // Reihenfolge: 1 Anton, 2 Cleo, 3 Anna, 4 Bernd
-    expect(await cmd(env, '!rust untrack 4')).toContain('nicht mehr getrackt: Bernd');
-    const r = await cmd(env, '!rust tracked');
-    expect(r).not.toContain('Bernd');
-    for (const n of ['Anton', 'Cleo', 'Anna']) expect(r).toContain(n);
-    expect(await cmd(env, '!rust untrack 3')).toContain('nicht mehr getrackt: Anna');
-    const r2 = await cmd(env, '!rust tracked');
-    expect(r2).not.toContain('Anna');
-    expect(r2).toContain('Anton');
-    expect(r2).toContain('Cleo');
-  });
-
-  // Punkt 3: untrack aus allen Gruppen / einer Gruppe
+  // Punkt 3: Entfernen (jetzt nur in der App) nimmt den Spieler aus allen Gruppen
   it('[AK untrack ohne Gruppe] entfernt den Spieler aus allen Gruppen', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 1 Raid');
-    await cmd(env, '!rust track 1 Team');
-    expect(await cmd(env, '!rust untrack 1001')).toContain('nicht mehr getrackt: Anna');
+    await track(env, '1 Raid');
+    await track(env, '1 Team');
+    expect(untrackAsApp(env.app, '1001')).toContain('nicht mehr getrackt: Anna');
     expect(await cmd(env, '!rust tracked')).toContain('keine Spieler getrackt');
-  });
-
-  it('[AK untrack mit Gruppe] entfernt nur aus dieser Gruppe, Antwort nennt die Gruppe', async () => {
-    const env = await boot();
-    await ready(env);
-    await cmd(env, '!rust track 1 Raid');
-    await cmd(env, '!rust track 1 Team');
-    const r = await cmd(env, '!rust untrack 1001 Raid');
-    expect(r).toContain('nicht mehr getrackt: Anna');
-    expect(r).toContain('Raid');
-    expect(r).not.toContain('Team');
-    const t = await cmd(env, '!rust tracked');
-    expect(t).toContain('Tracker „Team“: 1 von 1 online');
-    expect(t).not.toContain('Raid');
-    expect(t).toContain('Anna');
   });
 
   // Punkt 4: Dauer bei sessionStart null
   it('[AK Logout-Dauer, Beginn unbekannt] zählt ab dem ersten Sehen', async () => {
     const env = await boot();
     await ready(env); // Cleo (sessionStart null) erstmals bei T0 gesehen
-    await cmd(env, '!rust track 4 Raid');
+    await track(env, '4 Raid');
     env.time.t += 25 * MIN;
     env.bm.setPlayers(env.bm.world().players.filter((p) => p.id !== '1003'));
     await env.app.bmPoll();
@@ -1152,7 +1042,7 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
     const env = await boot({ noChannel: true });
     await ready(env);
     offlinePlayer(env, '100005', 'Erwin');
-    await cmd(env, '!rust track 100005');
+    await track(env, '100005');
     env.time.t += MIN;
     env.bm.setPlayers([...env.bm.world().players, pl(env, '100005', 'Erwin', 0)]);
     await env.app.bmPoll();
@@ -1167,7 +1057,7 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
     env.bm.player = async () => {
       throw new BattlemetricsError('NOT_FOUND', 'weg');
     };
-    const r = await cmd(env, '!rust track 100005');
+    const r = await track(env, '100005');
     expect(r).toContain('nicht gefunden');
     expect(await cmd(env, '!rust tracked')).toContain('keine Spieler getrackt');
   });
@@ -1182,43 +1072,39 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
     env.bm.player = async () => {
       throw new BattlemetricsError(code, 'fehler', 60_000);
     };
-    const r = await cmd(env, '!rust track 100005');
+    const r = await track(env, '100005');
     expect(r).toContain(reason);
     expect(r).not.toContain('nicht gefunden');
     expect(await cmd(env, '!rust tracked')).toContain('keine Spieler getrackt');
   });
 
-  // Punkt 7: Tracker unabhängig vom Server
-  it('[AK Tracker serverunabhängig] nach !rust server use gelten dieselben Tracker gegen den BM-Server des neuen aktiven Servers', async () => {
+  // Punkt 7, geändert mit RCP-0053: Einträge gelten je Rust-Server
+  it('[AK Tracker je Server] nach !rust server use ist die Liste des neuen Servers leer, die des alten bleibt', async () => {
     const env = await boot();
     await pairing(env, [SRV1, SRV2]);
     env.bm.searchResults = [{ id: BMID, name: BMNAME, players: 2, maxPlayers: 200 }];
     env.bm.setPlayers([pl(env, '1001', 'Anna', 90), pl(env, '1002', 'Bernd', 30)]);
     await env.app.bmPoll();
-    await cmd(env, '!rust track 1 Raid');
+    await track(env, '1 Raid');
 
     const other = '555';
     env.bm.world(other, 'Zweiter BM');
-    env.bm.setPlayers([pl(env, '1002', 'Bernd', 10)], other); // Anna dort offline
+    env.bm.setPlayers([pl(env, '1002', 'Bernd', 10)], other);
     await cmd(env, '!rust server use 2', ADMIN);
     await settle();
-    await cmd(env, `!rust bm ${other}`, ADMIN);
-    await vi.waitFor(() => expect(env.bm.serverCalls).toContain(other));
+    await mapAsApp(env.app, SRV2.id, other);
+    await env.app.bmPoll();
     await settle();
-
-    const t = await cmd(env, '!rust tracked');
-    expect(t).toContain('Tracker „Raid“: 0 von 1 online');
-    expect(t).toContain('Anna');
-    expect(events(env)).not.toContain('Login');
-
-    // Anna loggt auf dem zweiten BM-Server ein → Meldung
+    expect(await cmd(env, '!rust tracked')).toBe(TRACK_NEEDS_API);
+    // Anna loggt auf dem zweiten Server ein: dort kein Eintrag, also keine Meldung
     env.time.t += MIN;
     env.bm.setPlayers([pl(env, '1002', 'Bernd', 11), pl(env, '1001', 'Anna', 0)], other);
     await env.app.bmPoll();
-    await vi.waitFor(() => expect(events(env)).toContain('Login: Anna (Raid)'));
-    expect(await cmd(env, '!rust tracked')).toContain('Tracker „Raid“: 1 von 1 online');
+    await settle();
+    expect(events(env)).not.toContain('Login');
+    expect(trackedRows(env.db, SRV1.id).map((r) => r.bmPlayerId)).toEqual(['1001']);
 
-    // zurück auf Server 1: derselbe Tracker
+    // zurück auf Server 1: der Eintrag ist wieder sichtbar
     await cmd(env, '!rust server use 1', ADMIN);
     await settle();
     env.time.t += MIN;
@@ -1231,8 +1117,8 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
   it('[AK unlink lässt Tracker unberührt] nach !rust unlink bleiben Tracker bestehen (auch nach Neustart)', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 1 Raid');
-    await cmd(env, '!rust track 2');
+    await track(env, '1 Raid');
+    await track(env, '2');
     await cmd(env, '!rust unlink', BOB);
     const r = await cmd(env, '!rust tracked');
     expect(r).toContain('Tracker „Raid“');
@@ -1244,11 +1130,22 @@ describe('RCP-0008-bm Klarstellungen (zweiter Durchgang)', () => {
     expect(r2).toContain('Anna');
     expect(r2).toContain('Bernd');
   });
+
+  // RCP-0053: Die Einträge gehören dem Nutzer des Haupt-Accounts; ein anderer Haupt-Account sieht seine eigenen
+  it('[AK unlink des Haupt-Accounts] Einträge bleiben gespeichert; Piscord zeigt die Liste des neuen Haupt-Accounts', async () => {
+    const env = await boot();
+    await ready(env);
+    await track(env, '1 Raid');
+    await cmd(env, '!rust unlink', ALICE, DM[ALICE]);
+    // Bob ist jetzt Haupt-Account: seine (leere) Liste
+    expect(await cmd(env, '!rust tracked')).toBe(TRACK_NEEDS_API);
+    expect(trackedRows(env.db).map((r) => r.bmPlayerId)).toEqual(['1001']);
+  });
 });
 
 describe('RCP-0008-bm Review-Befunde', () => {
   // Befund 1: RATE_LIMITED gilt auch für Befehle
-  it('[AK RATE_LIMITED Befehle] während der Pause keine Anfrage durch !rust track <BM-ID> und !rust bm <id>', async () => {
+  it('[AK RATE_LIMITED Befehle] während der Pause keine Anfrage durch Tracken per BM-ID und Zuordnen (App)', async () => {
     const env = await boot();
     await ready(env);
     env.bm.fail = new BattlemetricsError('RATE_LIMITED', 'Limit', 5 * MIN);
@@ -1261,12 +1158,12 @@ describe('RCP-0008-bm Review-Befunde', () => {
     offlinePlayer(env, '100005', 'Erwin');
     env.bm.world('555', 'Anderer Server');
 
-    const t = await cmd(env, '!rust track 100005');
+    const t = await track(env, '100005');
     expect(t).toContain('Battlemetrics: Limit erreicht');
     expect(env.bm.playerCalls.length).toBe(players);
     expect(await cmd(env, '!rust tracked')).toContain('keine Spieler getrackt');
 
-    const b = await cmd(env, '!rust bm 555', ADMIN);
+    const b = await mapAsApp(env.app, SRV1.id, '555');
     expect(b).toContain('Battlemetrics: Limit erreicht');
     expect(env.bm.serverCalls.length).toBe(servers);
     expect(env.bm.searchCalls.length).toBe(searches);
@@ -1280,7 +1177,7 @@ describe('RCP-0008-bm Review-Befunde', () => {
     await env.app.bmPoll();
     const servers = env.bm.serverCalls.length;
     env.time.t += MIN;
-    await cmd(env, `!rust bm ${BMID}`, ADMIN);
+    await mapAsApp(env.app, SRV1.id, BMID);
     env.bm.fail = null;
     await env.app.bmPoll();
     await settle();
@@ -1295,7 +1192,7 @@ describe('RCP-0008-bm Review-Befunde', () => {
   it('[AK Neustart Logout in Downtime] „offline seit“ zählt höchstens ab dem letzten Online-Abruf vor dem Stopp, keine Meldung', async () => {
     const env = await boot();
     await ready(env);
-    await cmd(env, '!rust track 1'); // Anna
+    await track(env, '1'); // Anna
     for (let i = 0; i < 2; i++) {
       env.time.t += 10 * MIN;
       env.bm.setPlayers(env.bm.world().players.map((p) => ({ ...p })));
@@ -1318,65 +1215,5 @@ describe('RCP-0008-bm Review-Befunde', () => {
     expect(env2.chat.to(EV)).toEqual([]);
   });
 
-  // Befund 3: Zahlen als Listennummer
-  it('[AK Listennummer] Nummer außerhalb der Liste: „nicht gefunden“, kein player()-Aufruf', async () => {
-    const env = await boot();
-    await ready(env);
-    offlinePlayer(env, '41', 'Zufall');
-    expect(await cmd(env, '!rust track 41')).toContain('nicht gefunden');
-    expect(await cmd(env, '!rust track 5')).toContain('nicht gefunden');
-    expect(await cmd(env, '!rust track 99999')).toContain('nicht gefunden');
-    expect(env.bm.playerCalls).toEqual([]);
-    expect(await cmd(env, '!rust tracked')).toContain('keine Spieler getrackt');
-  });
-
-  it('[AK Listennummer] noch keine Liste (nach Neustart vor dem ersten Abruf): „nicht gefunden“, kein player()-Aufruf', async () => {
-    const env = await boot();
-    await ready(env);
-    await env.app.stop();
-    const env2 = await boot({ file: env.file, t: env.time.t + MIN });
-    offlinePlayer(env2, '2', 'Zwei');
-    expect(await cmd(env2, '!rust track 2')).toContain('nicht gefunden');
-    expect(env2.bm.playerCalls).toEqual([]);
-  });
-
-  it('[AK Listennummer] ab 100000 gilt die Zahl als BM-ID', async () => {
-    const env = await boot();
-    await ready(env);
-    offlinePlayer(env, '100000', 'Grenze');
-    const r = await cmd(env, '!rust track 100000');
-    expect(env.bm.playerCalls).toContain('100000');
-    expect(r).toContain('getrackt');
-    expect(r).toContain('Grenze');
-  });
-
-  // Befund 4: Anführungszeichen
-  it('[AK Anführungszeichen] track "Name mit Leerzeichen" Gruppe', async () => {
-    const env = await boot();
-    await ready(env);
-    env.time.t += MIN;
-    env.bm.setPlayers([...env.bm.world().players, pl(env, '1007', 'Max Mustermann', 5)]);
-    await env.app.bmPoll();
-    await settle();
-    const r = await cmd(env, '!rust track "Max Mustermann" Gruppe');
-    expect(r).toContain('getrackt');
-    expect(r).toContain('Max Mustermann');
-    expect(r).toContain('Gruppe');
-    const t = await cmd(env, '!rust tracked');
-    expect(t).toContain('Tracker „Gruppe“');
-    expect(t).toContain('Max Mustermann');
-  });
-
-  it('[AK Anführungszeichen] untrack "Raid Team" alle entfernt die Gruppe', async () => {
-    const env = await boot();
-    await ready(env);
-    await cmd(env, '!rust track 1 "Raid Team"');
-    await cmd(env, '!rust track 2 "Raid Team"');
-    await cmd(env, '!rust track 4');
-    expect(await cmd(env, '!rust tracked')).toContain('Tracker „Raid Team“');
-    expect(await cmd(env, '!rust untrack "Raid Team" alle')).toContain('Gruppe Raid Team entfernt (2 Spieler)');
-    const t = await cmd(env, '!rust tracked');
-    expect(t).not.toContain('Raid Team');
-    expect(t).toContain('Cleo');
-  });
+  // Befunde 3 und 4 (Listennummern, Anführungszeichen) betrafen `!rust track`/`untrack` und entfallen mit RCP-0053
 });

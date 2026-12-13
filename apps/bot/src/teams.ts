@@ -7,6 +7,9 @@
 // Team-Beziehung: U und V auf Rust-Server R genau dann, wenn die letzte Meldung von U für R V enthält und die letzte
 // Meldung von V für R U enthält und beide jünger als 30 Tage sind. Der Haupt-Account des Bots ist ein Teilnehmer
 // wie ein Nutzer; seine „Meldung“ ist der Team-Stand des Kerns (`App.team`), höchstens 2 min alt.
+// RCP-0053: Der Haupt-Account ist ein Nutzer (`api_users`, ohne Beitrittscode angelegt vom Kern). Für ihn selbst gilt
+// der Team-Stand des Bots als seine Meldung, wenn er keine eigene gültige für diesen Server hat; als Teammitglied
+// anderer trägt er seine Nutzer-ID (seine Einträge sind dann für sie sichtbar).
 import { createHmac, randomBytes } from 'node:crypto';
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -37,7 +40,7 @@ export interface BotStand {
 
 /** Ein Teilnehmer, mit dem gerade eine Team-Beziehung besteht */
 export interface Teammate {
-  /** Nutzer am Companion-Server; `null`: nur der Haupt-Account des Bots (ohne eigene Anmeldung) */
+  /** Nutzer am Companion-Server; `null`: nur der Haupt-Account des Bots ohne Nutzer-Zeile (vor RCP-0053) */
   userId: number | null;
   steamId: string;
   /** Name im Spiel aus der Meldung des Mitglieds selbst (beim Bot aus dessen Team-Stand) */
@@ -199,9 +202,15 @@ export function createTeams(opts: {
     teammates(userId, relayId) {
       const me = activeUser(userId);
       if (!me) return [];
+      const stand = botStand();
       const mine = reportOf(userId, relayId);
-      if (!mine || !fresh(mine.reportedAt)) return [];
-      const mineSet = new Set(mine.members);
+      const mineValid = mine !== undefined && fresh(mine.reportedAt);
+      // RCP-0053: der Haupt-Account selbst; ohne eigene gültige Meldung gilt der Team-Stand des Bots
+      const asBot = stand !== undefined && stand.steamId === me.steamId && stand.relayId === relayId && !mineValid;
+      if (!mineValid && !asBot) return [];
+      const inMine = (steamId: string) =>
+        asBot ? stand.members.some((m) => m.steamId === steamId) : mine!.members.includes(hash(steamId));
+      const isLeader = (steamId: string) => (asBot ? stand.leader === steamId : mine!.leader === hash(steamId));
       const myHash = hash(me.steamId);
       const result: Teammate[] = [];
       const others = db
@@ -212,29 +221,33 @@ export function createTeams(opts: {
         .all();
       for (const { report, user } of others) {
         if (!fresh(report.reportedAt)) continue;
-        const theirHash = hash(user.steamId);
-        if (!mineSet.has(theirHash) || !report.members.includes(myHash)) continue;
+        if (!inMine(user.steamId) || !report.members.includes(myHash)) continue;
         result.push({
           userId: user.id,
           steamId: user.steamId,
           name: report.selfName,
           lastSeen: Math.max(user.lastSeen ?? 0, report.reportedAt),
           bot: false,
-          leader: mine.leader === theirHash,
+          leader: isLeader(user.steamId),
         });
       }
-      const stand = botStand();
-      if (stand && stand.steamId !== me.steamId && botMutual(me, relayId, stand)) {
+      if (!asBot && stand && stand.steamId !== me.steamId && botMutual(me, relayId, stand)) {
         const known = result.find((t) => t.steamId === stand.steamId);
         if (known) known.bot = true;
         else {
+          // RCP-0053: der Haupt-Account hat eine Nutzer-Zeile (seine Einträge), sofern er nicht gesperrt ist
+          const botUser = db
+            .select()
+            .from(apiUsers)
+            .where(and(eq(apiUsers.steamId, stand.steamId), isNull(apiUsers.blockedAt)))
+            .get();
           result.push({
-            userId: null,
+            userId: botUser?.id ?? null,
             steamId: stand.steamId,
             name: stand.members.find((m) => m.steamId === stand.steamId)?.name ?? '',
             lastSeen: stand.at,
             bot: true,
-            leader: mine.leader === hash(stand.steamId),
+            leader: mine!.leader === hash(stand.steamId),
           });
         }
       }

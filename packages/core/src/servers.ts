@@ -29,6 +29,57 @@ export interface TeamMember {
 const TEAM_WAIT_MS = 5_000;
 const TEAM_POLL_MS = 100;
 
+/** Aktive Kopplungen mit Spieler-Token für den Server, früheste zuerst */
+function candidatesOf(db: Db, now: number, relayId: string): (Target & { steamId: string })[] {
+  return db
+    .select({ account: accounts, player: serverPlayers })
+    .from(serverPlayers)
+    .innerJoin(accounts, eq(accounts.fingerprint, serverPlayers.fingerprint))
+    .where(and(eq(serverPlayers.relayId, relayId), eq(accounts.status, 'active')))
+    .orderBy(asc(accounts.linkedAt), asc(serverPlayers.id))
+    .all()
+    .filter((c) => c.account.expiresAt > now)
+    .map((c) => ({
+      relayId,
+      fingerprint: c.account.fingerprint,
+      steamId: c.account.steamId,
+      playerId: c.player.playerId,
+      playerToken: c.player.playerToken,
+      token: c.account.token,
+    }));
+}
+
+/** Haupt-Account für den Server: gesetzter, sonst der am frühesten gekoppelte mit Spieler-Token */
+function pickOf(db: Db, now: number, relayId: string): (Target & { steamId: string }) | undefined {
+  const all = candidatesOf(db, now, relayId);
+  const main = db.select().from(rustState).where(eq(rustState.key, 'mainAccount')).get()?.value;
+  return all.find((c) => c.fingerprint === main) ?? all[0];
+}
+
+/**
+ * SteamID des Haupt-Accounts für den aktiven Server ohne Verbindung (RCP-0053: Piscord handelt als dessen Nutzer).
+ * Wie die Verbindung: gesetzter, sonst der am frühesten gekoppelte Account mit gültiger Kopplung und Spieler-Token.
+ * Ist keine Kopplung gültig, gilt derselbe Vorrang unter allen Accounts mit Spieler-Token für den Server (auch
+ * abgelaufene): die Trackerliste verschwindet nicht, nur weil eine Kopplung abläuft. `undefined` ohne aktiven Server
+ * oder ohne Account mit Spieler-Token.
+ */
+export function mainSteamId(db: Db, now: number): { relayId: string; steamId: string } | undefined {
+  const relayId = db.select().from(rustState).where(eq(rustState.key, 'activeServer')).get()?.value;
+  if (!relayId || !db.select().from(servers).where(eq(servers.relayId, relayId)).get()) return undefined;
+  const pick = pickOf(db, now, relayId);
+  if (pick) return { relayId, steamId: pick.steamId };
+  const all = db
+    .select({ fingerprint: accounts.fingerprint, steamId: accounts.steamId })
+    .from(serverPlayers)
+    .innerJoin(accounts, eq(accounts.fingerprint, serverPlayers.fingerprint))
+    .where(eq(serverPlayers.relayId, relayId))
+    .orderBy(asc(accounts.linkedAt), asc(serverPlayers.id))
+    .all();
+  const main = db.select().from(rustState).where(eq(rustState.key, 'mainAccount')).get()?.value;
+  const found = all.find((a) => a.fingerprint === main) ?? all[0];
+  return found && { relayId, steamId: found.steamId };
+}
+
 export interface ServerLink {
   /** Übernimmt `server`/`entity` aus Push oder Verlauf; `undefined` bei anderem oder unvollständigem Inhalt */
   store(account: Account, body: Record<string, unknown>): Pairing | undefined;
@@ -102,29 +153,10 @@ export function createServerLink(opts: {
     return relayId ? db.select().from(servers).where(eq(servers.relayId, relayId)).get() : undefined;
   }
 
-  /** Aktive Kopplungen mit Spieler-Token für den Server, früheste zuerst */
-  function candidates(relayId: string): Target[] {
-    return db
-      .select({ account: accounts, player: serverPlayers })
-      .from(serverPlayers)
-      .innerJoin(accounts, eq(accounts.fingerprint, serverPlayers.fingerprint))
-      .where(and(eq(serverPlayers.relayId, relayId), eq(accounts.status, 'active')))
-      .orderBy(asc(accounts.linkedAt), asc(serverPlayers.id))
-      .all()
-      .filter((c) => c.account.expiresAt > now())
-      .map((c) => ({
-        relayId,
-        fingerprint: c.account.fingerprint,
-        playerId: c.player.playerId,
-        playerToken: c.player.playerToken,
-        token: c.account.token,
-      }));
-  }
+  const candidates = (relayId: string): Target[] => candidatesOf(db, now(), relayId);
 
   function pickFor(relayId: string): Target | undefined {
-    const all = candidates(relayId);
-    const main = getState('mainAccount');
-    return all.find((c) => c.fingerprint === main) ?? all[0];
+    return pickOf(db, now(), relayId);
   }
 
   function pickTarget(): Target | undefined {

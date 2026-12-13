@@ -9,7 +9,8 @@ import { createApiServer } from './api.js';
 import { ConfigError, loadConfig, type Config } from './config.js';
 import { createLogin } from './login.js';
 import { steamOpenId } from './steam-openid.js';
-import { createTeams, loadTeamKey, loadTeamKeyFile } from './teams.js';
+import { steamLookup } from './steamweb.js';
+import { createTeams, loadTeamKey, loadTeamKeyFile, type Teams } from './teams.js';
 import { createUserStore } from './users.js';
 import { openDb } from '@rust-companion/core/db/index.js';
 import { log } from '@rust-companion/core/log.js';
@@ -21,7 +22,8 @@ import { FacepunchAuth, FacepunchPush } from '@rust-companion/core/rustplus/face
 import { FacepunchRelay } from '@rust-companion/core/rustplus/relay.js';
 
 const TICK_INTERVAL_MS = 10 * 60_000;
-const BM_POLL_INTERVAL_MS = 60_000;
+/** Takt der Battlemetrics-Abrufe (RCP-0053): je Takt höchstens ein fälliger Server, je Server einmal je Minute */
+const BM_TICK_INTERVAL_MS = 2_000;
 const INFO_INTERVAL_MS = 60_000;
 const TEAM_INTERVAL_MS = 15_000;
 const EVENTS_INTERVAL_MS = 15_000;
@@ -64,6 +66,8 @@ const chat: ChatPort = config.piscordUrl
       log,
     })
   : new NullChat();
+/** Teams (RCP-0052) für die Sichtbarkeit der Trackerliste; erst nach `createApp` angelegt (braucht `app.team`) */
+let teams: Teams | undefined;
 const app = createApp({
   chat,
   db,
@@ -76,13 +80,30 @@ const app = createApp({
   version,
   // ohne Piscord: kein Modul sendet oder fasst gemerkte Nachrichten an (gemerkte Zuordnungen bleiben)
   withoutChat: !withChat,
+  // RCP-0053: Einträge der Teammitglieder (nur mit Anmeldung per Steam gibt es Teams)
+  teammates: (userId, relayId) =>
+    (teams?.teammates(userId, relayId) ?? []).flatMap((m) =>
+      m.userId === null ? [] : [{ userId: m.userId, name: m.name }],
+    ),
+  trackerApi: config.apiListen !== undefined,
 });
 const tickTimer = setInterval(() => {
   app.tick().catch((e: unknown) => log('app', `Prüfung der Kopplungen fehlgeschlagen: ${String(e)}`));
 }, TICK_INTERVAL_MS);
 
-const bmPoll = () => app.bmPoll().catch((e: unknown) => log('bm', `Abruf fehlgeschlagen: ${String(e)}`));
-const bmTimer = config.bmToken ? setInterval(() => void bmPoll(), BM_POLL_INTERVAL_MS) : undefined;
+let bmBusy = false;
+/** ein Takt zur Zeit: hängt eine Anfrage (Frist 15 s), stauen sich keine Takte */
+const bmTick = () => {
+  if (bmBusy) return;
+  bmBusy = true;
+  void app
+    .bmTick()
+    .catch((e: unknown) => log('bm', `Abruf fehlgeschlagen: ${String(e)}`))
+    .finally(() => {
+      bmBusy = false;
+    });
+};
+const bmTimer = config.bmToken ? setInterval(bmTick, BM_TICK_INTERVAL_MS) : undefined;
 
 const infoTick = () => app.infoTick().catch((e: unknown) => log('info', `Aktualisierung fehlgeschlagen: ${String(e)}`));
 // Karten, Team, Events, Geräte, Kartenbild und Spielzeit haben ohne Chat keinen Empfänger: ohne Piscord keine Takte
@@ -121,7 +142,7 @@ function accountOf(login: NonNullable<Config['login']>) {
   }
   const tokens = createTokenStore(db);
   const users = createUserStore(db);
-  const teams = createTeams({ db, key, bot: () => app.team.current() });
+  teams = createTeams({ db, key, bot: () => app.team.current() });
   return {
     tokens,
     account: {
@@ -147,6 +168,7 @@ const api = config.apiListen
       piscord: withChat,
       log,
       ...(withAccount && { account: withAccount.account }),
+      ...(config.steamKey && { steam: steamLookup(config.steamKey) }),
     })
   : undefined;
 
@@ -205,7 +227,7 @@ if (api && config.apiListen) {
 app.start().then(
   () => {
     log('app', 'bereit');
-    if (bmTimer) void bmPoll();
+    if (bmTimer) bmTick();
     if (!withChat) {
       if (teamFeed) void teamTick();
       return;

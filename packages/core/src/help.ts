@@ -4,6 +4,8 @@ import type { ChannelRole } from './channels.js';
 
 export interface HelpOptions {
   bm: boolean;
+  /** API des Companion-Servers läuft (RCP-0053: Tracken in der App); ohne Angabe: aus */
+  trackerApi?: boolean;
   channels: { role: ChannelRole; name: string | undefined }[];
 }
 
@@ -20,13 +22,14 @@ const WRITES: Record<ChannelRole, string> = {
 
 /** Gruppen in fester Reihenfolge: Titel und Zeilen */
 function groups(opts: HelpOptions): { title: string; lines: string[] }[] {
+  // RCP-0053: Tracken und Zuordnen geschehen in der App, Piscord zeigt nur an
   const battlemetrics = opts.bm
     ? [
-        cmd('!rust bm [<id|url>]', 'Battlemetrics-Zuordnung anzeigen; mit Angabe setzen', true),
         cmd('!rust players', 'Spieler des Servers laut Battlemetrics'),
-        cmd('!rust track <nr|url> [<Gruppe>]', 'Spieler tracken'),
-        cmd('!rust untrack <nr|url>|<Gruppe> alle', 'Tracking beenden'),
         cmd('!rust tracked', 'getrackte Spieler und Gruppen'),
+        opts.trackerApi
+          ? 'Tracken und die Battlemetrics-Zuordnung geschehen in der App (Spieler & Tracker).'
+          : 'Tracken geschieht in der App und braucht die API des Companion-Servers (RC_API_LISTEN).',
       ]
     : ['Battlemetrics ist nicht eingerichtet (RC_BM_TOKEN fehlt).'];
   return [

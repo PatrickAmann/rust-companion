@@ -76,7 +76,12 @@ export const bmServers = sqliteTable('bm_servers', {
   name: text('name').notNull(),
 });
 
-/** Getrackte Spieler je Gruppe (Battlemetrics-Spieler-ID); `groupKey` ist der Gruppenname in Kleinbuchstaben. */
+/**
+ * Getrackte Spieler je Gruppe (Battlemetrics-Spieler-ID); `groupKey` ist der Gruppenname in Kleinbuchstaben.
+ * RCP-0053: Jeder Eintrag gehört einem Nutzer (`ownerId` = `api_users.id`) und gilt für einen Rust-Server
+ * (`relayId`). `ownerId` 0 und `relayId` leer: Eintrag ohne Besitzer und Server (lokale Liste der Desktop-App;
+ * am Server die Liste des Bots vor RCP-0053, bis zur Übernahme durch den Nutzer des Haupt-Accounts).
+ */
 export const bmTracked = sqliteTable(
   'bm_tracked',
   {
@@ -88,8 +93,17 @@ export const bmTracked = sqliteTable(
     name: text('name').notNull(),
     /** ms seit Epoche, `null` = unbekannt */
     lastSeen: integer('last_seen'),
+    /** Besitzer (`api_users.id`); 0 = ohne (RCP-0053) */
+    ownerId: integer('owner_id').notNull().default(0),
+    /** Rust-Server (Relay-ID); leer = ohne (RCP-0053) */
+    relayId: text('relay_id').notNull().default(''),
+    /** angelegt über: `app` (Gerät eines Nutzers), `cli` (Token der Kommandozeile), `bot` (Liste des Bots vor RCP-0053), `local` (Desktop-App) */
+    origin: text('origin').notNull().default('bot'),
   },
-  (t) => [unique().on(t.bmPlayerId, t.groupKey)],
+  (t) => [
+    unique('bm_tracked_owner_relay_player_group_unique').on(t.ownerId, t.relayId, t.bmPlayerId, t.groupKey),
+    index('bm_tracked_relay_idx').on(t.relayId, t.ownerId),
+  ],
 );
 
 /** Zustand: `activeServer` (Relay-ID) und `mainAccount` (Fingerprint). */

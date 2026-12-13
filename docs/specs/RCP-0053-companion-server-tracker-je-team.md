@@ -94,3 +94,174 @@ Patrick (2026-12-13): „Keine ‚schreibenden‘ Befehle vom Piscord-Bot (auch 
 - **Kern:** Die Trackerlogik des Bots (`packages/core/src/bm.ts`: eine Liste, ein aktiver Server, Antworten als Chat-Texte) wird zur Liste je Nutzer und Rust-Server; die Chat-Befehle rufen sie als Nutzer des Haupt-Accounts auf. Das ist keine rein additive Änderung am Kern mehr (von Patrick mit dieser Entscheidung gewollt); die sichtbaren Antworten in Piscord bleiben gleich, die bestehenden Tests dazu bleiben der Maßstab. Die Desktop-App ohne Companion-Server nutzt `createBm` weiter mit ihrer eigenen lokalen Liste: Die Umsetzung legt fest, wie beide dieselbe Logik teilen.
 - **„etc.“:** Patrick will den Bot insgesamt nur als Kanal. Geräte, Alarme, Karte und Team-Meldungen des Bots hängen weiter am Rust+-Account des Servers; was davon in den Companion-Server wandert, klären die Folgespecs.
 - Last bei vielen Battlemetrics-Servern (30 Abrufe je Minute liegen weit unter dem Limit von 300).
+
+## API: Antworten (Serverseite, Stand der Umsetzung)
+
+Vertrag für die App (Abschnitt G). Form wie RCP-0051: JSON, Zeiten in ms seit Epoche, IDs als Zeichenketten, Fehler immer `{ "error": "<kennung>", "text": "<deutscher Text>" }` (bei `ambiguous` zusätzlich `candidates`). `relay` ist die Relay-ID des Rust-Servers, wie die App sie aus Rust+ kennt und in der Team-Meldung schickt; der Server nennt sie in keiner Antwort und in keinem Log.
+
+**Was sich gegenüber RCP-0051 ändert:**
+
+- Alle Tracker-Endpunkte nehmen `relay` (Abfrage `?relay=`, bei `POST` im Rumpf). Nutzer brauchen dafür eine gültige eigene Team-Meldung für diesen Server, sonst **403 `no_report`**. Token der Kommandozeile handeln ohne `relay` als Haupt-Account auf dem aktiven Server; `relay` eines anderen Servers ergibt für sie 403 `no_report`.
+- **Übergang (Abweichung, siehe unten):** Nutzer ohne `relay` bekommen wie in RCP-0052 die Liste nur mit Team-Beziehung zum Bot (sonst 403 `no_team`), dann für dessen aktiven Server. So läuft die heutige App weiter, bis sie `relay` schickt.
+- Die Liste ist die Sicht des Nutzers (eigene Einträge und die seiner Teammitglieder), nicht mehr die eine Liste des Bots.
+- **Additiv** in `GET /tracker`: oben `server`, `weekStart`; je Mitglied `owner`, `owners`, `origin`, `lastLogin`, `weekMs`. Die bestehende App liest die Liste streng, übergeht aber unbekannte Felder (geprüft: `parseList` in `apps/desktop/src/main/companion-api.ts`, Test „Ende zu Ende“ in `test/rcp-0051-desktop-companion.test.ts`). Dieser Test brauchte nur einen gekoppelten Haupt-Account in seinen Testdaten, weil Token der Kommandozeile jetzt als dessen Nutzer handeln (F).
+- `POST /tracker` mit einem Namen: bei mehreren Online-Treffern oder Treffern der Suche bei Battlemetrics 409 `ambiguous` **mit `candidates`**, der Text lautet anders als bisher (`mehrdeutig: 2 Spieler online`, `1 Kandidat(en) gefunden, bitte wählen`). Neu sind 409 `too_many` (200 Einträge je Nutzer und Server), 409 `too_many_servers` (30 beobachtete Battlemetrics-Server) und 429 `rate_limited` für Suchen.
+- Neu: Gruppen umbenennen und entfernen, Auflösen per Steam, Zuordnung und Online-Liste je Rust-Server.
+
+**`GET /api/v1/tracker?relay=<relay>`** → 200
+
+```json
+{
+  "at": 1797069600000,
+  "ageMs": 20000,
+  "stale": false,
+  "reason": null,
+  "battlemetrics": { "enabled": true, "server": { "id": "32425690", "name": "Probe-Server BM" } },
+  "server": { "name": "Mein Rust-Server" },
+  "weekStart": 1796943600000,
+  "groups": [
+    {
+      "key": "raid",
+      "name": "Raid",
+      "online": 1,
+      "total": 2,
+      "members": [
+        {
+          "id": "1004",
+          "name": "Dieter",
+          "online": false,
+          "since": null,
+          "sinceKnown": false,
+          "lastSeen": 1797062400000,
+          "changedAt": 1797062400000,
+          "owner": "self",
+          "owners": ["self", "Bob"],
+          "origin": "app",
+          "lastLogin": 1797055200000,
+          "weekMs": 5400000
+        },
+        {
+          "id": "1001",
+          "name": "Anna",
+          "online": true,
+          "since": 1797064200000,
+          "sinceKnown": true,
+          "lastSeen": 1797069600000,
+          "changedAt": 1797064200000,
+          "owner": "Bob",
+          "owners": ["Bob"],
+          "origin": "app",
+          "lastLogin": 1797064200000,
+          "weekMs": 5400000
+        }
+      ]
+    }
+  ],
+  "entries": 2,
+  "truncated": false
+}
+```
+
+- `owner`: `self`, wenn unter den zusammengeführten Einträgen ein eigener ist, sonst der Name des Teammitglieds (Name im Spiel aus dessen eigener Team-Meldung; ohne bekannten Namen `Teammitglied`). `owners`: alle Besitzer, `self` zuerst. `origin`: Herkunft des ältesten Eintrags: `app` (Gerät eines Nutzers), `cli` (Token der Kommandozeile), `bot` (Liste des Bots vor RCP-0053, übernommen).
+- `lastLogin`: online der Sitzungsbeginn, sonst Beginn des jüngsten Abschnitts „online“ im Verlauf dieses Battlemetrics-Servers, `null` ohne. `weekMs`: Online-Zeit im Verlauf seit `weekStart` (Montag 0 Uhr in der Zeitzone des Servers, Standard `Europe/Berlin`).
+- `server`: gemeldeter Name des Rust-Servers (Team-Meldung; für die Kommandozeile der Name des aktiven Servers), `null` ohne.
+- Ohne Sicht (Token der Kommandozeile ohne Haupt-Account oder aktiven Server): 200 mit `groups: []`, `reason: "kein Server gekoppelt"`, `server: null`.
+
+**`POST /api/v1/tracker`** mit `{ "relay": "<relay>", "ref": "Anna", "group": "Raid" }`
+
+- 201/200 wie RCP-0051 (`tracked`, `already`; „schon getrackt“ gilt auch, wenn ein Teammitglied den Spieler in dieser Gruppe trackt).
+- 409 `ambiguous`:
+
+```json
+{
+  "error": "ambiguous",
+  "text": "mehrdeutig: 2 Spieler online",
+  "candidates": [
+    { "id": "1002", "name": "Bernd", "online": true },
+    { "id": "1003", "name": "Berta", "online": true }
+  ]
+}
+```
+
+  Ohne Online-Treffer sucht der Server bei Battlemetrics (`GET /players` auf dem zugeordneten Server): `candidates` mit `online: false`/`null`, Text `1 Kandidat(en) gefunden, bitte wählen`. Höchstens 20 Kandidaten. Die App trackt die gewählte ID mit einem zweiten `POST` (eine Zahl ist immer eine BM-Spieler-ID).
+- 404 `not_found`, 409 `no_mapping` („kein Battlemetrics-Server zugeordnet: in der App suchen und zuordnen“; vorher sucht der Server einmal nach dem gemeldeten Servernamen, genau ein Treffer gilt), 409 `too_many`, 409 `too_many_servers`, 409 `no_server` (Kommandozeile ohne Sicht), 429 `rate_limited` (Suchen), 502/503 wie RCP-0051.
+
+**`DELETE /api/v1/tracker/<id>?relay=…`** → 200 `untracked` (entfernt alle sichtbaren Einträge des Spielers, auch die der Teammitglieder) oder 404. **`PATCH /api/v1/tracker/<id>?relay=…`** mit `{ "group": "…" }` → 200 `regrouped` oder 404. **`GET /api/v1/tracker/<id>/history?relay=…&from=…`** wie RCP-0051, nur für sichtbare Spieler (sonst 404), Verlauf des Battlemetrics-Servers, der diesem Rust-Server zugeordnet ist.
+
+**`PATCH /api/v1/tracker/groups/<key>?relay=…`** mit `{ "name": "Nachbarn Süd" }` → 200
+
+```json
+{
+  "result": "renamed",
+  "text": "Gruppe Raid heißt jetzt Nachbarn Süd",
+  "group": { "key": "nachbarn süd", "name": "Nachbarn Süd", "players": 2 }
+}
+```
+
+`<key>` URL-kodiert (`key` aus der Liste). Gibt es die Zielgruppe schon, werden beide zusammengeführt (deren Schreibweise gilt). 404 `not_found` („Gruppe nicht gefunden“), 400 (`name` fehlt).
+
+**`DELETE /api/v1/tracker/groups/<key>?relay=…`** → 200 `{ "result": "removed", "text": "Gruppe Raid entfernt (2 Spieler)", "group": { "key": "raid", "name": "Raid", "players": 2 } }` oder 404.
+
+**`POST /api/v1/tracker/resolve`** mit `{ "relay": "<relay>", "input": "76561198000000003" }` (auch `steamcommunity.com/profiles/<SteamID64>` und `steamcommunity.com/id/<Name>`, mit oder ohne `https://`/`www.`) → 200
+
+```json
+{ "name": "Bernd", "candidates": [{ "id": "1002", "name": "Bernd", "online": true }], "text": "1 Kandidat gefunden" }
+```
+
+`name` ist der Steam-Profilname, `candidates` die Treffer auf dem zugeordneten Server (wie oben, leer: keiner; dann `text: "nicht gefunden"`). Nie von selbst getrackt. Fehler: 409 `no_steam_key` (kein `RC_STEAM_KEY`), 400 `bad_request` (andere Eingabe), 404 `not_found` (Steam kennt Profil oder Namen nicht), 409 `no_mapping`, 429 `rate_limited`, 503 `limited` (Steam-Limit, `Retry-After`), 502 `steam_error` (Schlüssel abgelehnt oder Steam nicht erreichbar).
+
+**`GET /api/v1/servers/<relay>/bm`** → 200 `{ "server": { "id": "32425690", "name": "Probe-Server BM" }, "observed": true }` (`server: null` ohne Zuordnung; `observed`: der Server fragt diesen Battlemetrics-Server gerade regelmäßig ab). `<relay>` URL-kodiert.
+
+**`GET /api/v1/servers/<relay>/bm/search?q=<Name>`** (ohne `q`: gemeldeter Servername) → 200 `{ "servers": [{ "id": "555", "name": "Zweiter Server", "players": 1, "maxPlayers": 10 }] }`, höchstens 20; 429 `rate_limited`.
+
+**`PUT /api/v1/servers/<relay>/bm`** mit `{ "id": "556" }` (auch Adresse `…/servers/rust/556`) → 200 `{ "result": "mapped", "server": { "id": "556", "name": "Zweiter Server" } }`; 404 `not_found` (bei Battlemetrics unbekannt), 400, 502/503. Gilt für alle Nutzer dieses Rust-Servers.
+
+**`GET /api/v1/servers/<relay>/players`** → 200
+
+```json
+{
+  "server": { "id": "32425690", "name": "Probe-Server BM" },
+  "at": 1797069600000,
+  "ageMs": 20000,
+  "stale": false,
+  "reason": null,
+  "players": [{ "id": "1001", "name": "Anna", "since": 1797064200000, "sinceKnown": true, "groups": ["Raid"] }],
+  "total": 1,
+  "truncated": false
+}
+```
+
+Längste Sitzung zuerst; `groups`: Gruppen der sichtbaren Einträge (für andere Teams leer). Ist der letzte Abruf älter als 1 min, holt der Server einmal neu (höchstens ein Abruf je Minute und Battlemetrics-Server). Höchstens 500 Spieler (`truncated`). Ohne Daten `at: null`, `reason` (z. B. `kein Server zugeordnet`).
+
+Alle `…/servers/<relay>/…` brauchen wie die Tracker-Endpunkte eine gültige Team-Meldung (403 `no_report`). Allgemeine Antworten (401, 404, 405, 413, 414, 415, 429, 500) wie RCP-0051.
+
+## Umsetzung Serverseite
+
+Stand 2026-12-13, auf dem Branch `claude/desktop-app`. Festlegungen mit Begründung:
+
+- **Kern statt Bot (Architektur):** Die Trackerlogik bleibt in `packages/core/src/bm.ts` und wird zu einer Sicht auf `bm_tracked` (`BmScope`: Rust-Server, sichtbare Besitzer, Besitzer und Herkunft neuer Einträge, Namen der Teammitglieder, Grenze). Die Desktop-App ohne Companion-Server ruft `createBm` unverändert auf und bekommt `LOCAL_SCOPE` (Besitzer 0, ohne Server): ihre Zeilen tragen genau diese Werte (Standard der Migration), ihr Verhalten und ihre Tests bleiben gleich; `apps/desktop` ist nicht geändert. Der Bot gibt mit `scope` die Sicht des Haupt-Accounts für Piscord vor und mit `servers: 'all'` die Beobachtung aller Server; die API arbeitet über `scoped(scope)` und `servers`. So teilen App und Server dieselben Regeln (Gruppen, Namen, Antworttexte) ohne zweite Fassung.
+- **Teams über einen Port, nicht im Kern:** `teams.ts` bleibt im Bot (HMAC-Schlüssel, Meldungen, API-Nutzer). Der Kern bekommt `AppOptions.teammates(userId, relayId)` und baut daraus die Besitzerliste; ohne Anmeldung per Steam gibt es keine Teams und jeder sieht nur seine Einträge. So hängt der Kern nicht vom Bot ab.
+- **Datenmodell:** additive Spalten `owner_id` (0 = ohne), `relay_id` (leer = ohne), `origin` (Standard `bot`) an `bm_tracked`; der eindeutige Schlüssel ist jetzt (Besitzer, Rust-Server, Spieler, Gruppe), Migration `0016`. Keine eigene Tabelle für Besitzer oder Teams: Sichtbarkeit wird bei jeder Anfrage aus den Team-Meldungen berechnet, Zusammenführen geschieht beim Lesen (gleicher Spieler in gleicher Gruppe einmal, ältester Eintrag bestimmt Reihenfolge, Name und Herkunft). „Schon getrackt“ gilt, wenn ein sichtbarer Eintrag existiert: es entsteht kein zweiter.
+- **Haupt-Account als Nutzer:** `mainSteamId` (`servers.ts`) wählt wie die Verbindung (gesetzter, sonst frühester gültiger Account mit Spieler-Token für den aktiven Server); ist keine Kopplung gültig, gilt derselbe Vorrang unter allen Accounts mit Spieler-Token (auch abgelaufenen), damit die Liste beim Ablauf einer Kopplung nicht verschwindet. Der Kern legt für dessen SteamID eine Zeile in `api_users` an (zugelassen ohne Beitrittscode, auch ohne `RC_API_LISTEN`). In `teams.ts` gilt für ihn der Team-Stand des Bots als seine Meldung, wenn er keine eigene gültige hat, und als Teammitglied anderer trägt er seine Nutzer-ID.
+- **Übernahme der alten Liste:** beim ersten Aufruf je Lauf, sobald Haupt-Account und aktiver Server bekannt sind, gehen alle Zeilen ohne Besitzer und Server auf ihn über (`update or ignore`; Dubletten zu schon vorhandenen Einträgen fallen weg), Log `n Einträge der bisherigen Liste übernommen (Server <Name>)`. Ohne Haupt-Account oder aktiven Server bleiben sie unverändert liegen und unsichtbar.
+- **Beobachtung:** `service.ts` ruft `app.bmTick()` alle 2 s auf (ein Takt zur Zeit); jeder Takt fragt höchstens einen fälligen Battlemetrics-Server ab (der am längsten wartende, je Server höchstens einmal je Minute). Damit verteilen sich bis zu 30 Abrufe über die Minute. Beobachtet werden der Server des aktiven Rust-Servers (wie bisher immer, für Piscord und die Info-Karte) und die Server aller Rust-Server mit Einträgen, in der Reihenfolge ihres ältesten Eintrags, höchstens 30. 429, 401 und Ausfall pausieren wie bisher alle Abrufe (ein Token); `NOT_FOUND` pausiert nur diesen Server 1 min (Text „zugeordneter Server unbekannt, neu zuordnen in der App“). Name und „zuletzt gesehen“ schreibt jeder Abruf für alle Einträge der zugeordneten Rust-Server fort; Meldungen gehen nur für die Sicht des Haupt-Accounts in den Kanal `events`. Der Verlauf (`bm_observed`) schreibt je Abruf nur die Spieler, die auf diesem Battlemetrics-Server getrackt sind (`BmSnapshot.tracked`). `app.bmPoll()` (aktiver Server sofort) bleibt für Tests und `!rust`-Abläufe.
+- **Suche nach dem Server:** fehlt die Zuordnung, sucht der erste Track (und die Auflösung) nach dem gemeldeten Servernamen, höchstens alle 10 min je Rust-Server (Regel der automatischen Zuordnung). Zuordnen per `PUT` darf jeder mit gültiger Meldung; der Server prüft die ID mit `server(id)` und loggt `<Gerät>: Battlemetrics-Zuordnung für <Servername>: <BM-ID>`.
+- **Kandidaten:** ein einzelner Online-Treffer wird getrackt (wie bisher), sonst Kandidaten; ohne Online-Treffer `searchPlayers` (optionale Port-Methode aus RCP-0046, jetzt auch vom Kern genutzt).
+- **Steam:** `apps/bot/src/steamweb.ts` (Port `SteamLookup`, echt `steamLookup(key)`): eigene Fassung wie RCP-0047 (Schlüssel nur in der Adresse, kein Log im Modul, `redirect: 'error'`, 10 s, höchstens 100 000 Byte, Fehler nur mit Art und Statuscode). `RC_STEAM_KEY` nur mit `RC_API_LISTEN`, 20 bis 64 Buchstaben und Ziffern (sonst Exit 2 ohne den Wert). Die eingegebene SteamID wird nur an Steam geschickt, weder gespeichert noch geloggt (Test prüft Datenbankdatei und Log). Nach Steam-429 pausiert die Auflösung um `Retry-After` (mindestens 1 min).
+- **Grenzen:** Suchen (Tracken per Name, Auflösen, Serversuche) 10 je Minute je Nutzer (Token der Kommandozeile je Token), `searchesPerUser`; 200 Einträge je Nutzer und Rust-Server (`BM_ENTRIES_MAX`); 30 Server (`BM_SERVERS_MAX`); 20 Kandidaten; Online-Liste höchstens 500.
+- **Kein Leck:** Fremde Einträge, Gruppen und Spieler antworten genau wie unbekannte (404 mit gleichem Text); Zähler (`entries`, `total`, `online`) zählen nur die Sicht; die Online-Liste ist für alle gleich (öffentliche Battlemetrics-Daten), ihre `groups` zeigen nur die Sicht. Zeitverhalten: dieselben Abfragen für sichtbare und unsichtbare Ziele (keine Anfrage an Battlemetrics beim Entfernen/Ändern), nicht gemessen.
+- **Piscord (F):** `!rust track`, `!rust untrack`, `!rust bm` antworten mit einem festen Satz (`TRACK_IN_APP`) ohne Wirkung; die Hilfe nennt sie nicht mehr und sagt, dass Tracken in der App geschieht (ohne API: dass es die API braucht). `!rust tracked`, `!rust players`, die Meldungen im Kanal `events`, die Karte „Spieler online“ und `alarmLines` zeigen die Sicht des Haupt-Accounts auf dem aktiven Server. Einträge, die nur Teammitgliedern gehören, tragen in `!rust tracked`, `!rust players` und den Meldungen den Zusatz `von <Name>` (z. B. `Login: Bernd (Raid, von Bob)`); die Karte „Spieler online“ und die Alarm-Zeilen bleiben ohne Zusatz (kompakt). Für ein Team ohne weitere Nutzer sind alle Texte gleich wie bisher. Ohne Haupt-Account antwortet `!rust tracked` mit `kein Server gekoppelt`; ohne `RC_API_LISTEN` und ohne Einträge mit `TRACK_NEEDS_API`.
+- **Kommandozeilen-Token:** handeln als Haupt-Account auf dem aktiven Server (Herkunft `cli`); ohne ihn: Liste leer mit Grund, Tracken 409 `no_server`, Entfernen/Ändern/Verlauf 404.
+- **`GET /me`:** `tracker.allowed` bleibt die Team-Beziehung zum Bot (RCP-0052) und sagt nur noch, ob der Übergang ohne `relay` geht.
+
+Geänderte bestehende Tests (gestrichene Befehle oder von dieser Spec verlangtes Verhalten): `rcp-0008-bm` (Abschnitte zu `!rust track`/`untrack`/`bm` durch Prüfungen des festen Satzes ersetzt; Vorbereitung über `test/helpers/tracker.ts`; „Tracker serverunabhängig“ wird „Tracker je Server“; Entkoppeln des Haupt-Accounts), `rcp-0010-karten`, `rcp-0020-spalten`, `rcp-0011-info`, `rcp-0018-spieler`, `rcp-0009-alarm-gegner` (Vorbereitung ohne Chat-Befehl, erwartete Anzeigen unverändert), `rcp-0017-hilfe` (Befehlsliste), `rcp-0046` (der Kern darf `searchPlayers` nutzen), `rcp-0051-companion-server` (Piscord-Befehle, additive Felder, Kandidaten), `rcp-0051-server-nacharbeit` (Ersatz-Tracker mit neuer Schnittstelle), `rcp-0051-desktop-companion` „Ende zu Ende“ (gekoppelter Haupt-Account in den Testdaten). Neue Tests: `test/rcp-0053-companion-tracker-team.test.ts`, `test/rcp-0053-piscord-anzeige.test.ts`.
+
+## Offen / nicht geprüft (Serverseite)
+
+- **Abweichung (Übergang):** Nutzer ohne `relay` bekommen wie in RCP-0052 die Liste des aktiven Servers des Bots (mit Team-Beziehung zum Bot), statt 400. Grund: die heutige App schickt kein `relay`; ohne Übergang bräche sie bis G. Entfällt, sobald die App `relay` sendet (dann 400 wie in D vorgesehen).
+- `ResolveVanityURL`, `GetPlayerSummaries` und die Namenssuche `GET /players` sind nur gegen gestellte Antworten geprüft (wie RCP-0046/0047); die Kandidaten der Suche hängen davon ab, was ein gewöhnlicher Token sieht.
+- Zeitverhalten über Team-Grenzen ist nicht gemessen, nur dieselben Wege für sichtbare und unsichtbare Ziele.
+- `lastLogin` ist der Beginn des jüngsten Abschnitts „online“; eine Lücke über 5 min mitten in einer Sitzung beginnt einen neuen Abschnitt (dann ist der Wert zu spät).
+- Ein gesperrter Haupt-Account (`user block`) sieht in Piscord weiter seine eigenen Einträge, nur keine der Teammitglieder.
+- Der aktive Server wird immer beobachtet, auch ohne Einträge (Piscord, Info-Karte); er zählt zu den 30.
+- Piscord-Sicht hängt am Team-Stand des Bots (höchstens 2 min alt): ohne Verbindung des Haupt-Accounts zeigt Piscord nur dessen eigene Einträge.

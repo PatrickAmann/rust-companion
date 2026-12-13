@@ -12,6 +12,7 @@ import { createApiServer, DEFAULT_LIMITS, type ApiLimits } from '../apps/bot/src
 import { NullChat } from '../apps/bot/src/null-chat.js';
 import { createTokenStore, tokenCommand } from '../apps/bot/src/tokens.js';
 import { createApp, type AppTracker } from '../packages/core/src/app.js';
+import type { BmScope, BmScoped, BmServers } from '../packages/core/src/bm.js';
 import { CONFIRM_MS, createBmHistory, KEEP_DAYS, PLAUSIBLE_MS } from '../packages/core/src/bmhistory.js';
 import { openDb, type Db } from '../packages/core/src/db/index.js';
 import {
@@ -39,14 +40,12 @@ afterEach(async () => {
   for (const c of closers.splice(0)) await c();
 });
 
-/** Tracker-Zugang für die API ohne Bot; `track` lässt sich verzögern */
+/** Tracker-Zugang für die API ohne Bot; `track` lässt sich verzögern (RCP-0053: Sicht des Haupt-Accounts) */
 function fakeTracker(delayMs = 0): AppTracker {
-  return {
-    enabled: true,
-    active: () => ({ name: 'S' }),
-    mapping: () => undefined,
+  const scope: BmScope = { relayId: RELAY, owners: [1], owner: 1, origin: 'cli', serverName: 'S' };
+  const notFound = { code: 'not_found', text: 'nicht gefunden' } as const;
+  const list: BmScoped = {
     state: () => ({ at: null, stale: false, reason: null, groups: [] }),
-    history: () => undefined,
     track: async () => {
       await sleep(delayMs);
       return {
@@ -55,8 +54,29 @@ function fakeTracker(delayMs = 0): AppTracker {
         player: { id: '1', name: 'X', group: 'Allgemein' },
       };
     },
-    untrack: () => ({ code: 'not_found', text: 'nicht gefunden' }),
-    regroup: () => ({ code: 'not_found', text: 'nicht gefunden' }),
+    untrack: () => notFound,
+    regroup: () => notFound,
+    renameGroup: () => notFound,
+    removeGroup: () => notFound,
+    candidates: async () => notFound,
+  };
+  return {
+    enabled: true,
+    active: () => ({ relayId: RELAY, name: 'S' }),
+    mapping: () => undefined,
+    mainUser: () => 1,
+    scope: () => scope,
+    mainScope: () => scope,
+    scoped: () => list,
+    servers: {} as BmServers,
+    sections: () => ({ sections: [], truncated: false }),
+    summary: () => new Map(),
+    weekStart: () => 0,
+    state: () => list.state(),
+    history: () => undefined,
+    track: (ref, group) => list.track(ref, group),
+    untrack: () => notFound,
+    regroup: () => notFound,
   };
 }
 

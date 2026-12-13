@@ -59,6 +59,9 @@ export interface Battlemetrics {
    * Bot ruft es nicht. Leere Liste: kein Treffer (oder der Token sieht keine); ohne Zugriff `UNAUTHORIZED`/`NOT_FOUND`.
    */
   matchSteamId?(steamId: string): Promise<BmPlayerMatch[]>;
-  /** Spieler mit diesem Namen, die auf dem Server gesehen wurden, auch offline (optional, RCP-0046) */
+  /**
+   * Spieler mit diesem Namen, die auf dem Server gesehen wurden, auch offline (optional, RCP-0046; seit RCP-0053 auch
+   * für die Kandidaten des Companion-Servers)
+   */
   searchPlayers?(name: string, serverId: string): Promise<BmPlayerFound[]>;
 }

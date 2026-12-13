@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../packages/core/src/app.js';
 import type { ChatMessage } from '../packages/core/src/chat.js';
 import { openDb } from '../packages/core/src/db/index.js';
+import { trackAsApp } from './helpers/tracker.js';
 import { BattlemetricsError } from '../packages/core/src/battlemetrics/ports.js';
 import type {
   Battlemetrics,
@@ -315,6 +316,7 @@ async function boot(o: BootOpts = {}) {
   relay.teams['relay-1'] = TEAM_ALL;
   relay.teams['relay-2'] = TEAM_ALL;
   const bm = o.bm ?? new FakeBm();
+  const db = openDb(file);
   const app = createApp({
     chat,
     version: '1.0.0',
@@ -322,14 +324,14 @@ async function boot(o: BootOpts = {}) {
     log: (line: string) => {
       o.logs?.push(line);
     },
-    db: openDb(file),
+    db,
     auth,
     push,
     relay,
     ...(o.noBm ? {} : { bm }),
   } as never) as BmApp;
   await app.start();
-  return { chat, auth, push, relay, bm, app, time, file };
+  return { chat, auth, push, relay, bm, app, time, file, db };
 }
 type Env = Awaited<ReturnType<typeof boot>>;
 
@@ -365,8 +367,10 @@ async function ask(env: Env, text: string, author = ALICE, channel = CH): Promis
   return env.chat.msgs(channel)[before]!;
 }
 
+/** RCP-0053: Tracken geschieht in der App; angelegt wie die App es tut (Nutzer des Haupt-Accounts) */
 async function track(env: Env, ref: string) {
-  const r = (await ask(env, `!rust track ${ref}`)).content;
+  const r = await trackAsApp(env.db, env.app, ref);
+  await settle();
   expect(r).toContain('getrackt');
   expect(r).not.toContain('nicht gefunden');
   expect(r).not.toContain('mehrdeutig');

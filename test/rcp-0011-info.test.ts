@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../packages/core/src/app.js';
 import type { ChatMessage } from '../packages/core/src/chat.js';
 import { openDb } from '../packages/core/src/db/index.js';
+import { mapAsApp } from './helpers/tracker.js';
 import { BattlemetricsError } from '../packages/core/src/battlemetrics/ports.js';
 import type {
   Battlemetrics,
@@ -387,7 +388,8 @@ async function setupInfoHere(env: Env, channel: number) {
 async function bmAssigned(env: Env) {
   env.bm!.searchResults = [{ id: BMID, name: BMNAME, players: 0, maxPlayers: 200 }];
   env.bm!.setWorld();
-  env.chat.say(`!rust bm ${BMID}`, ADMIN, false, CH);
+  // RCP-0053: die Zuordnung setzt die App
+  await mapAsApp(env.app, SRV1.id, BMID);
   await settle();
   await env.app.bmPoll();
   await settle();

@@ -92,6 +92,7 @@ describe('RCP-0027 Kern ohne Piscord und ohne Zeichenbibliothek', () => {
       'piscord-chat.ts',
       'service.ts',
       'steam-openid.ts',
+      'steamweb.ts',
       'teams.ts',
       'tokens.ts',
       'users.ts',

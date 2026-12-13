@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { CHANNEL_ROLES, channelByName, isChannelRole, type ChannelRole } from './channels.js';
 import type { Card, ChatMessage, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
@@ -7,13 +7,21 @@ import { createAlarms } from './alarms.js';
 import { cardModes, fitCards, lineField } from './cards.js';
 import { helpCards, helpText } from './help.js';
 import type { Battlemetrics } from './battlemetrics/ports.js';
-import { createBm, type BmTrackedState, type BmTrackOutcome } from './bm.js';
-import { CONFIRM_MS, createBmHistory, type BmSection } from './bmhistory.js';
-import { channelRoles, accounts, serverPlayers } from './db/schema.js';
+import {
+  BM_ENTRIES_MAX,
+  createBm,
+  type BmScope,
+  type BmScoped,
+  type BmServers,
+  type BmTrackedState,
+  type BmTrackOutcome,
+} from './bm.js';
+import { CONFIRM_MS, createBmHistory, weekStart, type BmSection, type BmSummary } from './bmhistory.js';
+import { apiUsers, bmTracked, channelRoles, accounts, serverPlayers } from './db/schema.js';
 import { createInfo } from './info.js';
 import { createPlayers } from './players.js';
 import { createLog } from './log.js';
-import { createServerLink } from './servers.js';
+import { createServerLink, mainSteamId } from './servers.js';
 import { createDevices } from './devices.js';
 import { createEvents } from './events.js';
 import { createMap, type MapRenderer } from './map.js';
@@ -56,14 +64,44 @@ export interface AppOptions {
    * bleiben stehen. Erinnerungen vor dem Ablauf einer Kopplung gelten nicht als zugestellt. Standard: aus.
    */
   withoutChat?: boolean;
+  /**
+   * Teilnehmer, mit denen ein Nutzer des Companion-Servers auf einem Rust-Server gerade in einer Team-Beziehung steht
+   * (RCP-0052/0053, `Teams.teammates` des Bots; nur solche mit eigenem Nutzer). Ohne: niemand (jeder sieht nur seine
+   * eigenen Einträge).
+   */
+  teammates?: (userId: number, relayId: string) => { userId: number; name: string }[];
+  /**
+   * Läuft die API des Companion-Servers (RCP-0053)? Ohne sie lässt sich nichts tracken: `!rust tracked` sagt das, wenn
+   * es keine Einträge gibt. Standard: aus.
+   */
+  trackerApi?: boolean;
 }
 
 /** Zugriff auf Tracker und Verlauf ohne Chat, für die API des Servers (RCP-0051) */
 export interface AppTracker {
   /** Battlemetrics-Modul eingerichtet (`bm` angegeben) */
   readonly enabled: boolean;
-  /** aktiver Server (Name), `undefined` ohne */
-  active(): { name: string } | undefined;
+  /** aktiver Server (Relay-ID nur für die Sicht, nie in Antworten), `undefined` ohne */
+  active(): { relayId: string; name: string } | undefined;
+  /**
+   * Nutzer des Haupt-Accounts (`api_users.id`, RCP-0053) für den aktiven Server; legt ihn ohne Beitrittscode an und
+   * übernimmt die Liste des Bots von vor RCP-0053. `undefined` ohne aktiven Server oder ohne gültige Kopplung.
+   */
+  mainUser(): number | undefined;
+  /** Sicht eines Nutzers auf einem Rust-Server: eigene Einträge und die seiner Teammitglieder (RCP-0053) */
+  scope(userId: number, relayId: string, opts: { origin: string; serverName?: string }): BmScope;
+  /** Sicht des Haupt-Accounts auf dem aktiven Server (Piscord, Token der Kommandozeile); `undefined` ohne */
+  mainScope(origin: string): BmScope | undefined;
+  /** Trackerliste in einer Sicht (RCP-0053) */
+  scoped(scope: BmScope): BmScoped;
+  /** Zuordnung und Online-Liste je Rust-Server (RCP-0053) */
+  readonly servers: BmServers;
+  /** Abschnitte eines Spielers auf einem Battlemetrics-Server (RCP-0053) */
+  sections(playerId: string, bmId: string, from: number, max: number): { sections: BmSection[]; truncated: boolean };
+  /** Letzter Login und Online-Zeit seit `from` je Spieler aus dem Verlauf (RCP-0053) */
+  summary(ids: string[], bmId: string, from: number): Map<string, BmSummary>;
+  /** Beginn der laufenden Woche (Montag 0 Uhr in der Zeitzone der App) */
+  weekStart(): number;
   /** Zuordnung des aktiven Servers zu einem Battlemetrics-Server */
   mapping(): { bmId: string; name: string } | undefined;
   state(): BmTrackedState;
@@ -108,8 +146,13 @@ export interface App {
   stop(): Promise<void>;
   /** Prüft die Abläufe der Kopplungen (Erinnerung, Ablauf); `main.ts` ruft sie alle 10 min auf */
   tick(): Promise<void>;
-  /** Holt einmal die Battlemetrics-Daten; `main.ts` ruft es beim Start und alle 60 s auf. Ohne `bm` oder aktiven Server ohne Wirkung. */
+  /** Holt einmal die Battlemetrics-Daten des aktiven Servers. Ohne `bm` oder aktiven Server ohne Wirkung. */
   bmPoll(): Promise<void>;
+  /**
+   * Fragt höchstens einen fälligen Battlemetrics-Server ab (RCP-0053: alle mit Einträgen und der des aktiven Servers,
+   * je Server höchstens einmal je Minute); `service.ts` ruft es alle 2 s auf, so verteilen sich die Abrufe.
+   */
+  bmTick(): Promise<void>;
   /** Aktualisiert die Karte „Server“ im Kanal `info`; `main.ts` ruft es beim Start und alle 60 s auf */
   infoTick(): Promise<void>;
   /** Verfolgt das Team (Karte „Team“ im Kanal `info`, Ereignisse im Kanal `team`); `main.ts` ruft es beim Start und alle 15 s auf */
@@ -144,6 +187,12 @@ const PLAYERS_COMMAND = /^!rust players(?!\S)/i;
 const TRACK_COMMAND = /^!rust track(?!\S)/i;
 const UNTRACK_COMMAND = /^!rust untrack(?!\S)/i;
 const TRACKED_COMMAND = /^!rust tracked(?!\S)/i;
+/** RCP-0053: Antwort auf `!rust track`, `!rust untrack` und `!rust bm` */
+export const TRACK_IN_APP =
+  'Tracken, Entfernen und die Battlemetrics-Zuordnung geschehen jetzt in der App (Spieler & Tracker); Piscord zeigt sie nur an.';
+/** RCP-0053: `!rust tracked` ohne Einträge, wenn die API des Companion-Servers nicht läuft */
+export const TRACK_NEEDS_API =
+  'keine Spieler getrackt. Tracken geschieht in der App und braucht die API des Companion-Servers (RC_API_LISTEN).';
 const MAP_COMMAND = /^!rust karte(?!\S)/i;
 const TIME_COMMAND = /^!time$/i;
 const DEVICES_COMMAND = /^!rust geraete(?!\S)/i;
@@ -212,6 +261,52 @@ export function createApp(opts: AppOptions): App {
   // Verlauf der getrackten Spieler bei jedem erfolgreichen Abruf (RCP-0051, gleiche Fassung wie die Desktop-App)
   // dauerhaft laufend: nach einer langen Pause gilt die neue Zeit, sobald Abrufe sie einen Tag lang bestätigen
   const history = opts.bm ? createBmHistory({ db, now, confirmMs: CONFIRM_MS }) : undefined;
+
+  /** Liste des Bots von vor RCP-0053 noch nicht übernommen (einmal je Lauf, sobald Haupt-Account und Server bekannt) */
+  let legacy = true;
+  function mainUser(): { id: number; relayId: string; serverName: string } | undefined {
+    const main = mainSteamId(db, now());
+    const server = servers.active();
+    if (!main || !server || server.relayId !== main.relayId) return undefined;
+    db.insert(apiUsers)
+      .values({ steamId: main.steamId, admittedAt: now(), lastSeen: null })
+      .onConflictDoNothing()
+      .run();
+    const user = db.select().from(apiUsers).where(eq(apiUsers.steamId, main.steamId)).get();
+    if (!user) return undefined;
+    if (legacy) {
+      legacy = false;
+      // Einträge ohne Besitzer gehen auf den Haupt-Account und den aktiven Server über; gleiche Einträge, die er
+      // dort schon hat, ersetzen sie (Konflikt mit dem eindeutigen Schlüssel)
+      const moved = db.run(
+        sql`update or ignore bm_tracked set owner_id = ${user.id}, relay_id = ${main.relayId} where owner_id = 0 and relay_id = ''`,
+      );
+      db.delete(bmTracked)
+        .where(and(eq(bmTracked.ownerId, 0), eq(bmTracked.relayId, '')))
+        .run();
+      if (moved.changes > 0)
+        log('bm', `${moved.changes} Einträge der bisherigen Liste übernommen (Server ${server.name})`);
+    }
+    return { id: user.id, relayId: main.relayId, serverName: server.name };
+  }
+  function scopeOf(userId: number, relayId: string, o: { origin: string; serverName?: string }): BmScope {
+    const mates = opts.teammates?.(userId, relayId).filter((m) => m.userId !== userId) ?? [];
+    const names = new Map(mates.map((m) => [m.userId, m.name]));
+    return {
+      relayId,
+      owners: [userId, ...names.keys()],
+      owner: userId,
+      origin: o.origin,
+      ...(o.serverName !== undefined && { serverName: o.serverName }),
+      ownerName: (id) => (id === userId ? undefined : (names.get(id) ?? undefined)),
+      max: BM_ENTRIES_MAX,
+    };
+  }
+  function mainScope(origin: string): BmScope | undefined {
+    const main = mainUser();
+    return main && scopeOf(main.id, main.relayId, { origin, serverName: main.serverName });
+  }
+
   const battlemetrics = createBm({
     db,
     bm: opts.bm,
@@ -222,6 +317,9 @@ export function createApp(opts: AppOptions): App {
     formatDuration,
     now,
     log,
+    // RCP-0053: Piscord zeigt die Sicht des Haupt-Accounts; beobachtet werden alle Server mit Einträgen
+    scope: () => mainScope('bot'),
+    servers: 'all',
     onSnapshot: (s) => {
       try {
         history?.record(s);
@@ -238,12 +336,22 @@ export function createApp(opts: AppOptions): App {
       log('bm', `Verlauf nicht aufgeräumt: ${e instanceof Error ? e.name : 'Fehler'}`);
     }
   }
+  const timeZone = opts.timeZone ?? 'Europe/Berlin';
   const tracker: AppTracker = {
     enabled: opts.bm !== undefined,
     active: () => {
       const server = servers.active();
-      return server ? { name: server.name } : undefined;
+      return server ? { relayId: server.relayId, name: server.name } : undefined;
     },
+    mainUser: () => mainUser()?.id,
+    scope: scopeOf,
+    mainScope,
+    scoped: (scope) => battlemetrics.scoped(scope),
+    servers: battlemetrics.servers,
+    sections: (playerId, bmId, from, max) =>
+      history ? history.sections(playerId, bmId, from, max) : { sections: [], truncated: false },
+    summary: (ids, bmId, from) => (history ? history.summary(ids, bmId, from) : new Map()),
+    weekStart: () => weekStart(now(), timeZone),
     mapping: () => battlemetrics.mapping(),
     state: () => battlemetrics.trackedState(),
     history(playerId, from, max) {
@@ -671,6 +779,7 @@ export function createApp(opts: AppOptions): App {
     const channels = chat.channels();
     const help = {
       bm: opts.bm !== undefined,
+      trackerApi: opts.trackerApi === true,
       channels: CHANNEL_ROLES.map((role) => {
         const id = channelFor(role);
         const name = channels.find((c) => c.id === id)?.name;
@@ -799,15 +908,9 @@ export function createApp(opts: AppOptions): App {
     if (ALARM_COMMAND.test(text)) return { ownChain: false, task: () => handleAlarm(m) };
     if (DEVICES_COMMAND.test(text)) return { ownChain: false, task: () => handleDevices(m) };
     if (DEVICE_COMMAND.test(text)) return { ownChain: false, task: () => handleDevice(m) };
-    const argsOf = (word: string) => text.slice(`!rust ${word}`.length);
-    if (BM_COMMAND.test(text)) {
-      return {
-        ownChain: false,
-        task: async () => {
-          await reply(m.channelId, await battlemetrics.bm(m.author, argsOf('bm')));
-          playersTick().catch(failed('Spieler-Karte'));
-        },
-      };
+    // RCP-0053: Piscord zeigt nur an; Tracken und Zuordnen geschehen in der App
+    if (BM_COMMAND.test(text) || TRACK_COMMAND.test(text) || UNTRACK_COMMAND.test(text)) {
+      return { ownChain: false, task: () => reply(m.channelId, TRACK_IN_APP) };
     }
     if (PLAYERS_COMMAND.test(text)) {
       return {
@@ -818,16 +921,14 @@ export function createApp(opts: AppOptions): App {
         },
       };
     }
-    if (TRACK_COMMAND.test(text)) {
-      return { ownChain: false, task: async () => reply(m.channelId, await battlemetrics.track(argsOf('track'))) };
-    }
-    if (UNTRACK_COMMAND.test(text)) {
-      return { ownChain: false, task: async () => reply(m.channelId, battlemetrics.untrack(argsOf('untrack'))) };
-    }
     if (TRACKED_COMMAND.test(text)) {
       return {
         ownChain: false,
         task: async () => {
+          if (opts.bm && !mainUser()) return reply(m.channelId, 'kein Server gekoppelt');
+          if (opts.bm && !opts.trackerApi && battlemetrics.trackedState().groups.length === 0) {
+            return reply(m.channelId, TRACK_NEEDS_API);
+          }
           const cards = cardModes(chat).cards ? battlemetrics.trackedCards() : undefined;
           return cards ? replyCards(m.channelId, cards) : reply(m.channelId, battlemetrics.tracked());
         },
@@ -962,6 +1063,12 @@ export function createApp(opts: AppOptions): App {
         keepHistory();
         return playersTick().catch(failed('Spieler-Karte'));
       }),
+    bmTick: async () => {
+      if (!opts.bm || closing) return;
+      const activePolled = await battlemetrics.tick();
+      keepHistory();
+      if (activePolled) await playersTick().catch(failed('Spieler-Karte'));
+    },
     infoTick,
     teamTick,
     playersTick,

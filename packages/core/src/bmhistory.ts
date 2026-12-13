@@ -1,7 +1,7 @@
 // Verlauf getrackter Spieler (RCP-0041, in den Kern gezogen mit RCP-0051): aus jedem erfolgreichen
 // Battlemetrics-Abruf je getracktem Spieler aneinander anschließende Abschnitte „online“ oder „offline“ in
 // `bm_observed`. Nutzen Desktop-App (solange sie läuft) und Bot (rund um die Uhr) in derselben Fassung.
-import { and, desc, eq, gt, lt, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, lt, lte, sql } from 'drizzle-orm';
 import type { BmSnapshot } from './bm.js';
 import type { Db } from './db/index.js';
 import { bmObserved, bmTracked } from './db/schema.js';
@@ -29,9 +29,58 @@ export interface BmSection {
   end: number;
 }
 
+/** Letzter Login und Online-Zeit eines Spielers aus dem Verlauf (RCP-0053) */
+export interface BmSummary {
+  /** Beginn des jüngsten Abschnitts „online“ (ms seit Epoche); `null`: nie online gesehen */
+  lastLogin: number | null;
+  /** Online-Zeit ab `from` (ms) */
+  onlineMs: number;
+}
+
+/**
+ * Beginn der Woche von `t` (Montag 0 Uhr) in der Zeitzone (RCP-0053, Spalte „Diese Woche“). Über eine
+ * Zeitumstellung am Montag um Mitternacht hinweg genau genug (die Umstellung liegt in Europa sonntags).
+ */
+export function weekStart(t: number, timeZone: string): number {
+  const format = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+    hourCycle: 'h23',
+    weekday: 'short',
+  });
+  const parts = (ms: number) => {
+    const p = Object.fromEntries(format.formatToParts(ms).map((x) => [x.type, x.value]));
+    return {
+      y: Number(p.year),
+      m: Number(p.month),
+      d: Number(p.day),
+      local: Date.UTC(
+        Number(p.year),
+        Number(p.month) - 1,
+        Number(p.day),
+        Number(p.hour),
+        Number(p.minute),
+        Number(p.second),
+      ),
+      weekday: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(p.weekday ?? ''),
+    };
+  };
+  const offset = (ms: number) => parts(ms).local - (ms - (((ms % 1000) + 1000) % 1000));
+  const p = parts(t);
+  const midnight = Date.UTC(p.y, p.m - 1, p.d - Math.max(0, p.weekday));
+  return midnight - offset(midnight - offset(t));
+}
+
 export interface BmHistory {
   /** Schreibt den Stand aller getrackten Spieler aus einem erfolgreichen Abruf als Abschnitte fort */
   record(s: BmSnapshot): void;
+  /** Letzter Login und Online-Zeit ab `from` je Spieler auf einem Battlemetrics-Server (RCP-0053) */
+  summary(ids: string[], bmId: string, from: number): Map<string, BmSummary>;
   /** Ist `t` eine glaubwürdige Zeit? Rückt die bekannte Zeit dann vor. */
   plausible(t: number): boolean;
   /** Löscht Abschnitte älter als `KEEP_DAYS`, höchstens einmal am Tag und nur bei glaubwürdiger Zeit; `true`, wenn gelaufen */
@@ -95,13 +144,15 @@ export function createBmHistory(opts: {
     plausible,
 
     record(s) {
+      // RCP-0053: mit `tracked` nur die Spieler, die auf diesem Battlemetrics-Server getrackt sind
       const ids = [
         ...new Set(
-          db
-            .select({ id: bmTracked.bmPlayerId })
-            .from(bmTracked)
-            .all()
-            .map((r) => r.id),
+          s.tracked ??
+            db
+              .select({ id: bmTracked.bmPlayerId })
+              .from(bmTracked)
+              .all()
+              .map((r) => r.id),
         ),
       ];
       const here = new Map(s.players.map((p) => [p.id, p]));
@@ -137,6 +188,37 @@ export function createBmHistory(opts: {
         }
       });
       confirm(s.at);
+    },
+
+    summary(ids, bmId, from) {
+      const out = new Map<string, BmSummary>();
+      if (ids.length === 0) return out;
+      const t = now();
+      for (const id of ids) out.set(id, { lastLogin: null, onlineMs: 0 });
+      const last = db
+        .select({ id: bmObserved.bmPlayerId, start: sql<number>`max(${bmObserved.start})` })
+        .from(bmObserved)
+        .where(and(eq(bmObserved.bmId, bmId), eq(bmObserved.online, true), inArray(bmObserved.bmPlayerId, ids)))
+        .groupBy(bmObserved.bmPlayerId)
+        .all();
+      for (const r of last) out.get(r.id)!.lastLogin = r.start;
+      const week = db
+        .select({ id: bmObserved.bmPlayerId, start: bmObserved.start, end: bmObserved.end })
+        .from(bmObserved)
+        .where(
+          and(
+            eq(bmObserved.bmId, bmId),
+            eq(bmObserved.online, true),
+            gt(bmObserved.end, from),
+            inArray(bmObserved.bmPlayerId, ids),
+          ),
+        )
+        .all();
+      for (const r of week) {
+        const ms = Math.min(r.end, t) - Math.max(r.start, from);
+        if (ms > 0) out.get(r.id)!.onlineMs += ms;
+      }
+      return out;
     },
 
     prune() {

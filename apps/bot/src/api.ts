@@ -7,10 +7,14 @@
 // gehen nur an den Nutzer selbst und an Teilnehmer mit Team-Beziehung; im Log nie, Nutzer dort nur als Nummer.
 // Der Reverse-Proxy reicht Pfade ohne den Pfadteil von `RC_API_PUBLIC_URL` weiter: der Server sieht immer `/api/…`
 // und `/auth/…`; den Pfadteil braucht er nur für die Adressen, die er selbst baut (Rücksprung, Cookie).
+// RCP-0053: Die Trackerliste gilt je Nutzer und Rust-Server (`relay`); sichtbar sind eigene Einträge und die der
+// aktuellen Teammitglieder. Token der Kommandozeile handeln als Nutzer des Haupt-Accounts auf dem aktiven Server.
+// Zuordnung und Online-Liste je Rust-Server unter `/api/v1/servers/<relay>/…`, Auflösen von Steam-Eingaben mit dem
+// Schlüssel des Betreibers (`RC_STEAM_KEY`). Die eingegebene SteamID wird nur für die Anfrage an Steam genutzt.
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { AppTracker } from '@rust-companion/core/app.js';
-import type { BmTrackOutcome } from '@rust-companion/core/bm.js';
+import type { BmScope, BmTrackOutcome } from '@rust-companion/core/bm.js';
 import { GAP_MS, KEEP_DAYS } from '@rust-companion/core/bmhistory.js';
 import type { Log } from '@rust-companion/core/log.js';
 import { printable } from '@rust-companion/core/rustplus/ports.js';
@@ -18,6 +22,7 @@ import type { AuthPage, Login } from './login.js';
 import { TEAM_MEMBERS_MAX, TEAM_VALID_MS, type Teams } from './teams.js';
 import type { TokenStore } from './tokens.js';
 import { STEAM_ID_RE, type UserStore } from './users.js';
+import { parseSteamInput, type SteamFailure, type SteamLookup } from './steamweb.js';
 
 export const API_VERSION = 1;
 const DAY = 24 * 3_600_000;
@@ -53,6 +58,13 @@ export interface ApiLimits {
   teamBodyBytes: number;
   /** Team-Meldungen je Nutzer (RCP-0052; statt der Grenze für Änderungen) */
   teamReportsPerUser: { burst: number; perSec: number };
+  /**
+   * Suchen je Nutzer (RCP-0053; Token der Kommandozeile je Token): Tracken per Name, Auflösen per Steam, Suche nach
+   * dem Battlemetrics-Server. Teure Anfragen an Battlemetrics und Steam.
+   */
+  searchesPerUser: { burst: number; perSec: number };
+  /** höchstens so viele Spieler in `GET /servers/<relay>/players` */
+  onlineMax: number;
 }
 
 export const DEFAULT_LIMITS: ApiLimits = {
@@ -70,6 +82,8 @@ export const DEFAULT_LIMITS: ApiLimits = {
   sectionsMax: 5000,
   teamBodyBytes: 16 * 1024,
   teamReportsPerUser: { burst: 20, perSec: 1 / 30 },
+  searchesPerUser: { burst: 10, perSec: 10 / 60 },
+  onlineMax: 500,
 };
 
 export interface ApiServer {
@@ -112,9 +126,17 @@ class HttpError extends Error {
 
 const UNAUTHORIZED = { error: 'unauthorized', text: 'Geräte-Token fehlt oder ist ungültig' };
 const PLAYER_ID = '(\\d{1,12})';
+/** Relay-ID im Pfad (URL-kodiert) */
+const RELAY_PATH = '([^/]{1,400})';
 const ROUTES: { re: RegExp; methods: string[]; name: string; account?: true }[] = [
   { re: /^\/api\/v1\/info$/, methods: ['GET'], name: 'info' },
   { re: /^\/api\/v1\/tracker$/, methods: ['GET', 'POST'], name: 'tracker' },
+  // RCP-0053
+  { re: /^\/api\/v1\/tracker\/resolve$/, methods: ['POST'], name: 'resolve' },
+  { re: /^\/api\/v1\/tracker\/groups\/([^/]{1,400})$/, methods: ['PATCH', 'DELETE'], name: 'group' },
+  { re: new RegExp(`^/api/v1/servers/${RELAY_PATH}/bm$`), methods: ['GET', 'PUT'], name: 'bm' },
+  { re: new RegExp(`^/api/v1/servers/${RELAY_PATH}/bm/search$`), methods: ['GET'], name: 'bmsearch' },
+  { re: new RegExp(`^/api/v1/servers/${RELAY_PATH}/players$`), methods: ['GET'], name: 'players' },
   { re: new RegExp(`^/api/v1/tracker/${PLAYER_ID}$`), methods: ['DELETE', 'PATCH'], name: 'player' },
   { re: new RegExp(`^/api/v1/tracker/${PLAYER_ID}/history$`), methods: ['GET'], name: 'history' },
   // RCP-0052, nur mit Anmeldung per Steam
@@ -145,6 +167,10 @@ const NO_TEAM = {
   error: 'no_team',
   text: 'Kein gemeinsames Team mit dem Rust+-Account des Servers auf dessen aktivem Rust-Server',
 };
+const NO_REPORT = {
+  error: 'no_report',
+  text: 'Keine gültige Team-Meldung für diesen Rust-Server: die App meldet das Team, sobald sie verbunden ist',
+};
 
 /** Ein geprüftes Geräte-Token: Token der Kommandozeile (`userId` `null`) oder Gerät eines Nutzers */
 interface Who {
@@ -162,6 +188,8 @@ const page = (text: string) =>
 const OUTCOME_STATUS: Record<string, number> = {
   not_found: 404,
   ambiguous: 409,
+  too_many: 409,
+  too_many_servers: 409,
   no_server: 409,
   no_mapping: 409,
   no_data: 409,
@@ -181,14 +209,20 @@ export function createApiServer(opts: {
   limits?: Partial<ApiLimits>;
   /** Anmeldung per Steam, Nutzer und Teams (RCP-0052); ohne: wie RCP-0051 (Geräte von Nutzern gelten dann nicht) */
   account?: { login: Login; users: UserStore; teams: Teams };
+  /** Steam Web API mit dem Schlüssel des Betreibers (RCP-0053, `RC_STEAM_KEY`); ohne: 409 `no_steam_key` */
+  steam?: SteamLookup;
 }): ApiServer {
-  const { tracker, tokens, version, log, account } = opts;
+  const { tracker, tokens, version, log, account, steam } = opts;
   const now = opts.now ?? Date.now;
   const limits = { ...DEFAULT_LIMITS, ...opts.limits };
   const byAddress = buckets(limits.perAddress, now);
   const byToken = buckets(limits.perToken, now);
   const writesByToken = buckets(limits.writesPerToken, now);
   const teamByUser = buckets(limits.teamReportsPerUser, now);
+  const searches = buckets(limits.searchesPerUser, now);
+  /** Pause nach HTTP 429 von Steam; Zustand „Schlüssel abgelehnt“ fürs Log (eine Zeile je Wechsel) */
+  let steamPausedUntil = 0;
+  let steamRejected = false;
   let rejected = 0;
   let rejectedLogged = -Infinity;
   let rejectedTimer: NodeJS.Timeout | undefined;
@@ -332,8 +366,32 @@ export function createApiServer(opts: {
     };
   }
 
-  function trackerList() {
-    const state = tracker.state();
+  /** Name eines Besitzers in Antworten: `self` oder Name des Teammitglieds (RCP-0053) */
+  const ownerLabel = (scope: BmScope, owner: number) =>
+    owner === scope.owner ? 'self' : (scope.ownerName?.(owner) ?? 'Teammitglied');
+
+  /** Liste ohne Sicht (Token der Kommandozeile ohne Haupt-Account oder aktiven Server) */
+  function emptyList() {
+    return {
+      at: null,
+      ageMs: null,
+      stale: false,
+      reason: tracker.enabled ? 'kein Server gekoppelt' : 'Battlemetrics ist nicht eingerichtet',
+      battlemetrics: { enabled: tracker.enabled, server: null },
+      server: null,
+      weekStart: tracker.weekStart(),
+      groups: [],
+      entries: 0,
+      truncated: false,
+    };
+  }
+
+  function trackerList(scope: BmScope) {
+    const state = tracker.scoped(scope).state();
+    const mapping = tracker.servers.mapping(scope.relayId);
+    const from = tracker.weekStart();
+    const ids = [...new Set(state.groups.flatMap((g) => g.members.map((m) => m.id)))];
+    const summary = mapping ? tracker.summary(ids, mapping.bmId, from) : undefined;
     const t = now();
     let left = limits.trackedMax;
     /** Einträge aller Gruppen (ein Spieler in zwei Gruppen zählt zweimal) */
@@ -347,15 +405,27 @@ export function createApiServer(opts: {
         name: g.name,
         online: g.members.filter((m) => m.online).length,
         total: g.members.length,
-        members: members.map((m) => ({
-          id: m.id,
-          name: m.name,
-          online: m.online,
-          since: m.since,
-          sinceKnown: m.known,
-          lastSeen: m.lastSeen,
-          changedAt: m.online ? m.since : m.lastSeen,
-        })),
+        members: members.map((m) => {
+          const owners = [...new Set(m.owners.map((o) => ownerLabel(scope, o)))].sort(
+            (a, b) => Number(b === 'self') - Number(a === 'self'),
+          );
+          const seen = summary?.get(m.id);
+          return {
+            id: m.id,
+            name: m.name,
+            online: m.online,
+            since: m.since,
+            sinceKnown: m.known,
+            lastSeen: m.lastSeen,
+            changedAt: m.online ? m.since : m.lastSeen,
+            // RCP-0053
+            owner: owners[0] ?? 'self',
+            owners,
+            origin: m.origin,
+            lastLogin: m.online ? m.since : (seen?.lastLogin ?? null),
+            weekMs: seen?.onlineMs ?? 0,
+          };
+        }),
       };
     });
     return {
@@ -363,14 +433,16 @@ export function createApiServer(opts: {
       ageMs: state.at === null ? null : Math.max(0, t - state.at),
       stale: state.stale,
       reason: state.reason,
-      battlemetrics: { enabled: tracker.enabled, server: bmServer() },
+      battlemetrics: { enabled: tracker.enabled, server: mapping ? { id: mapping.bmId, name: mapping.name } : null },
+      server: scope.serverName === undefined ? null : { name: scope.serverName },
+      weekStart: from,
       groups,
       entries,
       truncated: entries > limits.trackedMax,
     };
   }
 
-  function history(id: string, query: URLSearchParams) {
+  function history(scope: BmScope, id: string, query: URLSearchParams) {
     const raw = query.get('from');
     const keepFrom = now() - KEEP_DAYS * DAY;
     let from = keepFrom;
@@ -378,16 +450,22 @@ export function createApiServer(opts: {
       if (!/^\d{1,15}$/.test(raw)) throw new HttpError(400, 'bad_request', '„from“ muss ms seit Epoche sein');
       from = Math.max(Number(raw), 0);
     }
-    const found = tracker.history(id, from, limits.sectionsMax);
-    if (!found) throw new HttpError(404, 'not_found', 'nicht getrackt');
+    const member = tracker
+      .scoped(scope)
+      .state()
+      .groups.flatMap((g) => g.members)
+      .find((m) => m.id === id);
+    if (!member) throw new HttpError(404, 'not_found', 'nicht getrackt');
+    const bm = tracker.servers.mapping(scope.relayId);
+    const found = bm ? tracker.sections(id, bm.bmId, from, limits.sectionsMax) : { sections: [], truncated: false };
     return {
       id,
-      name: found.name,
+      name: member.name,
       from,
       keepDays: KEEP_DAYS,
       gapMs: GAP_MS,
-      battlemetrics: found.bm ? { id: found.bm.bmId, name: found.bm.name } : null,
-      reason: found.bm ? null : tracker.enabled ? 'kein Server zugeordnet' : 'Battlemetrics ist nicht eingerichtet',
+      battlemetrics: bm ? { id: bm.bmId, name: bm.name } : null,
+      reason: bm ? null : tracker.enabled ? 'kein Server zugeordnet' : 'Battlemetrics ist nicht eingerichtet',
       sections: found.sections,
       truncated: found.truncated,
     };
@@ -400,8 +478,159 @@ export function createApiServer(opts: {
         log('api', `${device}: ${what} ${r.player?.id ?? '?'}${r.player?.group ? ` (Gruppe ${r.player.group})` : ''}`);
       return send(res, r.code === 'already' ? 200 : ok, { result: r.code, text: r.text, player: r.player ?? null });
     }
+    if (r.code === 'renamed' || r.code === 'removed') {
+      log('api', `${device}: ${what} (${r.group?.players ?? 0} Spieler)`);
+      return send(res, ok, { result: r.code, text: r.text, group: r.group ?? null });
+    }
     const status = OUTCOME_STATUS[r.code] ?? 500;
-    send(res, status, { error: r.code, text: r.text }, r.code === 'limited' ? { 'Retry-After': '60' } : {});
+    send(
+      res,
+      status,
+      { error: r.code, text: r.text, ...(r.candidates && { candidates: r.candidates }) },
+      r.code === 'limited' ? { 'Retry-After': '60' } : {},
+    );
+  }
+
+  /** Bremse für Suchen (RCP-0053): je Nutzer, Token der Kommandozeile je Token */
+  function searchSlot(who: Who): void {
+    const wait = searches.take(who.userId === null ? `t${who.id}` : `u${who.userId}`);
+    if (wait) throw new HttpError(429, 'rate_limited', 'zu viele Suchen', { 'Retry-After': seconds(wait) });
+  }
+
+  /**
+   * Sicht des Geräts auf einen Rust-Server (RCP-0053). Token der Kommandozeile: Haupt-Account auf dem aktiven Server
+   * (`relay` nur gleich diesem). Nutzer: nur mit gültiger eigener Team-Meldung für `relay` (sonst 403 `no_report`);
+   * ohne `relay` übergangsweise wie RCP-0052 (Team-Beziehung zum Bot, dessen aktiver Server), bis die App `relay`
+   * sendet. `undefined`: Token der Kommandozeile ohne Haupt-Account oder aktiven Server.
+   */
+  function scopeFor(who: Who, relay: string | null): BmScope | undefined {
+    if (relay !== null && !RELAY_RE.test(relay)) throw new HttpError(400, 'bad_request', '„relay“: 1 bis 128 Zeichen');
+    if (who.userId === null) {
+      const scope = tracker.mainScope('cli');
+      if (relay !== null && relay !== scope?.relayId) throw new HttpError(403, NO_REPORT.error, NO_REPORT.text);
+      return scope;
+    }
+    const user = userOf(who);
+    let relayId = relay;
+    if (relayId === null) {
+      if (!account!.teams.withBot(user.id)) throw new HttpError(403, NO_TEAM.error, NO_TEAM.text);
+      const active = tracker.active();
+      if (!active) throw new HttpError(403, NO_TEAM.error, NO_TEAM.text);
+      relayId = active.relayId;
+      // der Haupt-Account selbst braucht dafür keine eigene Meldung
+      if (tracker.mainUser() === user.id || account!.teams.botStand()?.steamId === user.steamId) {
+        return tracker.scope(user.id, relayId, { origin: 'app', serverName: active.name });
+      }
+    }
+    const own = account!.teams.own(user.id, relayId);
+    if (!own?.valid) throw new HttpError(403, NO_REPORT.error, NO_REPORT.text);
+    return tracker.scope(user.id, relayId, { origin: 'app', serverName: own.serverName });
+  }
+
+  /**
+   * Wie `scopeFor`, aber ohne Sicht (nur Token der Kommandozeile) ein Fehler: 409 `no_server`, beim Entfernen,
+   * Ändern und im Verlauf 404 wie bisher (es gibt nichts Sichtbares)
+   */
+  function scopeOrFail(who: Who, relay: string | null, missing: 'no_server' | 'not_found' = 'no_server'): BmScope {
+    const scope = scopeFor(who, relay);
+    if (scope) return scope;
+    if (missing === 'not_found') throw new HttpError(404, 'not_found', 'nicht gefunden');
+    throw new HttpError(409, 'no_server', 'kein Server gekoppelt');
+  }
+
+  /** Relay-ID aus dem Pfad (URL-kodiert) */
+  function relayOfPath(raw: string): string {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      throw new HttpError(400, 'bad_request', 'Relay-ID unlesbar');
+    }
+  }
+
+  /** Antwort auf einen Fehler der Steam Web API; nie Adresse oder Schlüssel, nur Art und Statuscode */
+  function steamFailed(r: SteamFailure): never {
+    if (r.why === 'unknown') throw new HttpError(404, 'not_found', 'Steam-Profil nicht gefunden');
+    if (r.why === 'limited') {
+      steamPausedUntil = now() + r.retryMs;
+      log('api', 'Steam: Limit erreicht, Pause');
+      throw new HttpError(503, 'limited', 'Steam: Limit erreicht', { 'Retry-After': seconds(r.retryMs) });
+    }
+    if (r.why === 'rejected') {
+      if (!steamRejected) log('api', `Steam: Schlüssel abgelehnt (${r.detail ?? 'unbekannt'})`);
+      steamRejected = true;
+      throw new HttpError(502, 'steam_error', 'Steam lehnt den Schlüssel des Servers ab');
+    }
+    log('api', `Steam nicht erreichbar (${r.detail ?? 'unbekannt'})`);
+    throw new HttpError(502, 'steam_error', 'Steam nicht erreichbar');
+  }
+
+  /** `POST /tracker/resolve` (RCP-0053): Steam-Eingabe → Profilname → Kandidaten; die SteamID bleibt nirgends */
+  async function resolve(who: Who, body: Record<string, unknown>) {
+    const relay = field(body, 'relay', 128) ?? null;
+    const input = field(body, 'input', 200)?.trim();
+    if (!input) throw new HttpError(400, 'bad_request', '„input“ fehlt (SteamID64 oder Steam-Profiladresse)');
+    const scope = scopeOrFail(who, relay);
+    if (!steam) throw new HttpError(409, 'no_steam_key', 'Am Server ist kein Steam-Web-API-Schlüssel hinterlegt');
+    const parsed = parseSteamInput(input);
+    if (!parsed) {
+      throw new HttpError(
+        400,
+        'bad_request',
+        'Eingabe: SteamID64, steamcommunity.com/profiles/<SteamID64> oder steamcommunity.com/id/<Name>',
+      );
+    }
+    searchSlot(who);
+    if (now() < steamPausedUntil) {
+      throw new HttpError(503, 'limited', 'Steam: Limit erreicht', {
+        'Retry-After': seconds(steamPausedUntil - now()),
+      });
+    }
+    let steamId: string;
+    if ('vanity' in parsed) {
+      const r = await steam.vanity(parsed.vanity);
+      if (!r.ok) steamFailed(r);
+      steamId = r.steamId;
+    } else steamId = parsed.steamId;
+    const r = await steam.summary(steamId);
+    if (!r.ok) steamFailed(r);
+    steamRejected = false;
+    const name = printable(r.name, 64);
+    if (!name) throw new HttpError(404, 'not_found', 'Steam-Profil ohne Namen');
+    if (!tracker.servers.mapping(scope.relayId)) await tracker.servers.autoMap(scope.relayId, scope.serverName);
+    const found = await tracker.scoped(scope).candidates(name);
+    if (found.code === 'ambiguous' || found.code === 'not_found') {
+      return { name, candidates: found.candidates ?? [], text: found.text };
+    }
+    const status = OUTCOME_STATUS[found.code] ?? 500;
+    throw new HttpError(status, found.code, found.text, found.code === 'limited' ? { 'Retry-After': '60' } : {});
+  }
+
+  /** `GET /servers/<relay>/players` (RCP-0053): letzter Abruf, Gruppen der Sicht je Spieler */
+  async function onlinePlayers(scope: BmScope) {
+    const mapping = tracker.servers.mapping(scope.relayId);
+    const online = await tracker.servers.online(scope.relayId);
+    const groups = new Map<string, string[]>();
+    for (const g of tracker.scoped(scope).state().groups) {
+      for (const m of g.members) groups.set(m.id, [...(groups.get(m.id) ?? []), g.name]);
+    }
+    const t = now();
+    const players = (online?.players ?? []).slice(0, limits.onlineMax).map((p) => ({
+      id: p.id,
+      name: p.name,
+      since: p.since,
+      sinceKnown: p.known,
+      groups: groups.get(p.id) ?? [],
+    }));
+    return {
+      server: mapping ? { id: mapping.bmId, name: mapping.name } : null,
+      at: online?.at ?? null,
+      ageMs: online ? Math.max(0, t - online.at) : null,
+      stale: online !== undefined && t - online.at > 5 * 60_000,
+      reason: online ? null : tracker.servers.reason(scope.relayId),
+      players,
+      total: online?.players.length ?? 0,
+      truncated: (online?.players.length ?? 0) > limits.onlineMax,
+    };
   }
 
   /** Bezeichnung des Geräts im Log: Name des Tokens der Kommandozeile, bei Nutzern nur Nummern (RCP-0052) */
@@ -511,10 +740,6 @@ export function createApiServer(opts: {
       throw new HttpError(405, 'method_not_allowed', 'Methode nicht erlaubt', { Allow: found.r.methods.join(', ') });
     }
     const name = found.r.name;
-    // RCP-0052: Geräte per Steam angemeldeter Nutzer nutzen die Trackerliste nur mit Team-Beziehung zum Bot
-    if ((name === 'tracker' || name === 'player' || name === 'history') && who.userId !== null) {
-      if (!account?.teams.withBot(who.userId)) throw new HttpError(403, NO_TEAM.error, NO_TEAM.text);
-    }
     if (name === 'team' && method === 'PUT') {
       const user = userOf(who);
       const wait = teamByUser.take(String(user.id));
@@ -549,21 +774,83 @@ export function createApiServer(opts: {
       log('api', `Nutzer #${user.id}: Gerät #${revoked.id} abgemeldet`);
       return send(res, 200, { result: 'revoked', device: { id: revoked.id, name: revoked.name } });
     }
-    if (name === 'history') return send(res, 200, history(id!, url.searchParams));
-    if (name === 'tracker' && method === 'GET') return send(res, 200, trackerList());
+    const relayQuery = () => {
+      const all = url.searchParams.getAll('relay');
+      if (all.length > 1) throw new HttpError(400, 'bad_request', '„relay“ nur einmal');
+      return all[0] ?? null;
+    };
+    if (name === 'history') {
+      return send(res, 200, history(scopeOrFail(who, relayQuery(), 'not_found'), id!, url.searchParams));
+    }
+    if (name === 'tracker' && method === 'GET') {
+      const scope = scopeFor(who, relayQuery());
+      return send(res, 200, scope ? trackerList(scope) : emptyList());
+    }
     if (name === 'tracker') {
       const body = await readJson(req);
       const ref = field(body, 'ref', 200)?.trim();
       const group = field(body, 'group', 200) ?? '';
+      const relay = field(body, 'relay', 128) ?? null;
       if (!ref)
         throw new HttpError(400, 'bad_request', '„ref“ fehlt (BM-Spieler-ID, Adresse …/players/<ID> oder Name)');
-      return changed(res, device, await tracker.track(ref, group), 201, 'getrackt');
+      const scope = scopeOrFail(who, relay);
+      // Namen kosten Suchen bei Battlemetrics (RCP-0053)
+      if (!/^\d{1,12}$/.test(ref) && !/battlemetrics\.com\/players\/\d/i.test(ref)) searchSlot(who);
+      return changed(res, device, await tracker.scoped(scope).track(ref, group), 201, 'getrackt');
     }
-    if (method === 'DELETE') return changed(res, device, tracker.untrack(id!), 200, 'nicht mehr getrackt');
+    if (name === 'resolve') return send(res, 200, await resolve(who, await readJson(req)));
+    if (name === 'group') {
+      let key: string;
+      try {
+        key = decodeURIComponent(id!);
+      } catch {
+        throw new HttpError(400, 'bad_request', 'Gruppe unlesbar');
+      }
+      const scope = scopeOrFail(who, relayQuery(), 'not_found');
+      const list = tracker.scoped(scope);
+      if (method === 'DELETE') return changed(res, device, list.removeGroup(key), 200, 'Gruppe entfernt');
+      const body = await readJson(req);
+      const groupName = field(body, 'name', 200)?.trim();
+      if (!groupName) throw new HttpError(400, 'bad_request', '„name“ fehlt');
+      return changed(res, device, list.renameGroup(key, groupName), 200, 'Gruppe umbenannt');
+    }
+    if (name === 'bm' || name === 'bmsearch' || name === 'players') {
+      const scope = scopeOrFail(who, relayOfPath(id!));
+      if (name === 'players') return send(res, 200, await onlinePlayers(scope));
+      if (name === 'bmsearch') {
+        const q = (url.searchParams.get('q') ?? scope.serverName ?? '').trim();
+        if (!q || q.length > 100) throw new HttpError(400, 'bad_request', '„q“: 1 bis 100 Zeichen');
+        searchSlot(who);
+        const r = await tracker.servers.search(q);
+        if ('servers' in r) return send(res, 200, { servers: r.servers });
+        const headers: Record<string, string> = r.code === 'limited' ? { 'Retry-After': '60' } : {};
+        throw new HttpError(OUTCOME_STATUS[r.code] ?? 500, r.code, r.text, headers);
+      }
+      if (method === 'GET') {
+        const m = tracker.servers.mapping(scope.relayId);
+        return send(res, 200, {
+          server: m ? { id: m.bmId, name: m.name } : null,
+          observed: m !== undefined && tracker.servers.observed().includes(m.bmId),
+        });
+      }
+      const body = await readJson(req);
+      const ref = field(body, 'id', 200)?.trim();
+      if (!ref) throw new HttpError(400, 'bad_request', '„id“ fehlt (BM-Server-ID oder Adresse)');
+      const r = await tracker.servers.setMapping(scope.relayId, ref);
+      if (r.code !== 'mapped') {
+        const status = r.code === 'bad_request' ? 400 : (OUTCOME_STATUS[r.code] ?? 500);
+        throw new HttpError(status, r.code, r.text, r.code === 'limited' ? { 'Retry-After': '60' } : {});
+      }
+      log('api', `${device}: Battlemetrics-Zuordnung für ${scope.serverName ?? 'Rust-Server'}: ${r.bmId}`);
+      return send(res, 200, { result: 'mapped', server: { id: r.bmId, name: r.name } });
+    }
+    const scope = scopeOrFail(who, relayQuery(), 'not_found');
+    const list = tracker.scoped(scope);
+    if (method === 'DELETE') return changed(res, device, list.untrack(id!), 200, 'nicht mehr getrackt');
     const body = await readJson(req);
     const group = field(body, 'group', 200);
     if (group === undefined) throw new HttpError(400, 'bad_request', '„group“ fehlt (leer: Allgemein)');
-    return changed(res, device, tracker.regroup(id!, group), 200, 'Gruppe geändert');
+    return changed(res, device, list.regroup(id!, group), 200, 'Gruppe geändert');
   }
 
   const seconds = (ms: number) => String(Math.max(1, Math.ceil(ms / 1000)));
