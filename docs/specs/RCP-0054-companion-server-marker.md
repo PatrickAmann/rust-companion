@@ -1,7 +1,8 @@
 ---
 id: RCP-0054
 title: Companion-Server, Kartenmarker und Zonen im Team teilen
-status: draft
+status: active
+started: 2026-12-13
 type: feature
 priority: 1
 depends_on: [RCP-0033, RCP-0052]
