@@ -572,7 +572,7 @@ describe('RCP-0033 Kartenbild und Stand', () => {
     const s = setupMap({ cacheDir });
     const old = await s.loaded();
     const ctx = { relayId: 'relay-1', wipe: old.map!.wipe };
-    expect(s.map.saveItem(ctx, null, MARKER).ok).toBe(true);
+    expect((await s.map.saveItem(ctx, null, MARKER)).ok).toBe(true);
     expect((await s.map.read()).items).toHaveLength(1);
 
     s.time.t += DAY;
@@ -581,7 +581,10 @@ describe('RCP-0033 Kartenbild und Stand', () => {
     const during = await s.map.read();
     expect(during).toMatchObject({ status: 'loading', map: null, items: [] });
     expect(s.map.image(old.map!.id)).toBeNull();
-    expect(s.map.saveItem(ctx, null, MARKER)).toMatchObject({ ok: false, text: expect.stringContaining('gewechselt') });
+    expect(await s.map.saveItem(ctx, null, MARKER)).toMatchObject({
+      ok: false,
+      text: expect.stringContaining('gewechselt'),
+    });
     const fresh = await s.loaded();
     expect(s.link.count('getMap')).toBe(2);
     expect(fresh.map!.wipe).not.toBe(old.map!.wipe);
@@ -607,13 +610,13 @@ describe('RCP-0033 Kartenbild und Stand', () => {
     const s = setupMap();
     const one = await s.loaded();
     const ctx = { relayId: 'relay-1', wipe: one.map!.wipe };
-    expect(s.map.saveItem(ctx, null, MARKER).ok).toBe(true);
+    expect((await s.map.saveItem(ctx, null, MARKER)).ok).toBe(true);
     s.link.state.active = { relayId: 'relay-2', name: 'Server Zwei' };
     s.link.state.connectionId = 2;
     s.link.state.markers = [];
     expect(s.map.image(one.map!.id)).toBeNull();
-    expect(s.map.saveItem(ctx, null, MARKER).ok).toBe(false);
-    expect(s.map.deleteItem(ctx, 1).ok).toBe(false);
+    expect((await s.map.saveItem(ctx, null, MARKER)).ok).toBe(false);
+    expect((await s.map.deleteItem(ctx, 1)).ok).toBe(false);
     const two = await s.loaded();
     expect(two).toMatchObject({ server: 'Server Zwei', relayId: 'relay-2', items: [], markers: [] });
     expect(two.map!.id).not.toBe(one.map!.id);
@@ -727,14 +730,14 @@ describe('RCP-0033 Kartenbild und Stand', () => {
     const state = await s.loaded();
     const ctx = { relayId: 'relay-1', wipe: state.map!.wipe };
     const before = s.changes();
-    const made = s.map.saveItem(ctx, null, { ...MARKER, name: 'Loot <b>x</b>' });
+    const made = await s.map.saveItem(ctx, null, { ...MARKER, name: 'Loot <b>x</b>' });
     expect(made).toMatchObject({ ok: true, item: { name: 'Loot <b>x</b>' } });
     expect(s.changes()).toBe(before + 1);
     const id = made.ok ? made.item.id : 0;
-    expect(s.map.saveItem(ctx, id, { ...MARKER, x: 99999 }).ok).toBe(false);
+    expect((await s.map.saveItem(ctx, id, { ...MARKER, x: 99999 })).ok).toBe(false);
     expect(s.changes()).toBe(before + 1);
     expect((await s.map.read()).items).toMatchObject([{ id, name: 'Loot <b>x</b>', x: 1800 }]);
-    expect(s.map.deleteItem(ctx, id)).toEqual({ ok: true });
+    expect(await s.map.deleteItem(ctx, id)).toEqual({ ok: true });
     expect(s.changes()).toBe(before + 2);
     expect((await s.map.read()).items).toEqual([]);
   });
@@ -761,7 +764,7 @@ describe('RCP-0033 Nacharbeit nach Review', () => {
     expect(two).toMatchObject({ status: 'ok', relayId: 'relay-2' });
     // ein eigenes `getMap` für den neuen Server; die späte Antwort für den alten wurde verworfen
     expect(s.link.count('getMap')).toBe(2);
-    expect(s.map.saveItem({ relayId: 'relay-1', wipe: two.map!.wipe }, null, MARKER).ok).toBe(false);
+    expect((await s.map.saveItem({ relayId: 'relay-1', wipe: two.map!.wipe }, null, MARKER)).ok).toBe(false);
   });
 
   it('[Fehlende Tests] zwei gleichzeitige Abrufe: genau ein `getMap` und ein `getMapMarkers`', async () => {
@@ -829,7 +832,7 @@ describe('RCP-0033 Nacharbeit nach Review', () => {
     const s = setupMap();
     const old = await s.loaded();
     const ctx = { relayId: 'relay-1', wipe: old.map!.wipe };
-    expect(s.map.saveItem(ctx, null, MARKER).ok).toBe(true);
+    expect((await s.map.saveItem(ctx, null, MARKER)).ok).toBe(true);
     // neue Verbindung; die Übersicht trägt noch die Serverinfo der alten
     s.time.t += MAP_RELOAD_MS;
     s.link.state.connectionId = 2;
@@ -1078,7 +1081,10 @@ describe('RCP-0033 Brücke', () => {
     expect(call(CHANNELS.saveMapItem, { relayId: 'r', wipe: 'w'.repeat(101) }, null, MARKER)).toEqual(bad);
     expect(call(CHANNELS.saveMapItem, { relayId: 'r' }, null, MARKER)).toEqual(bad);
     expect(call(CHANNELS.saveMapItem, null, null, MARKER)).toEqual(bad);
-    expect(call(CHANNELS.deleteMapItem, ctx, -1)).toEqual(bad);
+    // RCP-0054: negative IDs sind Team-Einträge am Companion-Server, 0 und Brüche nie
+    expect(call(CHANNELS.deleteMapItem, ctx, 0)).toEqual(bad);
+    expect(call(CHANNELS.deleteMapItem, ctx, -1.5)).toEqual(bad);
+    expect(call(CHANNELS.deleteMapItem, ctx, 3, 'x')).toEqual(bad);
     expect(call(CHANNELS.deleteMapItem, 'relay-1', 1)).toEqual(bad);
     expect(call(CHANNELS.mapImage, 42)).toBeNull();
     expect(call(CHANNELS.mapImage, 'x'.repeat(101))).toBeNull();
@@ -1089,7 +1095,7 @@ describe('RCP-0033 Brücke', () => {
     call(CHANNELS.reloadMap);
     call(CHANNELS.setMapLayers, { grid: false });
     expect(calls).toEqual([
-      ['delete', { relayId: 'relay-1', wipe: '1:2:3' }, 3],
+      ['delete', { relayId: 'relay-1', wipe: '1:2:3' }, 3, null],
       ['image', 'abc.1'],
       ['read'],
       ['reload'],

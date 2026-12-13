@@ -77,7 +77,8 @@ const ZOOM_MAX_PX_PER_M = 4;
 /** Die Ebenen zeichnen den sichtbaren Ausschnitt plus Rand, in Stufen dieser Größe (Bildschirmpixel) */
 const WINDOW_STEP = 256;
 const POPUP_WIDTH = 264;
-const POPUP_HEIGHT = 380;
+// mit der Wahl der Sichtbarkeit (RCP-0054) höher
+const POPUP_HEIGHT = 470;
 const TOOL_HINTS: Record<Exclude<MapTool, 'none'>, string> = {
   marker: 'Klick auf die Karte setzt einen Marker · Esc bricht ab',
   circle: 'Ziehen zeichnet den Kreis vom Mittelpunkt aus · Esc bricht ab',
@@ -388,7 +389,8 @@ export const MapCanvas = forwardRef<
     x2: null,
     y2: null,
     radius: null,
-    visibility: 'own',
+    // RCP-0054: per Steam am Companion-Server angemeldet ist „Team“ der Standard
+    visibility: state.shared ? 'team' : 'own',
   });
   const openDraft = (input: MapItemInput) => {
     setError(undefined);
@@ -505,6 +507,11 @@ export const MapCanvas = forwardRef<
   const moveItem = (id: number, d: Point) => {
     const item = state.items.find((i) => i.id === id);
     if (!item) return setMoving(undefined);
+    // nur lesbare Team-Einträge (RCP-0054) bleiben, wo sie sind
+    if (item.team?.readOnly) {
+      setError(item.team.readOnly);
+      return setMoving(undefined);
+    }
     const next = shifted(inputOf(item), d, geo.mapSize);
     window.rc
       .saveMapItem(ctx, id, next, item.updatedAt)
@@ -580,7 +587,7 @@ export const MapCanvas = forwardRef<
     if (!editing || editing.id === null || busy) return;
     setBusy(true);
     window.rc
-      .deleteMapItem(ctx, editing.id)
+      .deleteMapItem(ctx, editing.id, editing.updatedAt)
       .then(
         async (r) => {
           if (!r.ok) setError(r.text);
@@ -595,9 +602,10 @@ export const MapCanvas = forwardRef<
   /** Einträge, wie sie gerade aussehen: mit den Angaben aus dem offenen Formular, der Verschiebung und dem Entwurf */
   const shown = useMemo((): ShownItem[] => {
     const out: ShownItem[] = state.items.map((i) => {
-      if (editing?.id === i.id) return { ...editing.input, id: i.id, base: i.base };
-      if (moving?.id === i.id) return shifted({ ...inputOf(i), id: i.id, base: i.base }, moving.d, geo.mapSize);
-      return { ...inputOf(i), id: i.id, base: i.base };
+      const extra = { id: i.id, base: i.base, team: i.team };
+      if (editing?.id === i.id) return { ...editing.input, ...extra };
+      if (moving?.id === i.id) return shifted({ ...inputOf(i), ...extra }, moving.d, geo.mapSize);
+      return { ...inputOf(i), ...extra };
     });
     if (editing && editing.id === null) out.push({ ...editing.input, id: null });
     return out;
@@ -826,6 +834,8 @@ export const MapCanvas = forwardRef<
           onSave={save}
           onDelete={remove}
           onClose={closeEditor}
+          teamAvailable={state.shared !== null}
+          team={editing.id === null ? undefined : state.items.find((i) => i.id === editing.id)?.team}
         />
       ) : null}
     </div>

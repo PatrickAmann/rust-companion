@@ -30,6 +30,11 @@ const BAD_INPUT: DeviceResult = { ok: false, text: 'Ungültige Eingabe.' };
 const isRelayId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200;
 const isEntityId = (v: unknown): v is string => typeof v === 'string' && /^\d{1,20}$/.test(v);
 const isItemId = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0;
+/** Karteneinträge: positive IDs sind eigene, negative Team-Einträge am Companion-Server (RCP-0054) */
+const isMapItemId = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v !== 0 && Math.abs(v) <= 2 ** 31;
+const isStand = (v: unknown): v is number | null | undefined =>
+  v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v));
 /** Karte, auf die sich eine Änderung bezieht (Relay-ID und Kennung des Wipes) */
 const isMapContext = (v: unknown): v is MapContext => {
   if (!v || typeof v !== 'object') return false;
@@ -84,7 +89,7 @@ export interface BridgeDeps {
   /** Öffnet die Schlüssel-Seite von Steam; nimmt bewusst keine Adresse entgegen */
   openSteamKeys?: () => boolean;
   /** Basen mit Notizen und Türcodes (RCP-0043); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
-  bases?: Omit<DesktopBases, 'tick' | 'stop' | 'markerNames'>;
+  bases?: Omit<DesktopBases, 'tick' | 'stop' | 'markerNames' | 'relinkMarker'>;
   /** Kennung des eigenen Fensters, aus dem der Aufruf kommt (`main`, `minimap`); sonst `undefined` */
   viewer: (event: unknown) => string | undefined;
   /** Nur im Probe-Modus vorhanden: Auslöser für den Rauchtest */
@@ -193,7 +198,7 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
     CHANNELS.saveMapItem,
     guard((ctx, id, input, updatedAt) =>
       isMapContext(ctx) &&
-      (id === null || isItemId(id)) &&
+      (id === null || isMapItemId(id)) &&
       !!input &&
       typeof input === 'object' &&
       (updatedAt === undefined || updatedAt === null || (typeof updatedAt === 'number' && Number.isFinite(updatedAt)))
@@ -203,8 +208,10 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
   );
   ipc.handle(
     CHANNELS.deleteMapItem,
-    guard((ctx, id) =>
-      isMapContext(ctx) && isItemId(id) ? map.deleteItem({ relayId: ctx.relayId, wipe: ctx.wipe }, id) : BAD_INPUT,
+    guard((ctx, id, updatedAt) =>
+      isMapContext(ctx) && isMapItemId(id) && isStand(updatedAt)
+        ? map.deleteItem({ relayId: ctx.relayId, wipe: ctx.wipe }, id, updatedAt ?? null)
+        : BAD_INPUT,
     ),
   );
   // unbekannte Ebenen und falsche Typen verwirft `setLayers`

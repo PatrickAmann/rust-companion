@@ -599,6 +599,8 @@ describe('RCP-0043 Quelltext: Codes erreichen weder Log noch Ereignisse noch Ben
       'connected',
       'cameras',
       'clipboard',
+      // RCP-0054: Team-Marker der Karte (nur ID, Name, Lage) für die Verknüpfung
+      'sharedMarkers',
       'onChange',
     ]);
   });

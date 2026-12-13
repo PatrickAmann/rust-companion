@@ -311,6 +311,15 @@ export interface DesktopCompanion {
   revokeDevice(id: number): Promise<ActionResult>;
   /** Neuer Team-Stand aus Rust+ (`overview.onTeam`) samt Verbindung: Grundlage der Team-Meldung */
   team(relayId: string, connectionId: number, members: TeamMemberSummary[]): void;
+  /**
+   * RCP-0054: Zugang für die geteilten Karteneinträge, nur per Steam angemeldet (sonst `undefined`). `key` wechselt mit
+   * Adresse, Token und Anmeldung: ein Stand unter einem anderen Schlüssel gehört nicht mehr dazu.
+   */
+  mapAccess(): { api: CompanionAccountApi; key: string } | undefined;
+  /** RCP-0054: Der Server kennt keine gültige Team-Meldung für `relay`: einmal je Relay-ID neu melden */
+  mapNoReport(relay: string): void;
+  /** Warum die App gerade kein Team meldet (ohne Anfrage); `undefined`: sie darf melden */
+  reportBlocker(): string | undefined;
   stop(): void;
 }
 
@@ -357,6 +366,8 @@ export function createCompanion(opts: {
   let noReport: string | undefined;
   /** Für diese Relay-ID hat die App nach `no_report` schon eine neue Team-Meldung angestoßen (einmal, sonst Schleife) */
   let forcedReport: string | undefined;
+  /** Dasselbe für die geteilten Karteneinträge (RCP-0054) */
+  let forcedMapReport: string | undefined;
   /** Relay-ID des letzten Abrufs der Liste; ein Wechsel des aktiven Servers holt die Liste sofort (`false`: noch keiner) */
   let listTried: string | null | undefined | false = false;
   // --- RCP-0053: Online-Liste, Zuordnung, Kandidaten, Übernahme ---
@@ -529,6 +540,7 @@ export function createCompanion(opts: {
     lastView = -Infinity;
     noReport = undefined;
     forcedReport = undefined;
+    forcedMapReport = undefined;
     listTried = false;
     players = undefined;
     playersAt = -Infinity;
@@ -1896,6 +1908,26 @@ export function createCompanion(opts: {
     team(relayId, connectionId, members) {
       lastTeam = { relayId, connectionId, owner: opts.self?.()?.steamId, members };
       if (config()?.via === 'steam') void accountTick();
+    },
+
+    mapAccess() {
+      const c = config();
+      if (!c || c.via !== 'steam' || !opts.login) return undefined;
+      const key = createHash('sha256').update(`${c.address}\u0000${c.token}\u0000${c.steamId}`).digest('hex');
+      return { api: opts.login.account(c.address, c.token), key: key.slice(0, 32) };
+    },
+
+    mapNoReport(relay) {
+      if (forcedMapReport === relay) return;
+      forcedMapReport = relay;
+      // die nächste Meldung geht auch ohne Änderung hinaus (abgelaufen oder am Server verloren)
+      reported = undefined;
+      void accountTick();
+    },
+
+    reportBlocker() {
+      const c = config();
+      return c ? planProblem(c) : OFF;
     },
 
     stop() {

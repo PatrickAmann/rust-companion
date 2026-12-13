@@ -4,6 +4,17 @@
 // von Fehlern nur Art, Statuscode und die Fehlerkennung des Servers weiter, nie Adresse, Token oder Meldungen von
 // `fetch`. Keine Weiterleitungen (das Token ginge sonst an einen anderen Host), 10 s Frist, Antwort höchstens 1 MiB.
 import { printable } from '@rust-companion/core/rustplus/ports.js';
+import {
+  cleanText,
+  ITEM_COLORS,
+  ITEM_ICONS,
+  ITEM_KINDS,
+  NAME_MAX as ITEM_NAME_MAX,
+  NOTE_MAX,
+  type ItemColor,
+  type ItemIcon,
+  type ItemKind,
+} from '../shared/mapitems.js';
 
 /** Version der API, die die App spricht (`api` in `/api/v1/info`) */
 export const COMPANION_API = 1;
@@ -55,6 +66,8 @@ export class CompanionError extends Error {
       retryMs?: number;
       attemptsLeft?: number;
       candidates?: CompanionCandidate[];
+      /** aktueller Stand bei 409 `changed` (RCP-0054) */
+      item?: CompanionMapItem;
     } = {},
   ) {
     super(kind);
@@ -246,12 +259,68 @@ export interface CompanionIssued {
   device: string;
 }
 
+/** Ein geteilter Karteneintrag (RCP-0054, `GET /api/v1/map/items`); Lage und Maße prüft die App gegen die Karte */
+export interface CompanionMapItem {
+  id: number;
+  kind: ItemKind;
+  name: string;
+  note: string;
+  color: ItemColor;
+  icon: ItemIcon;
+  x: number;
+  y: number;
+  x2: number | null;
+  y2: number | null;
+  radius: number | null;
+  /** `self` oder Name des Teammitglieds */
+  owner: string;
+  /** darf geändert werden (eigener Eintrag oder frische Team-Beziehung zum Besitzer) */
+  writable: boolean;
+  createdAt: number;
+  updatedAt: number;
+  /** `self`, Name eines Teammitglieds oder `null` (nicht in der eigenen Sicht) */
+  updatedBy: string | null;
+}
+
+/** Antwort auf `GET /api/v1/map/items`; `unchanged`: dieselbe `rev` wie angefragt, ohne Einträge */
+export type CompanionMapList =
+  | { rev: string; unchanged: true }
+  | { rev: string; unchanged: false; items: CompanionMapItem[]; own: { count: number; max: number } };
+
+/** Was die App von einem Eintrag an den Server schickt: genau diese Felder */
+export interface CompanionMapFields {
+  kind: ItemKind;
+  name: string;
+  note: string;
+  color: ItemColor;
+  icon: ItemIcon;
+  x: number;
+  y: number;
+  x2: number | null;
+  y2: number | null;
+  radius: number | null;
+}
+
+/** Höchstzahl geteilter Einträge in einer Antwort (je sichtbarem Nutzer 200) */
+export const MAP_ITEMS_MAX = 2000;
+
 /** Wege mit dem Geräte-Token eines per Steam angemeldeten Nutzers (RCP-0052) */
 export interface CompanionAccountApi {
   me(): Promise<CompanionMe>;
   revokeDevice(id: number): Promise<{ id: number; name: string }>;
   reportTeam(report: CompanionTeamReport): Promise<CompanionTeam>;
   team(relay: string): Promise<CompanionTeam>;
+  /** RCP-0054: geteilte Marker und Zonen; fehlen sie (älterer Ersatz in Tests), gibt es keine Team-Einträge */
+  mapItems?(relay: string, wipe: string, rev?: string): Promise<CompanionMapList>;
+  createMapItem?(relay: string, wipe: string, fields: CompanionMapFields): Promise<CompanionMapItem>;
+  updateMapItem?(
+    relay: string,
+    wipe: string,
+    id: number,
+    fields: CompanionMapFields,
+    updatedAt: number,
+  ): Promise<CompanionMapItem>;
+  deleteMapItem?(relay: string, wipe: string, id: number, updatedAt: number): Promise<void>;
 }
 
 /** Wege ohne Token: gibt es die Anmeldung per Steam, Token einlösen (RCP-0052) */
@@ -413,7 +482,7 @@ function candidates(v: unknown): CompanionCandidate[] {
     const o = obj(c);
     return {
       id: bmId(o.id),
-      name: str(o.name, NAME_MAX),
+      name: str(o.name, ITEM_NAME_MAX),
       online: o.online === undefined || o.online === null ? null : bool(o.online),
     };
   });
@@ -533,7 +602,7 @@ export function parseHistory(v: unknown, playerId: string): CompanionHistory {
   });
   return {
     id: playerId,
-    name: str(o.name, NAME_MAX),
+    name: str(o.name, ITEM_NAME_MAX),
     from: time(o.from),
     keepDays: int(o.keepDays, 1, 3650),
     gapMs: int(o.gapMs, 0, 24 * 3_600_000),
@@ -651,6 +720,7 @@ function parseRefusal(v: unknown): {
   text: string;
   attemptsLeft?: number;
   candidates?: CompanionCandidate[];
+  item?: CompanionMapItem;
 } {
   const o = obj(v);
   const code = typeof o.error === 'string' && /^[a-z_]{1,40}$/.test(o.error) ? o.error : invalid();
@@ -659,7 +729,55 @@ function parseRefusal(v: unknown): {
     typeof left === 'number' && Number.isInteger(left) && left >= 0 && left <= 100 ? { attemptsLeft: left } : {};
   // Kandidaten nur bei `ambiguous` (RCP-0053); unlesbare machen die ganze Antwort unlesbar
   const more = code === 'ambiguous' && o.candidates !== undefined ? { candidates: candidates(o.candidates) } : {};
-  return { code, text: str(o.text, TEXT_MAX, true), ...attemptsLeft, ...more };
+  // aktueller Stand bei `changed` (RCP-0054); unlesbar macht die ganze Antwort unlesbar
+  const item = code === 'changed' && o.item !== undefined ? { item: parseMapItem(o.item) } : {};
+  return { code, text: str(o.text, TEXT_MAX, true), ...attemptsLeft, ...more, ...item };
+}
+
+const coord = (v: unknown): number =>
+  typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e6 ? v : invalid();
+const coordOrNull = (v: unknown): number | null => (v === null ? null : coord(v));
+const oneOf = <T extends string>(v: unknown, list: readonly T[]): T =>
+  typeof v === 'string' && (list as readonly string[]).includes(v) ? (v as T) : invalid();
+
+/** Ein geteilter Karteneintrag (RCP-0054): Typen, Auswahl, Längen; die Lage prüft `sharedmap.ts` gegen die Karte */
+export function parseMapItem(v: unknown): CompanionMapItem {
+  const o = obj(v);
+  const id = typeof o.id === 'string' && /^[1-9]\d{0,9}$/.test(o.id) ? Number(o.id) : invalid();
+  if (id > 2 ** 31) return invalid();
+  const note =
+    typeof o.note === 'string' && o.note.length <= NOTE_MAX * 4 ? cleanText(o.note, NOTE_MAX, true) : invalid();
+  return {
+    id,
+    kind: oneOf(o.kind, ITEM_KINDS),
+    name: str(o.name, ITEM_NAME_MAX),
+    note,
+    color: oneOf(o.color, Object.keys(ITEM_COLORS) as ItemColor[]),
+    icon: oneOf(o.icon, ITEM_ICONS),
+    x: coord(o.x),
+    y: coord(o.y),
+    x2: coordOrNull(o.x2),
+    y2: coordOrNull(o.y2),
+    radius: coordOrNull(o.radius),
+    owner: str(o.owner, ITEM_NAME_MAX * 2),
+    writable: bool(o.writable),
+    createdAt: time(o.createdAt),
+    updatedAt: time(o.updatedAt),
+    updatedBy: strOrNull(o.updatedBy, ITEM_NAME_MAX * 2),
+  };
+}
+
+export function parseMapList(v: unknown): CompanionMapList {
+  const o = obj(v);
+  const rev = typeof o.rev === 'string' && /^[\w-]{1,64}$/.test(o.rev) ? o.rev : invalid();
+  if (bool(o.unchanged)) return { rev, unchanged: true };
+  const own = obj(o.own);
+  return {
+    rev,
+    unchanged: false,
+    items: array(o.items, MAP_ITEMS_MAX).map(parseMapItem),
+    own: { count: int(own.count, 0, MAP_ITEMS_MAX), max: int(own.max, 0, MAP_ITEMS_MAX) },
+  };
 }
 
 // --- Abruf ---
@@ -840,8 +958,56 @@ export function companionApi(
       return parseTeam(await call('PUT', '/api/v1/team', body));
     },
     team: async (relay) => parseTeam(await call('GET', `/api/v1/team?relay=${encodeURIComponent(relay)}`)),
+    // RCP-0054: geteilte Marker und Zonen
+    async mapItems(relay, wipe, rev) {
+      const more = [`wipe=${encodeURIComponent(wipeOk(wipe))}`, ...(rev ? [`rev=${encodeURIComponent(rev)}`] : [])];
+      return parseMapList(await call('GET', `/api/v1/map/items${q(relay, more)}`));
+    },
+    async createMapItem(relay, wipe, f) {
+      const o = obj(
+        await call('POST', '/api/v1/map/items', { relay: relayOk(relay), wipe: wipeOk(wipe), ...fieldsOf(f) }),
+      );
+      if (o.result !== 'created') return invalid();
+      return parseMapItem(o.item);
+    },
+    async updateMapItem(relay, wipe, itemId, f, updatedAt) {
+      const o = obj(
+        await call(
+          'PATCH',
+          `/api/v1/map/items/${mapId(itemId)}${q(relay, [`wipe=${encodeURIComponent(wipeOk(wipe))}`])}`,
+          {
+            ...fieldsOf(f),
+            updatedAt,
+          },
+        ),
+      );
+      if (o.result !== 'updated') return invalid();
+      return parseMapItem(o.item);
+    },
+    async deleteMapItem(relay, wipe, itemId, updatedAt) {
+      const more = [`wipe=${encodeURIComponent(wipeOk(wipe))}`, `updatedAt=${Math.max(0, Math.floor(updatedAt))}`];
+      const o = obj(await call('DELETE', `/api/v1/map/items/${mapId(itemId)}${q(relay, more)}`));
+      if (o.result !== 'deleted') return invalid();
+    },
   };
 }
+
+/** Wipe-Kennung, wie der Server sie annimmt; eine andere geht nicht hinaus */
+const wipeOk = (wipe: string): string => (/^-?\d{1,20}:\d{1,6}:-?\d{1,13}$/.test(wipe) ? wipe : invalid());
+const mapId = (id: number): number => (Number.isInteger(id) && id > 0 && id <= 2 ** 31 ? id : invalid());
+/** Genau diese Felder eines Eintrags gehen an den Server (keine Sichtbarkeit, keine IDs der App) */
+const fieldsOf = (f: CompanionMapFields): CompanionMapFields => ({
+  kind: f.kind,
+  name: f.name,
+  note: f.note,
+  color: f.color,
+  icon: f.icon,
+  x: f.x,
+  y: f.y,
+  x2: f.x2,
+  y2: f.y2,
+  radius: f.radius,
+});
 
 /** Wege ohne Token am Server unter `address` (RCP-0052): Anmeldung per Steam anbieten?, Token einlösen */
 export function companionPublicApi(address: string, fetchImpl: typeof fetch = fetch): CompanionPublicApi {

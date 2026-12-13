@@ -10,6 +10,7 @@ import { ConfigError, loadConfig, type Config } from './config.js';
 import { createLogin } from './login.js';
 import { steamOpenId } from './steam-openid.js';
 import { steamLookup } from './steamweb.js';
+import { createSharedMap } from './mapitems.js';
 import { createTeams, loadTeamKey, loadTeamKeyFile, type Teams } from './teams.js';
 import { createUserStore } from './users.js';
 import { openDb } from '@rust-companion/core/db/index.js';
@@ -155,6 +156,8 @@ function accountOf(login: NonNullable<Config['login']>) {
     account: {
       users,
       teams,
+      // RCP-0054: im Team geteilte Marker und Zonen der Karte
+      map: createSharedMap({ db, teams }),
       login: createLogin({
         publicUrl: login.publicUrl,
         joinCode: login.joinCode,

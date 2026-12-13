@@ -11,6 +11,8 @@ import {
   type CompanionCandidate,
   type CompanionList,
   type CompanionMember,
+  type CompanionMapFields,
+  type CompanionMapItem,
   type CompanionTeam,
   type CompanionTeamReport,
 } from './companion-api.js';
@@ -1075,6 +1077,9 @@ const FAKE_COMPANION_MODES = [
   'valid',
   'noSteamKey',
   'steamKey',
+  // RCP-0054: Team-Beziehung zu Dresh nicht mehr frisch (seine Karteneinträge nur lesen) bzw. wieder frisch
+  'mapStale',
+  'mapFresh',
 ] as const;
 export type FakeCompanionMode = (typeof FAKE_COMPANION_MODES)[number];
 /** Mitglieder des Probe-Teams (wie `teamInfo` in `createFakePorts`); so meldet der Bot sein Team */
@@ -1153,6 +1158,58 @@ export function createFakeCompanion(now: () => number = Date.now): {
   const bmMap = new Map<string, { id: string; name: string }>([[relay0, FAKE_COMPANION.bm]]);
   let reportsValid = true;
   let steamKey = true;
+  // --- Geteilte Karteneinträge (RCP-0054) ---
+  type MapRow = CompanionMapFields & {
+    id: number;
+    owner: string;
+    relay: string;
+    wipe: string;
+    createdAt: number;
+    updatedAt: number;
+    updatedBy: string;
+  };
+  const mapRows: MapRow[] = [];
+  let nextMapId = 1;
+  let mapFresh = true;
+  /** Zwei Einträge von Dresh je Wipe des Probe-Servers, beim ersten Abruf angelegt (die Wipe-Kennung kennt erst die App) */
+  const seedMap = (wipe: string) => {
+    if (mapRows.some((r) => r.owner === FAKE_COMPANION.bot && r.wipe === wipe)) return;
+    const size = Number(wipe.split(':')[1]) || FAKE_MAP.mapSize;
+    const at = (f: number) => Math.round(size * f);
+    const base = { owner: FAKE_COMPANION.bot, relay: relay0, wipe, createdAt: t0 - HOUR_MS, updatedAt: t0 - HOUR_MS };
+    mapRows.push(
+      {
+        ...base,
+        id: nextMapId++,
+        kind: 'marker',
+        name: 'Dreshs Kiste',
+        note: 'Schwefel im Keller',
+        color: 'yellow',
+        icon: 'box',
+        x: at(0.42),
+        y: at(0.58),
+        x2: null,
+        y2: null,
+        radius: null,
+        updatedBy: FAKE_COMPANION.bot,
+      },
+      {
+        ...base,
+        id: nextMapId++,
+        kind: 'circle',
+        name: 'Gefahr Ost',
+        note: '',
+        color: 'red',
+        icon: 'pin',
+        x: at(0.7),
+        y: at(0.38),
+        x2: null,
+        y2: null,
+        radius: 180,
+        updatedBy: FAKE_COMPANION.bot,
+      },
+    );
+  };
   const refuse = (code: string, text: string, more: { candidates?: CompanionCandidate[] } = {}) =>
     new CompanionError('refused', { status: 409, code, text, ...more });
   const player = (p: (typeof known)[number], group: string | null) => ({ id: p.id, name: p.name, group });
@@ -1263,6 +1320,97 @@ export function createFakeCompanion(now: () => number = Date.now): {
       if (!session) throw refused(403, 'no_user', 'Token von der Kommandozeile gehört keinem Steam-Account');
       return session;
     };
+    /** Geteilte Karteneinträge (RCP-0054): Sicht wie die Trackerliste, Dresh nur mit frischer Beziehung änderbar */
+    const mapApi = (): Required<
+      Pick<CompanionAccountApi, 'mapItems' | 'createMapItem' | 'updateMapItem' | 'deleteMapItem'>
+    > => {
+      const scope = (relay: string, wipe: string) => {
+        const { steamId } = user();
+        const mine = teamReports.get(steamId)?.get(relay);
+        if (!mine || !reportsValid) {
+          throw refused(403, 'no_report', 'Keine gültige Team-Meldung für diesen Rust-Server');
+        }
+        if (relay === relay0) seedMap(wipe);
+        const mates = teammates(steamId, relay).map((m) => m.steamId);
+        return { steamId, relay, wipe, visible: new Set([steamId, ...mates]) };
+      };
+      type Scope = ReturnType<typeof scope>;
+      const label = (sc: Scope, who: string) =>
+        who === sc.steamId ? 'self' : who === FAKE_COMPANION.bot ? FAKE_COMPANION.botName : 'Teammitglied';
+      const wire = (sc: Scope, r: MapRow): CompanionMapItem => ({
+        id: r.id,
+        kind: r.kind,
+        name: r.name,
+        note: r.note,
+        color: r.color,
+        icon: r.icon,
+        x: r.x,
+        y: r.y,
+        x2: r.x2,
+        y2: r.y2,
+        radius: r.radius,
+        owner: label(sc, r.owner),
+        writable: r.owner === sc.steamId || mapFresh,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+        updatedBy: r.updatedBy === sc.steamId || sc.visible.has(r.updatedBy) ? label(sc, r.updatedBy) : null,
+      });
+      const shown = (sc: Scope) =>
+        mapRows.filter((r) => r.relay === sc.relay && r.wipe === sc.wipe && sc.visible.has(r.owner));
+      const find = (sc: Scope, id: number, expected: number) => {
+        const r = shown(sc).find((x) => x.id === id);
+        if (!r) throw notFound();
+        if (r.owner !== sc.steamId && !mapFresh) {
+          throw refuse('stale_team', `Nur lesen: Der Eintrag gehört ${label(sc, r.owner)}`);
+        }
+        if (r.updatedAt !== expected) {
+          throw new CompanionError('refused', {
+            status: 409,
+            code: 'changed',
+            text: 'Der Eintrag wurde inzwischen geändert',
+            item: wire(sc, r),
+          });
+        }
+        return r;
+      };
+      return {
+        async mapItems(relay, wipe, rev) {
+          const sc = scope(relay, wipe);
+          const items = shown(sc).map((r) => wire(sc, r));
+          const next = createHash('sha256').update(JSON.stringify(items)).digest('base64url').slice(0, 22);
+          if (rev === next) return { rev: next, unchanged: true };
+          const own = shown(sc).filter((r) => r.owner === sc.steamId).length;
+          return { rev: next, unchanged: false, items, own: { count: own, max: 200 } };
+        },
+        async createMapItem(relay, wipe, fields) {
+          const sc = scope(relay, wipe);
+          const t = now();
+          const row: MapRow = {
+            ...fields,
+            id: nextMapId++,
+            owner: sc.steamId,
+            relay,
+            wipe,
+            createdAt: t,
+            updatedAt: t,
+            updatedBy: sc.steamId,
+          };
+          mapRows.push(row);
+          return wire(sc, row);
+        },
+        async updateMapItem(relay, wipe, id, fields, updatedAt) {
+          const sc = scope(relay, wipe);
+          const r = find(sc, id, updatedAt);
+          Object.assign(r, fields, { updatedAt: Math.max(now(), r.updatedAt + 1), updatedBy: sc.steamId });
+          return wire(sc, r);
+        },
+        async deleteMapItem(relay, wipe, id, updatedAt) {
+          const sc = scope(relay, wipe);
+          const r = find(sc, id, updatedAt);
+          mapRows.splice(mapRows.indexOf(r), 1);
+        },
+      };
+    };
     return {
       async me() {
         const { steamId, device } = user();
@@ -1321,6 +1469,8 @@ export function createFakeCompanion(now: () => number = Date.now): {
         const { steamId } = user();
         return teamView(steamId, relay);
       },
+      // RCP-0054: eigene Einträge und die von Dresh, solange beide sich melden (wie die Trackerliste)
+      ...mapApi(),
       async info() {
         check();
         return {
@@ -1582,6 +1732,7 @@ export function createFakeCompanion(now: () => number = Date.now): {
       if (next === 'kicked' || next === 'team') kicked = next === 'kicked';
       if (next === 'expired' || next === 'valid') reportsValid = next === 'valid';
       if (next === 'noSteamKey' || next === 'steamKey') steamKey = next === 'steamKey';
+      if (next === 'mapStale' || next === 'mapFresh') mapFresh = next === 'mapFresh';
       return true;
     },
     requests: () => requests,

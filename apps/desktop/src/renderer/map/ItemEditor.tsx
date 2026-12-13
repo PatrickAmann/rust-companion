@@ -1,5 +1,7 @@
 // Formular für einen eigenen Marker oder eine Zone (anlegen und bearbeiten), als kleines Fenster auf der Karte.
-import { IconTrash, IconX } from '@tabler/icons-react';
+// RCP-0054: Sichtbarkeit „Nur ich“ oder „Team“ (nur per Steam am Companion-Server angemeldet); Team-Einträge anderer
+// tragen den Namen des Besitzers, ohne Verbindung oder frische Team-Beziehung sind sie nur zu lesen.
+import { IconTrash, IconUsers, IconX } from '@tabler/icons-react';
 import { useState, type CSSProperties, type FormEvent } from 'react';
 import {
   COLOR_NAMES,
@@ -14,6 +16,7 @@ import {
   SIDE_MIN,
   type ItemColor,
   type MapItemInput,
+  type MapItemTeam,
 } from '../../shared/mapitems.js';
 import { ITEM_GLYPHS } from './icons.js';
 
@@ -33,8 +36,14 @@ export function ItemEditor(props: {
   onSave: () => void;
   onDelete: () => void;
   onClose: () => void;
+  /** Team-Einträge möglich (per Steam am Companion-Server angemeldet, RCP-0054) */
+  teamAvailable: boolean;
+  /** Angaben zum Team-Eintrag; fehlt bei eigenen und neuen Einträgen */
+  team?: MapItemTeam;
 }) {
-  const { id, input, onChange } = props;
+  const { id, input, onChange, team } = props;
+  const readOnly = team?.readOnly ?? null;
+  const foreign = team !== undefined && team.owner !== null;
   const [confirm, setConfirm] = useState(false);
   const set = (patch: Partial<MapItemInput>) => onChange({ ...input, ...patch });
   const submit = (e: FormEvent) => {
@@ -64,116 +73,169 @@ export function ItemEditor(props: {
     >
       <div className="ph">
         <span>{id === null ? `${KIND_NAMES[input.kind]} anlegen` : KIND_NAMES[input.kind]}</span>
+        {foreign ? (
+          <span className="badge" data-testid="map-item-owner" title="Gehört diesem Teammitglied">
+            von {team.owner}
+          </span>
+        ) : null}
         <span className="m pg">{props.grid ?? 'außerhalb des Rasters'}</span>
         <button type="button" className="iconbtn" aria-label="Schließen" onClick={props.onClose}>
           <IconX size={14} stroke={1.75} aria-hidden="true" />
         </button>
       </div>
-      <label htmlFor="map-item-name">Name</label>
-      <input
-        id="map-item-name"
-        className="input"
-        value={input.name}
-        maxLength={NAME_MAX}
-        autoFocus
-        data-testid="map-item-name"
-        onChange={(e) => set({ name: e.target.value })}
-      />
-      <label htmlFor="map-item-note">Notiz</label>
-      <textarea
-        id="map-item-note"
-        className="input"
-        value={input.note}
-        maxLength={NOTE_MAX}
-        rows={2}
-        data-testid="map-item-note"
-        onChange={(e) => set({ note: e.target.value })}
-      />
-      <label>Farbe</label>
-      <div className="swatches" role="radiogroup" aria-label="Farbe">
-        {COLORS.map((c) => (
-          <button
-            type="button"
-            key={c}
-            role="radio"
-            aria-checked={input.color === c}
-            aria-label={COLOR_NAMES[c]}
-            title={COLOR_NAMES[c]}
-            className={input.color === c ? 'sel' : undefined}
-            style={{ background: ITEM_COLORS[c] }}
-            data-color={c}
-            onClick={() => set({ color: c })}
-          />
-        ))}
-      </div>
-      {input.kind === 'marker' ? (
-        <>
-          <label>Symbol</label>
-          <div className="glyphs" role="radiogroup" aria-label="Symbol">
-            {ITEM_ICONS.map((key) => {
-              const Glyph = ITEM_GLYPHS[key];
-              return (
-                <button
-                  type="button"
-                  key={key}
-                  role="radio"
-                  aria-checked={input.icon === key}
-                  aria-label={ICON_NAMES[key]}
-                  title={ICON_NAMES[key]}
-                  className={input.icon === key ? 'sel' : undefined}
-                  data-icon={key}
-                  onClick={() => set({ icon: key })}
-                >
-                  <Glyph size={15} stroke={1.75} aria-hidden="true" />
-                </button>
-              );
-            })}
-          </div>
-        </>
-      ) : input.kind === 'circle' ? (
-        <>
-          <label htmlFor="map-item-radius">Radius in Metern</label>
-          <input
-            id="map-item-radius"
-            className="input"
-            type="number"
-            min={RADIUS_MIN}
-            max={RADIUS_MAX}
-            step={1}
-            defaultValue={Math.round(input.radius ?? RADIUS_MIN)}
-            data-testid="map-item-radius"
-            onChange={(e) => set({ radius: e.target.valueAsNumber })}
-          />
-        </>
-      ) : (
-        <div className="pair">
-          <div>
-            <label htmlFor="map-item-width">Breite (m)</label>
-            <input
-              id="map-item-width"
-              className="input"
-              type="number"
-              min={SIDE_MIN}
-              step={1}
-              defaultValue={width}
-              onChange={(e) => resize(e.target.valueAsNumber, height)}
+      <fieldset className="plain" disabled={readOnly !== null}>
+        <label htmlFor="map-item-name">Name</label>
+        <input
+          id="map-item-name"
+          className="input"
+          value={input.name}
+          maxLength={NAME_MAX}
+          autoFocus
+          data-testid="map-item-name"
+          onChange={(e) => set({ name: e.target.value })}
+        />
+        <label htmlFor="map-item-note">Notiz</label>
+        <textarea
+          id="map-item-note"
+          className="input"
+          value={input.note}
+          maxLength={NOTE_MAX}
+          rows={2}
+          data-testid="map-item-note"
+          onChange={(e) => set({ note: e.target.value })}
+        />
+        <label>Farbe</label>
+        <div className="swatches" role="radiogroup" aria-label="Farbe">
+          {COLORS.map((c) => (
+            <button
+              type="button"
+              key={c}
+              role="radio"
+              aria-checked={input.color === c}
+              aria-label={COLOR_NAMES[c]}
+              title={COLOR_NAMES[c]}
+              className={input.color === c ? 'sel' : undefined}
+              style={{ background: ITEM_COLORS[c] }}
+              data-color={c}
+              onClick={() => set({ color: c })}
             />
-          </div>
-          <div>
-            <label htmlFor="map-item-height">Höhe (m)</label>
-            <input
-              id="map-item-height"
-              className="input"
-              type="number"
-              min={SIDE_MIN}
-              step={1}
-              defaultValue={height}
-              onChange={(e) => resize(width, e.target.valueAsNumber)}
-            />
-          </div>
+          ))}
         </div>
-      )}
-      <div className="m vis">Nur für dich sichtbar. Teilen mit dem Team kommt mit dem Companion-Server.</div>
+        {input.kind === 'marker' ? (
+          <>
+            <label>Symbol</label>
+            <div className="glyphs" role="radiogroup" aria-label="Symbol">
+              {ITEM_ICONS.map((key) => {
+                const Glyph = ITEM_GLYPHS[key];
+                return (
+                  <button
+                    type="button"
+                    key={key}
+                    role="radio"
+                    aria-checked={input.icon === key}
+                    aria-label={ICON_NAMES[key]}
+                    title={ICON_NAMES[key]}
+                    className={input.icon === key ? 'sel' : undefined}
+                    data-icon={key}
+                    onClick={() => set({ icon: key })}
+                  >
+                    <Glyph size={15} stroke={1.75} aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : input.kind === 'circle' ? (
+          <>
+            <label htmlFor="map-item-radius">Radius in Metern</label>
+            <input
+              id="map-item-radius"
+              className="input"
+              type="number"
+              min={RADIUS_MIN}
+              max={RADIUS_MAX}
+              step={1}
+              defaultValue={Math.round(input.radius ?? RADIUS_MIN)}
+              data-testid="map-item-radius"
+              onChange={(e) => set({ radius: e.target.valueAsNumber })}
+            />
+          </>
+        ) : (
+          <div className="pair">
+            <div>
+              <label htmlFor="map-item-width">Breite (m)</label>
+              <input
+                id="map-item-width"
+                className="input"
+                type="number"
+                min={SIDE_MIN}
+                step={1}
+                defaultValue={width}
+                onChange={(e) => resize(e.target.valueAsNumber, height)}
+              />
+            </div>
+            <div>
+              <label htmlFor="map-item-height">Höhe (m)</label>
+              <input
+                id="map-item-height"
+                className="input"
+                type="number"
+                min={SIDE_MIN}
+                step={1}
+                defaultValue={height}
+                onChange={(e) => resize(width, e.target.valueAsNumber)}
+              />
+            </div>
+          </div>
+        )}
+        {props.teamAvailable || team ? (
+          <>
+            <label>Sichtbar für</label>
+            <div className="chips" role="radiogroup" aria-label="Sichtbar für" data-testid="map-item-visibility">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={input.visibility === 'own'}
+                className={`chip${input.visibility === 'own' ? ' on' : ''}`}
+                disabled={foreign}
+                data-testid="map-item-vis-own"
+                onClick={() => set({ visibility: 'own' })}
+              >
+                Nur ich
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={input.visibility === 'team'}
+                className={`chip${input.visibility === 'team' ? ' on' : ''}`}
+                disabled={!props.teamAvailable}
+                data-testid="map-item-vis-team"
+                onClick={() => set({ visibility: 'team' })}
+              >
+                <IconUsers size={12} stroke={1.75} aria-hidden="true" />
+                Team
+              </button>
+            </div>
+            <div className="m vis" data-testid="map-item-vis-text">
+              {foreign
+                ? `Gehört ${team.owner}. Nur ${team.owner} kann den Eintrag auf „Nur ich“ stellen.`
+                : input.visibility === 'team'
+                  ? 'Liegt am Companion-Server: dein Team sieht und ändert ihn.'
+                  : 'Nur in dieser App gespeichert.'}
+              {team?.updatedBy && team.updatedBy !== team.owner ? ` Zuletzt geändert von ${team.updatedBy}.` : ''}
+            </div>
+          </>
+        ) : (
+          <div className="m vis">
+            Nur für dich sichtbar. Teilen mit dem Team geht per Steam am Companion-Server angemeldet.
+          </div>
+        )}
+      </fieldset>
+      {readOnly ? (
+        <div className="m warn" role="note" data-testid="map-item-readonly">
+          {readOnly}
+        </div>
+      ) : null}
       {props.error ? (
         <div className="bad" role="alert" data-testid="map-editor-error">
           {props.error}
@@ -200,7 +262,7 @@ export function ItemEditor(props: {
           <button
             type="submit"
             className="btn sm pri"
-            disabled={props.busy || !input.name.trim()}
+            disabled={props.busy || !input.name.trim() || readOnly !== null}
             data-testid="map-item-save"
           >
             Speichern
@@ -208,7 +270,7 @@ export function ItemEditor(props: {
           <button type="button" className="btn sm" onClick={props.onClose}>
             Abbrechen
           </button>
-          {id !== null ? (
+          {id !== null && readOnly === null ? (
             <button
               type="button"
               className="link del"

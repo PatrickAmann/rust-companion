@@ -11,6 +11,8 @@
 // aktuellen Teammitglieder. Token der Kommandozeile handeln als Nutzer des Haupt-Accounts auf dem aktiven Server.
 // Zuordnung und Online-Liste je Rust-Server unter `/api/v1/servers/<relay>/…`, Auflösen von Steam-Eingaben mit dem
 // Schlüssel des Betreibers (`RC_STEAM_KEY`). Die eingegebene SteamID wird nur für die Anfrage an Steam genutzt.
+// RCP-0054: Im Team geteilte Marker und Zonen der Karte unter `/api/v1/map/items` (nur per Steam angemeldet, mit
+// gültiger eigener Team-Meldung für den Rust-Server). Namen und Notizen der Einträge stehen nie im Log.
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { AppTracker } from '@rust-companion/core/app.js';
@@ -19,6 +21,15 @@ import { GAP_MS, KEEP_DAYS } from '@rust-companion/core/bmhistory.js';
 import type { Log } from '@rust-companion/core/log.js';
 import { printable } from '@rust-companion/core/rustplus/ports.js';
 import type { AuthPage, Login } from './login.js';
+import {
+  MAP_LIMITS,
+  mapRev,
+  parseMapFields,
+  wipeSize,
+  type MapAccess,
+  type MapRow,
+  type SharedMap,
+} from './mapitems.js';
 import { TEAM_MEMBERS_MAX, TEAM_VALID_MS, type Teams } from './teams.js';
 import type { TokenStore } from './tokens.js';
 import { STEAM_ID_RE, type UserStore } from './users.js';
@@ -69,6 +80,8 @@ export interface ApiLimits {
   resolvesPerUserDay: { burst: number; perSec: number };
   /** höchstens so viele Spieler in `GET /servers/<relay>/players` */
   onlineMax: number;
+  /** Änderungen an geteilten Karteneinträgen je Nutzer (RCP-0054; statt der Grenze für Änderungen je Token) */
+  mapWritesPerUser: { burst: number; perSec: number };
 }
 
 export const DEFAULT_LIMITS: ApiLimits = {
@@ -90,6 +103,7 @@ export const DEFAULT_LIMITS: ApiLimits = {
   bmPerUser: { burst: 20, perSec: 20 / 60 },
   resolvesPerUserDay: { burst: 200, perSec: 200 / 86_400 },
   onlineMax: 500,
+  mapWritesPerUser: { burst: 60, perSec: 1 },
 };
 
 export interface ApiServer {
@@ -149,6 +163,9 @@ const ROUTES: { re: RegExp; methods: string[]; name: string; account?: true }[] 
   { re: /^\/api\/v1\/me$/, methods: ['GET'], name: 'me', account: true },
   { re: /^\/api\/v1\/me\/devices\/(\d{1,12})$/, methods: ['DELETE'], name: 'device', account: true },
   { re: /^\/api\/v1\/team$/, methods: ['GET', 'PUT'], name: 'team', account: true },
+  // RCP-0054, nur mit Anmeldung per Steam
+  { re: /^\/api\/v1\/map\/items$/, methods: ['GET', 'POST'], name: 'mapitems', account: true },
+  { re: /^\/api\/v1\/map\/items\/(\d{1,12})$/, methods: ['PATCH', 'DELETE'], name: 'mapitem', account: true },
 ];
 /** Wege ohne Token (RCP-0052, nur mit Anmeldung per Steam) und ihre Methode */
 const PUBLIC: Record<string, string> = {
@@ -211,7 +228,7 @@ export function createApiServer(opts: {
   now?: () => number;
   limits?: Partial<ApiLimits>;
   /** Anmeldung per Steam, Nutzer und Teams (RCP-0052); ohne: wie RCP-0051 (Geräte von Nutzern gelten dann nicht) */
-  account?: { login: Login; users: UserStore; teams: Teams };
+  account?: { login: Login; users: UserStore; teams: Teams; map?: SharedMap };
   /** Steam Web API mit dem Schlüssel des Betreibers (RCP-0053, `RC_STEAM_KEY`); ohne: 409 `no_steam_key` */
   steam?: SteamLookup;
 }): ApiServer {
@@ -225,6 +242,7 @@ export function createApiServer(opts: {
   const searches = buckets(limits.searchesPerUser, now);
   const bmByUser = buckets(limits.bmPerUser, now);
   const resolvesPerDay = buckets(limits.resolvesPerUserDay, now);
+  const mapWrites = buckets(limits.mapWritesPerUser, now);
   /** eigene Abrufe der Online-Liste je Nutzer und Rust-Server (Nacharbeit RCP-0053) */
   const ownFetch = new Map<string, { at: number; online: Awaited<ReturnType<AppTracker['servers']['fetch']>> }>();
   /** Pause nach HTTP 429 von Steam; Zustand „Schlüssel abgelehnt“ fürs Log (eine Zeile je Wechsel) */
@@ -792,7 +810,9 @@ export function createApiServer(opts: {
   async function route(req: http.IncomingMessage, res: http.ServerResponse, who: Who): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const method = req.method ?? 'GET';
-    const found = ROUTES.filter((r) => !r.account || account)
+    const found = ROUTES.filter(
+      (r) => !r.account || (account && (account.map || (r.name !== 'mapitems' && r.name !== 'mapitem'))),
+    )
       .map((r) => ({ r, m: r.re.exec(url.pathname) }))
       .find((x) => x.m);
     if (!found) throw new HttpError(404, 'not_found', 'unbekannter Pfad');
@@ -814,6 +834,7 @@ export function createApiServer(opts: {
       }
       return send(res, 200, teamView(user.id, input.relayId));
     }
+    if (name === 'mapitems' || name === 'mapitem') return mapRoute(req, res, who, method, url, found.m![1]);
     const write = method !== 'GET';
     if (write) {
       const wait = writesByToken.take(String(who.id));
@@ -932,6 +953,141 @@ export function createApiServer(opts: {
   }
 
   const seconds = (ms: number) => String(Math.max(1, Math.ceil(ms / 1000)));
+
+  /** Ein geteilter Karteneintrag in der Form der API, aus der Sicht `a` (RCP-0054) */
+  const mapWire = (a: MapAccess, row: MapRow) => ({
+    id: String(row.id),
+    kind: row.kind,
+    name: row.name,
+    note: row.note,
+    color: row.color,
+    icon: row.icon,
+    x: row.x,
+    y: row.y,
+    x2: row.x2,
+    y2: row.y2,
+    radius: row.radius,
+    owner: row.ownerId === a.userId ? 'self' : (a.names.get(row.ownerId) ?? 'Teammitglied'),
+    writable: a.writable.has(row.ownerId),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    // nur Namen der eigenen Sicht; wer sonst zuletzt geändert hat, bleibt offen
+    updatedBy: row.updatedBy === a.userId ? 'self' : (a.names.get(row.updatedBy) ?? null),
+  });
+
+  /**
+   * `/api/v1/map/items…` (RCP-0054): nur Geräte von Nutzern, mit gültiger eigener Team-Meldung für `relay`. Fremde
+   * und unbekannte Einträge antworten gleich (404); `rev` ist ein Hash der eigenen Sicht.
+   */
+  async function mapRoute(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    who: Who,
+    method: string,
+    url: URL,
+    rawId: string | undefined,
+  ): Promise<void> {
+    const map = account!.map!;
+    const user = userOf(who);
+    if (method !== 'GET') {
+      const wait = mapWrites.take(String(user.id));
+      if (wait) throw new HttpError(429, 'rate_limited', 'zu viele Änderungen', { 'Retry-After': seconds(wait) });
+    }
+    const body = method === 'POST' || method === 'PATCH' ? await readJson(req) : {};
+    const param = (key: string): string | undefined => {
+      const all = url.searchParams.getAll(key);
+      if (all.length > 1) throw new HttpError(400, 'bad_request', `„${key}“ nur einmal`);
+      return all[0];
+    };
+    const relay = method === 'POST' ? body.relay : param('relay');
+    const wipe = method === 'POST' ? body.wipe : param('wipe');
+    if (typeof relay !== 'string' || !RELAY_RE.test(relay)) {
+      throw new HttpError(400, 'bad_request', '„relay“ fehlt (Relay-ID des Rust-Servers)');
+    }
+    const size = typeof wipe === 'string' ? wipeSize(wipe) : undefined;
+    if (typeof wipe !== 'string' || size === undefined) {
+      throw new HttpError(400, 'bad_request', '„wipe“ fehlt (Kennung Seed:Größe:Wipe-Zeit)');
+    }
+    const fields = () => {
+      const { relay: _r, wipe: _w, updatedAt: _u, ...rest } = body;
+      const parsed = parseMapFields(rest, size);
+      if (!parsed.ok) throw new HttpError(400, 'bad_request', parsed.text);
+      return parsed.fields;
+    };
+    // erst die Eingabe, dann die Meldung, dann der Eintrag: fremde und unbekannte IDs laufen denselben Weg
+    const input = method === 'POST' || method === 'PATCH' ? fields() : undefined;
+    let expected: number | undefined;
+    if (method === 'PATCH') {
+      const v = body.updatedAt;
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+        throw new HttpError(400, 'bad_request', '„updatedAt“ fehlt (bearbeiteter Stand)');
+      }
+      expected = v;
+    } else if (method === 'DELETE') {
+      const v = param('updatedAt');
+      if (v !== undefined) {
+        if (!/^\d{1,15}$/.test(v)) throw new HttpError(400, 'bad_request', '„updatedAt“: ms seit Epoche');
+        expected = Number(v);
+      }
+    }
+    const own = account!.teams.own(user.id, relay);
+    if (!own?.valid) throw new HttpError(403, NO_REPORT.error, NO_REPORT.text);
+    map.cleanup();
+    map.seen(user.id, relay, wipe);
+    const a = map.access(user.id, relay);
+    const device = label(who);
+    if (method === 'GET') {
+      const items = map.list(a, wipe).map((row) => mapWire(a, row));
+      const rev = mapRev(items);
+      if (param('rev') === rev) return send(res, 200, { rev, unchanged: true });
+      return send(res, 200, {
+        rev,
+        unchanged: false,
+        items,
+        own: { count: map.ownCount(user.id, relay, wipe), max: MAP_LIMITS.perWipe },
+      });
+    }
+    const id = rawId === undefined ? 0 : Number(rawId);
+    const r =
+      method === 'POST'
+        ? map.create(a, wipe, input!)
+        : method === 'PATCH'
+          ? map.update(a, wipe, id, input!, expected!)
+          : map.remove(a, wipe, id, expected);
+    if (r.code === 'ok') {
+      const what = method === 'POST' ? 'angelegt' : method === 'PATCH' ? 'geändert' : 'gelöscht';
+      log('api', `${device}: Karteneintrag #${r.row.id} ${what}`);
+      if (method === 'DELETE') return send(res, 200, { result: 'deleted', id: String(r.row.id) });
+      return send(res, method === 'POST' ? 201 : 200, {
+        result: method === 'POST' ? 'created' : 'updated',
+        item: mapWire(a, r.row),
+      });
+    }
+    if (r.code === 'not_found') throw new HttpError(404, 'not_found', 'Eintrag nicht gefunden');
+    if (r.code === 'bad_request') throw new HttpError(400, 'bad_request', r.text);
+    if (r.code === 'changed') {
+      return send(res, 409, {
+        error: 'changed',
+        text: 'Der Eintrag wurde inzwischen geändert',
+        item: mapWire(a, r.row),
+      });
+    }
+    if (r.code === 'stale_team') {
+      throw new HttpError(
+        409,
+        'stale_team',
+        `Nur lesen: Der Eintrag gehört ${r.owner}. Ändern geht erst wieder, wenn eure beiden Apps in den letzten 24 Stunden am Companion-Server waren`,
+      );
+    }
+    if (r.code === 'too_many_servers') {
+      throw new HttpError(
+        409,
+        'too_many_servers',
+        `Du teilst schon Marker auf ${MAP_LIMITS.servers} Rust-Servern; lösch dort erst welche`,
+      );
+    }
+    throw new HttpError(409, 'too_many', r.text);
+  }
 
   /**
    * Wege ohne Token (RCP-0052): Anmeldung per Steam. Anfragen zu einem bekannten, laufenden Vorgang (`state` im

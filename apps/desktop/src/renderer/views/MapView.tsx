@@ -6,6 +6,7 @@ import {
   IconRefresh,
   IconServer2,
   IconStack2,
+  IconUsers,
 } from '@tabler/icons-react';
 import { useRef, useState } from 'react';
 import {
@@ -40,7 +41,22 @@ export function layerNote(layer: MapLayer, data: MapState & { map: MapInfo }): s
   if (layer === 'deaths')
     return `${data.deaths.length}${data.deaths.length >= 100 ? '+' : ''} · ${HOURS_NAMES[data.paths.hours]}`;
   if (layer === 'markers') return data.connection.connected ? String(data.markers.length) : 'keine Verbindung';
-  return `${data.items.length} von ${ITEMS_MAX}`;
+  const local = data.items.filter((i) => !i.team).length;
+  if (layer === 'own') return `${local} von ${ITEMS_MAX}${data.shared ? ` · Team ${data.shared.own}` : ''}`;
+  // RCP-0054: Einträge anderer Teammitglieder
+  if (!data.shared) return 'nur per Steam';
+  const foreign = data.items.filter((i) => i.team && i.team.owner !== null).length;
+  return data.shared.live || data.shared.at === null
+    ? String(foreign)
+    : `${foreign} · Stand ${STAMP.format(data.shared.at)}`;
+}
+
+/** Stand der Team-Einträge, wenn sie nicht aktuell sind (RCP-0054) */
+export function sharedNote(data: MapState): string | null {
+  const s = data.shared;
+  if (!s || (s.live && !s.text)) return null;
+  if (s.at === null) return s.text ?? 'Team-Einträge werden geladen …';
+  return `Team-Einträge: Stand von ${STAMP.format(s.at)}, ohne Verbindung zum Companion-Server nur lesen.${s.text ? ` ${s.text}` : ''}`;
 }
 
 /** Zoom (Bildschirmpixel je Meter) beim Sprung aus der Ansicht „Basen“ zu einem Marker */
@@ -271,7 +287,7 @@ export function MapView(props: {
           <div className="panel">
             <h2>
               <IconMapPin size={15} stroke={1.75} aria-hidden="true" />
-              Eigene Marker &amp; Zonen
+              Marker &amp; Zonen
               <button
                 type="button"
                 className="btn sm r"
@@ -283,6 +299,11 @@ export function MapView(props: {
                 Neu
               </button>
             </h2>
+            {data && sharedNote(data) ? (
+              <div className="m warn" role="note" data-testid="map-shared-status">
+                {sharedNote(data)}
+              </div>
+            ) : null}
             {!data ? (
               <div data-testid="skeleton">
                 <Skel w="lg" />
@@ -295,24 +316,32 @@ export function MapView(props: {
               </div>
             ) : (
               <div className="mklist" data-testid="map-items">
-                {data.items.map((i) => (
-                  <button
-                    type="button"
-                    className="mkrow"
-                    key={i.id}
-                    title={i.note || undefined}
-                    data-testid="map-item-row"
-                    onClick={() => canvas.current?.focusItem(i.id)}
-                  >
-                    <span
-                      className={`dotc${i.kind === 'marker' ? '' : ' zone'}`}
-                      style={{ background: ITEM_COLORS[i.color] }}
-                    />
-                    <span className="nm">{i.name}</span>
-                    <span className="m">{i.kind === 'marker' ? '' : KIND_NAMES[i.kind]}</span>
-                    <span className="badge">{i.grid ?? '–'}</span>
-                  </button>
-                ))}
+                {data.items
+                  .filter((i) => (i.team && i.team.owner !== null ? data.layers.shared : true))
+                  .map((i) => (
+                    <button
+                      type="button"
+                      className="mkrow"
+                      key={i.id}
+                      title={i.note || undefined}
+                      data-testid="map-item-row"
+                      data-owner={i.team ? (i.team.owner ?? 'self') : undefined}
+                      onClick={() => canvas.current?.focusItem(i.id)}
+                    >
+                      <span
+                        className={`dotc${i.kind === 'marker' ? '' : ' zone'}`}
+                        style={{ background: ITEM_COLORS[i.color] }}
+                      />
+                      <span className="nm">{i.name}</span>
+                      {i.team ? (
+                        <span className="who" title="Team-Eintrag am Companion-Server">
+                          <IconUsers size={11} stroke={1.75} aria-hidden="true" /> {i.team.owner ?? 'Team'}
+                        </span>
+                      ) : null}
+                      <span className="m">{i.kind === 'marker' ? '' : KIND_NAMES[i.kind]}</span>
+                      <span className="badge">{i.grid ?? '–'}</span>
+                    </button>
+                  ))}
               </div>
             )}
           </div>

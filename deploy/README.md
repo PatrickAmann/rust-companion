@@ -179,6 +179,12 @@ sudo -u rust-companion env RC_DATA_DIR=/var/lib/rust-companion/<instance> RC_BM_
 
 Endpoints added by RCP-0053 (shapes in `docs/specs/RCP-0053-companion-server-tracker-je-team.md`): `relay` on all tracker endpoints, `PATCH`/`DELETE /tracker/groups/<key>`, `POST /tracker/resolve`, `GET`/`PUT /servers/<relay>/bm`, `GET /servers/<relay>/bm/search`, `GET /servers/<relay>/players`. New network target with `RC_STEAM_KEY`: `api.steampowered.com` (one or two requests per resolve, no redirects).
 
+### Shared map markers and zones (since RCP-0054)
+
+Members signed in with Steam can share markers, circles and rectangles of the map with their team. Each entry belongs to a member, a Rust server and a wipe (the app reports the wipe key from its Rust+ server info); members see their own entries and those of their current team members, and need a valid team report for that server. Changing or deleting entries of team members needs both team reports to be at most 24 hours old; own entries can always be changed. Limits: 200 entries per member, server and wipe, at most 3 Rust servers and 600 entries per member in total, 60 changes in a row and then one per second per member. Entries of an earlier wipe of their owner are no longer delivered and deleted 30 days after the owner moved on; entries of a member who did not open the map of that server for 90 days are deleted. `user block` hides the member's entries from everyone (they are kept; `user unblock` shows them again). Names and notes of entries never appear in the log; the service stores no player positions and no map images.
+
+Endpoints (shapes in `docs/specs/RCP-0054-companion-server-marker.md`): `GET /map/items?relay=<id>&wipe=<key>[&rev=<rev>]`, `POST /map/items`, `PATCH`/`DELETE /map/items/<id>?relay=<id>&wipe=<key>`. Only devices of members signed in with Steam; nothing to configure. The update adds two tables (migration runs at start).
+
 Linking Rust+ accounts (`!rust link`) still happens in Piscord only; the Battlemetrics server is assigned automatically by name or from the app. A server that never was connected to Piscord therefore has no active Rust server yet; it runs and the API answers, and `GET /api/v1/info` lists what is missing (`missing`: `rustServer`, `battlemetrics`, `bmServer`).
 
 ### Device tokens

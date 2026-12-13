@@ -482,3 +482,57 @@ export const apiTeamReports = sqliteTable(
   },
   (t) => [unique().on(t.userId, t.relayId), index('api_team_reports_relay_idx').on(t.relayId)],
 );
+
+/**
+ * Im Team geteilte Marker und Zonen der Karte am Companion-Server (RCP-0054, Bot): je Besitzer (`api_users.id`),
+ * Rust-Server (Relay-ID) und Wipe-Kennung (`Seed:Größe:Wipe-Zeit`, von der App gemeldet). `id` wird nie wieder
+ * vergeben (AUTOINCREMENT): Basen (RCP-0055) können sich dauerhaft auf einen Eintrag beziehen. `note` ist Freitext
+ * des Teams und steht nie im Log.
+ */
+export const apiMapItems = sqliteTable(
+  'api_map_items',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    ownerId: integer('owner_id').notNull(),
+    relayId: text('relay_id').notNull(),
+    wipe: text('wipe').notNull(),
+    /** `marker`, `circle` oder `rect` */
+    kind: text('kind').notNull(),
+    name: text('name').notNull(),
+    note: text('note').notNull().default(''),
+    color: text('color').notNull(),
+    icon: text('icon').notNull(),
+    /** Spielkoordinaten in Metern wie `map_items` */
+    x: real('x').notNull(),
+    y: real('y').notNull(),
+    x2: real('x2'),
+    y2: real('y2'),
+    radius: real('radius'),
+    /** ms seit Epoche */
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    /** Nutzer der letzten Änderung (`api_users.id`) */
+    updatedBy: integer('updated_by').notNull(),
+  },
+  (t) => [
+    index('api_map_items_relay_idx').on(t.relayId, t.wipe),
+    index('api_map_items_owner_idx').on(t.ownerId, t.relayId),
+  ],
+);
+
+/**
+ * Zuletzt gemeldete Wipe-Kennung je Nutzer und Rust-Server (RCP-0054, Bot): `since` = seit wann sie gilt, `seenAt` =
+ * letzter Abruf. Grundlage für das Aufräumen eigener Einträge früherer Wipes (nie die anderer Nutzer).
+ */
+export const apiMapWipes = sqliteTable(
+  'api_map_wipes',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    userId: integer('user_id').notNull(),
+    relayId: text('relay_id').notNull(),
+    wipe: text('wipe').notNull(),
+    since: integer('since').notNull(),
+    seenAt: integer('seen_at').notNull(),
+  },
+  (t) => [unique().on(t.userId, t.relayId)],
+);

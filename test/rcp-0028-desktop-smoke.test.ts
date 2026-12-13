@@ -2150,6 +2150,151 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     120_000,
   );
 
+  // RCP-0054: Team-Einträge der Karte am unechten Companion-Server (Dresh teilt zwei Einträge)
+  it.skipIf(!!packagedApp)(
+    '[RCP-0054] Team-Einträge: fremde mit Besitzer, Standard „Team“, Wechsel der Sichtbarkeit, Ebene, ohne Verbindung',
+    async () => {
+      const dataDir = tmp();
+      const { cdp } = await paired(dataDir);
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const nav = (view: string) => click(`nav button[data-view=${view}]`);
+      const owners = () =>
+        cdp.eval<string[]>(
+          '[...document.querySelectorAll("[data-testid=map-item]")].map((e) => (e.dataset.owner ?? "lokal") + ":" + e.querySelector(".nm")?.innerText?.trim() ?? e.innerText.trim())',
+        );
+      const items = () =>
+        cdp.eval<{ id: number; name: string; owner: string | null | undefined }[]>(
+          'window.rc.map().then((m) => m.items.map((i) => ({ id: i.id, name: i.name, owner: i.team ? i.team.owner : undefined })))',
+        );
+
+      // vorher: ohne Anmeldung keine Wahl der Sichtbarkeit (wie bisher)
+      expect(await cdp.eval('window.rc.map().then((m) => m.shared)')).toBeNull();
+      // per Steam anmelden (Beitrittscode), Team gemeldet
+      await nav('settings');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-login]")', 'Mit Steam anmelden');
+      await typeInto(cdp, '[data-testid=companion-address-input]', 'https://probe.invalid');
+      await typeInto(cdp, '[data-testid=companion-device-input]', 'Probe-PC');
+      await click('[data-testid=companion-login]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-join]")', 'Nachfrage Beitrittscode');
+      await typeInto(cdp, '[data-testid=companion-join-code]', 'probe-beitritt-2026');
+      await click('[data-testid=companion-join-submit]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=companion-report]")?.innerText.startsWith("vor")',
+        'Team gemeldet',
+      );
+
+      // Karte: Dreshs Marker und Zone mit seinem Namen
+      await nav('map');
+      await cdp.waitFor('document.querySelector("[data-testid=map-image]")?.dataset.loaded === "true"', 'Kartenbild');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-item]").length === 2', 'Team-Einträge');
+      expect((await items()).map((i) => `${i.owner}:${i.name}`)).toEqual([
+        'Dresh <b>Fumble</b>:Dreshs Kiste',
+        'Dresh <b>Fumble</b>:Gefahr Ost',
+      ]);
+      expect(
+        await cdp.eval('[...document.querySelectorAll("[data-testid=map-item] .by")].map((e) => e.innerText.trim())'),
+      ).toEqual(['Dresh <b>Fumble</b>', '· Dresh <b>Fumble</b>']);
+      expect(await count('[data-testid=map-box] b')).toBe(0);
+      expect(await count('[data-testid=map-shared-status]')).toBe(0);
+
+      // neuer Marker: Standard „Team“
+      const box = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const r = document.querySelector("[data-testid=map-box]").getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      await click('[data-testid=map-new]');
+      await cdp.click(box.x - 80, box.y + 60);
+      await cdp.waitFor('!!document.querySelector("[data-testid=map-editor]")', 'Formular');
+      expect(
+        await cdp.eval('document.querySelector("[data-testid=map-item-vis-team]").getAttribute("aria-checked")'),
+      ).toBe('true');
+      await typeInto(cdp, '[data-testid=map-item-name]', 'Treffpunkt');
+      await typeInto(cdp, '[data-testid=map-item-note]', 'nach dem Raid');
+      await shots(cdp, 'karte-team-editor');
+      await click('[data-testid=map-item-save]');
+      await cdp.waitFor('!document.querySelector("[data-testid=map-editor]")', 'gespeichert');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-item]").length === 3', 'eigener Team-Eintrag');
+      const own = (await items()).find((i) => i.name === 'Treffpunkt')!;
+      expect(own.id).toBeLessThan(0);
+      expect(own.owner).toBeNull();
+
+      // Team → nur ich über das Formular, dann wieder ins Team (Brücke)
+      await cdp.eval(
+        `[...document.querySelectorAll("[data-testid=map-item-row]")].find((r) => r.innerText.includes("Treffpunkt")).click()`,
+      );
+      await cdp.waitFor('document.querySelector("[data-testid=map-item-name]")?.value === "Treffpunkt"', 'Formular');
+      await click('[data-testid=map-item-vis-own]');
+      await click('[data-testid=map-item-save]');
+      await cdp.waitFor('!document.querySelector("[data-testid=map-editor]")', 'gespeichert');
+      await cdp.waitFor(
+        'window.rc.map().then((m) => m.items.some((i) => i.name === "Treffpunkt" && i.id > 0 && !i.team))',
+        'lokal',
+      );
+      const ctx = await cdp.eval<string>(
+        'window.rc.map().then((m) => JSON.stringify({ relayId: m.relayId, wipe: m.map.wipe }))',
+      );
+      const local = (await items()).find((i) => i.name === 'Treffpunkt')!;
+      const input = await cdp.eval<string>(
+        `window.rc.map().then((m) => { const i = m.items.find((x) => x.id === ${local.id}); return JSON.stringify({ kind: i.kind, name: i.name, note: i.note, color: i.color, icon: i.icon, x: i.x, y: i.y, x2: i.x2, y2: i.y2, radius: i.radius, visibility: "team" }); })`,
+      );
+      expect(
+        await cdp.eval(`window.rc.saveMapItem(${ctx}, ${local.id}, ${input}).then((r) => r.ok && r.item.id < 0)`),
+      ).toBe(true);
+      await cdp.waitFor(
+        'document.querySelectorAll("[data-testid=map-item][data-owner=self]").length === 1',
+        'wieder Team',
+      );
+
+      // fremder Eintrag im Formular: Besitzer, „Nur ich“ gesperrt
+      await cdp.eval(
+        `[...document.querySelectorAll("[data-testid=map-item-row]")].find((r) => r.innerText.includes("Dreshs Kiste")).click()`,
+      );
+      await cdp.waitFor('!!document.querySelector("[data-testid=map-item-owner]")', 'Besitzer');
+      expect(await text('[data-testid=map-item-owner]')).toBe('von Dresh <b>Fumble</b>');
+      expect(await cdp.eval('document.querySelector("[data-testid=map-item-vis-own]").disabled')).toBe(true);
+      expect(await text('[data-testid=map-item-vis-text]')).toContain('Gehört Dresh <b>Fumble</b>');
+      await cdp.key('Escape', 27);
+      await cdp.waitFor('!document.querySelector("[data-testid=map-editor]")', 'geschlossen');
+      await shots(cdp, 'karte-team');
+
+      // Ebene „Einträge von Teammitgliedern“ aus: nur noch eigene, gemerkt
+      await click('[data-testid=map-layer-shared]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-item]").length === 1', 'Ebene aus');
+      expect(await owners()).toEqual(['self:Treffpunkt']);
+      expect(await count('[data-testid=map-item-row]')).toBe(1);
+      expect(await cdp.eval('window.rc.map().then((m) => m.layers.shared)')).toBe(false);
+      await shots(cdp, 'karte-team-ebene-aus');
+      await click('[data-testid=map-layer-shared]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=map-item]").length === 3', 'Ebene an');
+
+      // Companion-Server nicht erreichbar: letzter Stand, gekennzeichnet, nur lesen
+      expect(await cdp.eval('window.rc.probe("companion", "down")')).toBe(true);
+      const dresh = (await items()).find((i) => i.name === 'Dreshs Kiste')!;
+      const dreshInput = await cdp.eval<string>(
+        `window.rc.map().then((m) => { const i = m.items.find((x) => x.id === ${dresh.id}); return JSON.stringify({ kind: i.kind, name: "Kiste neu", note: i.note, color: i.color, icon: i.icon, x: i.x, y: i.y, x2: null, y2: null, radius: null, visibility: "team" }); })`,
+      );
+      expect(await cdp.eval(`window.rc.saveMapItem(${ctx}, ${dresh.id}, ${dreshInput}).then((r) => r.ok)`)).toBe(false);
+      await cdp.waitFor('!!document.querySelector("[data-testid=map-shared-status]")', 'Stand von');
+      expect(await text('[data-testid=map-shared-status]')).toMatch(/^Team-Einträge: Stand von .*nur lesen/);
+      expect(await count('[data-testid=map-item]')).toBe(3);
+      await cdp.eval(
+        `[...document.querySelectorAll("[data-testid=map-item-row]")].find((r) => r.innerText.includes("Dreshs Kiste")).click()`,
+      );
+      await cdp.waitFor('!!document.querySelector("[data-testid=map-item-readonly]")', 'nur lesen');
+      expect(await cdp.eval('document.querySelector("[data-testid=map-item-save]").disabled')).toBe(true);
+      await shots(cdp, 'karte-team-ohne-server');
+      expect(await cdp.eval('window.rc.probe("companion", "ok")')).toBe(true);
+
+      const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      for (const secret of ['Dreshs Kiste', 'Schwefel', 'Treffpunkt', 'nach dem Raid']) {
+        expect(logText).not.toContain(secret);
+      }
+    },
+    120_000,
+  );
+
   // RCP-0033: Karte gegen die Probe-Daten
   it.skipIf(!!packagedApp)(
     '[RCP-0033 Karte] Bild, Ebenen, Team; Marker anlegen, umbenennen, verschieben, löschen; Zone, Messen, Zoom',

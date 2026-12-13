@@ -15,6 +15,7 @@ import {
   type ItemIcon,
   type ItemKind,
   type MapItem,
+  type MapItemInput,
 } from '../shared/mapitems.js';
 
 type Row = typeof mapItems.$inferSelect;
@@ -34,6 +35,8 @@ export interface MapItems {
    */
   save(scope: ItemScope, id: number | null, input: unknown, expected?: number | null): MapItemResult;
   remove(scope: ItemScope, id: number): ActionResult;
+  /** Prüft eine Änderung an Eintrag `id` ohne zu speichern (Wechsel ins Team, RCP-0054) */
+  check(scope: ItemScope, id: number, input: unknown): { ok: true; item: MapItemInput } | { ok: false; text: string };
 }
 
 export function createMapItems(opts: { db: Db; now: () => number }): MapItems {
@@ -62,7 +65,8 @@ export function createMapItems(opts: { db: Db; now: () => number }): MapItems {
       icon: (ITEM_ICONS as readonly string[]).includes(row.icon) ? (row.icon as ItemIcon) : 'pin',
       ...base,
       radius: kind === 'circle' ? row.radius : null,
-      visibility: row.visibility === 'team' ? 'team' : 'own',
+      // lokal liegt nur „nur ich“; Team-Einträge liegen am Companion-Server (RCP-0054)
+      visibility: 'own',
       grid: gridLabel(c.x, c.y, mapSize) ?? null,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
@@ -124,6 +128,18 @@ export function createMapItems(opts: { db: Db; now: () => number }): MapItems {
         .returning()
         .get();
       return { ok: true, item: toItem(row, scope.mapSize)! };
+    },
+    check(scope, id, input) {
+      const parsed = parseItemInput(input, scope.mapSize);
+      if (!parsed.ok) return parsed;
+      const old = db
+        .select()
+        .from(mapItems)
+        .where(and(within(scope), eq(mapItems.id, id)))
+        .get();
+      if (!old) return { ok: false, text: 'Der Eintrag ist nicht mehr vorhanden.' };
+      if (old.kind !== parsed.item.kind) return { ok: false, text: 'Ungültige Eingabe.' };
+      return parsed;
     },
     remove(scope, id) {
       const done = db

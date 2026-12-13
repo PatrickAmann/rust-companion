@@ -764,7 +764,7 @@ describe('RCP-0035 Zeiträume und Grafik', () => {
 
 describe('RCP-0035 Brücke, Karte und Probe-Daten', () => {
   it('[AK Ebenen] „Wege“ ist eine eigene Ebene und anfangs aus; die Todesorte bleiben eine Ebene', () => {
-    expect(MAP_LAYERS).toEqual(['grid', 'monuments', 'team', 'paths', 'deaths', 'markers', 'own']);
+    expect(MAP_LAYERS).toEqual(['grid', 'monuments', 'team', 'paths', 'deaths', 'markers', 'own', 'shared']); // RCP-0054: Einträge von Teammitgliedern
     expect(DEFAULT_LAYERS).toMatchObject({ paths: false, deaths: true });
   });
 

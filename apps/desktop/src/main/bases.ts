@@ -71,6 +71,11 @@ export interface DesktopBases {
   /** Namen der Basen je verknüpftem Marker (Kennzeichen auf der Karte) */
   markerNames(relayId: string, wipe: string): Map<number, string>;
   /**
+   * Hängt die Verknüpfung von Marker `from` auf `to` um (Wechsel der Sichtbarkeit, RCP-0054: lokale IDs positiv,
+   * Team-Einträge negativ). Die Basis selbst bleibt lokal; was geteilte Basen sind, regelt RCP-0055.
+   */
+  relinkMarker(relayId: string, wipe: string, from: number, to: number): void;
+  /**
    * Löscht alle Türcodes aller Server (Kopplung entfernt oder ein anderer Account gekoppelt); Basen mit Name und
    * Notiz bleiben
    */
@@ -106,7 +111,6 @@ const FAILED = { ok: false as const, text: 'Das hat nicht geklappt (Datenbankfeh
 /** So lange nach dem Kopieren wird die Zwischenablage auch ungeprüft geleert, wenn sie sich nicht lesen lässt */
 export const CLIPBOARD_BLIND_MS = 60_000;
 const isEntityId = (v: unknown): v is string => typeof v === 'string' && /^\d{1,20}$/.test(v);
-const isId = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0;
 /** Nur die Art eines Fehlers fürs Log: nie eine Meldung, die Werte enthalten könnte */
 const kind = (e: unknown): string => (e instanceof Error ? e.name : 'Fehler');
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -131,6 +135,8 @@ export function createBases(opts: {
   cameras?: (relayId: string) => { id: string; name: string }[];
   /** Ohne Angabe lässt sich nichts kopieren */
   clipboard?: ClipboardPort;
+  /** Team-Marker der Karte (RCP-0054, negative IDs) aus der lokalen Kopie; ohne Angabe nur eigene */
+  sharedMarkers?: (relayId: string, wipe: string, mapSize: number) => BaseMarkerRef[];
   onChange: () => void;
 }): DesktopBases {
   const { db, store, now, log, onChange } = opts;
@@ -309,10 +315,11 @@ export function createBases(opts: {
       .get();
 
   function markersOf(s: Scope): BaseMarkerRef[] {
-    return mapItems
+    const own = mapItems
       .list(s)
       .filter((i) => i.kind === 'marker')
       .map((i) => ({ id: i.id, name: i.name, grid: i.grid, x: i.x, y: i.y }));
+    return [...own, ...(opts.sharedMarkers?.(s.relayId, s.wipe, s.mapSize) ?? [])];
   }
   function devicesOf(relayId: string): BaseDeviceRef[] {
     return db
@@ -391,7 +398,10 @@ export function createBases(opts: {
       return { ok: false, text: `Die Notiz ist zu lang (höchstens ${BASE_NOTE_MAX} Zeichen).` };
     }
     const markerId = r.markerId ?? null;
-    if (markerId !== null && !isId(markerId)) return BAD;
+    // negativ: Team-Marker am Companion-Server (RCP-0054)
+    if (markerId !== null && !(typeof markerId === 'number' && Number.isInteger(markerId) && markerId !== 0)) {
+      return BAD;
+    }
     if (markerId !== null && markerId !== old?.markerId && !markersOf(s).some((m) => m.id === markerId)) {
       return { ok: false, text: 'Den Marker gibt es auf dieser Karte nicht (mehr).' };
     }
@@ -726,6 +736,14 @@ export function createBases(opts: {
         .all();
       for (const r of rows) if (r.markerId !== null) out.set(r.markerId, r.name);
       return out;
+    },
+    relinkMarker(relayId, wipe, from, to) {
+      const done = db
+        .update(bases)
+        .set({ markerId: to })
+        .where(and(eq(bases.relayId, relayId), eq(bases.wipe, wipe), eq(bases.markerId, from)))
+        .run().changes;
+      if (done > 0) onChange();
     },
     forgetCodes() {
       const done = db.delete(baseCodes).returning({ id: baseCodes.id }).all().length;

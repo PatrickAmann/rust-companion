@@ -49,7 +49,11 @@ export const KIND_NAMES: Record<ItemKind, string> = {
   rect: 'Zone (Rechteck)',
 };
 
-/** `team` ist vorgesehen, hat ohne Companion-Server aber noch keine Wirkung */
+/**
+ * `own`: nur lokal in der App; `team`: am Companion-Server, sichtbar fürs Team (RCP-0054, nur per Steam angemeldet).
+ * In der App tragen Team-Einträge die negative Server-ID als `id` (lokale IDs sind positiv): so bleiben beide Arten in
+ * Oberfläche, Brücke und Basen-Verknüpfung unterscheidbar, ohne zweites Feld.
+ */
 export const ITEM_VISIBILITY = ['own', 'team'] as const;
 export type ItemVisibility = (typeof ITEM_VISIBILITY)[number];
 
@@ -89,7 +93,22 @@ export interface MapItem extends MapItemInput {
   updatedAt: number;
   /** Name der Basis, die mit diesem Marker verknüpft ist (RCP-0043); fehlt ohne Verknüpfung */
   base?: string;
+  /** Nur Team-Einträge (RCP-0054) */
+  team?: MapItemTeam;
 }
+
+/** Angaben zu einem Team-Eintrag am Companion-Server (RCP-0054) */
+export interface MapItemTeam {
+  /** Name des Teammitglieds, dem der Eintrag gehört; `null`: eigener Eintrag */
+  owner: string | null;
+  /** Warum der Eintrag gerade nur gelesen werden kann (ohne Verbindung, keine frische Team-Beziehung); `null`: änderbar */
+  readOnly: string | null;
+  /** Wer zuletzt geändert hat: `null` ich bzw. unbekannt, sonst Name */
+  updatedBy: string | null;
+}
+
+/** Team-Eintrag? (negative ID, siehe `ITEM_VISIBILITY`) */
+export const isTeamId = (id: number): boolean => id < 0;
 
 /** Steuerzeichen raus, Leerraum zusammengefasst, gekürzt (wie `printable` des Kerns, hier ohne dessen Abhängigkeiten) */
 export function cleanText(value: string, max: number, multiline = false): string {

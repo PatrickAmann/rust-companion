@@ -396,7 +396,8 @@ export interface DesktopApi {
     input: MapItemInput,
     updatedAt?: number | null,
   ): Promise<MapItemResult>;
-  deleteMapItem(ctx: MapContext, id: number): Promise<ActionResult>;
+  /** `updatedAt`: bearbeiteter Stand (Team-Einträge, RCP-0054: weicht er am Server ab, wird nicht gelöscht) */
+  deleteMapItem(ctx: MapContext, id: number, updatedAt?: number | null): Promise<ActionResult>;
   /** Schaltet Ebenen der Karte im Hauptfenster und liefert den neuen Stand */
   setMapLayers(patch: Partial<MapLayers>): Promise<MapLayers>;
   /** Minimap (eigenes Fenster): offen, Deckkraft, Mitlaufen, Ebenen, Ausschnitt */
@@ -874,7 +875,7 @@ export interface NotifySettings {
   tracker: boolean;
 }
 
-export const MAP_LAYERS = ['grid', 'monuments', 'team', 'paths', 'deaths', 'markers', 'own'] as const;
+export const MAP_LAYERS = ['grid', 'monuments', 'team', 'paths', 'deaths', 'markers', 'own', 'shared'] as const;
 export type MapLayer = (typeof MAP_LAYERS)[number];
 /** Sichtbare Ebenen der Karte */
 export type MapLayers = Record<MapLayer, boolean>;
@@ -886,6 +887,7 @@ export const LAYER_NAMES: Record<MapLayer, string> = {
   deaths: 'Todesorte & Heatmap',
   markers: 'Marker von Rust+',
   own: 'Eigene Marker & Zonen',
+  shared: 'Einträge von Teammitgliedern',
 };
 
 export interface MapMonument {
@@ -973,12 +975,27 @@ export interface MapState {
   team: MapTeamMember[];
   deaths: MapDeath[];
   markers: MapRustMarker[];
-  /** Eigene Marker und Zonen dieses Servers und Wipes */
+  /** Eigene Marker und Zonen dieses Servers und Wipes, dazu die Team-Einträge (RCP-0054, negative `id`) */
   items: MapItem[];
+  /** Team-Einträge am Companion-Server (RCP-0054); `null`: ohne Anmeldung per Steam (dann gibt es keine) */
+  shared: MapSharedState | null;
   /** Ebenen der Karte im Hauptfenster */
   layers: MapLayers;
   /** Einstellungen der Ebene „Wege“ */
   paths: MapPathOptions;
+}
+
+/** Stand der Team-Einträge auf der Karte (RCP-0054) */
+export interface MapSharedState {
+  /** Stand der lokalen Kopie (ms seit Epoche); `null`: noch nie abgerufen */
+  at: number | null;
+  /** Der letzte Abruf gelang eben: Team-Einträge lassen sich ändern */
+  live: boolean;
+  /** Warum nicht (z. B. Server nicht erreichbar, keine Team-Meldung); `null`: kein Problem */
+  text: string | null;
+  /** Eigene Team-Einträge auf dieser Karte und die Grenze des Servers */
+  own: number;
+  max: number;
 }
 
 /** Zeitraum der Ebenen „Wege“ und „Todesorte & Heatmap“ in Stunden; 0: ganzer Wipe */

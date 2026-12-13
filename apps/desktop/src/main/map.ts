@@ -1,5 +1,8 @@
 // Karte des aktiven Servers: Kartenbild aus `getMap` (je Server und Wipe einmal geladen, im Datenordner gemerkt),
 // Monumente, Team aus der Übersicht, Todesorte aus der Session-Statistik, Marker aus `getMapMarkers`, eigene Einträge.
+// RCP-0054: dazu die Team-Einträge vom Companion-Server (`sharedmap.ts`, negative IDs) und der Wechsel der
+// Sichtbarkeit in beide Richtungen: erst am Ziel anlegen, dann an der Quelle löschen; scheitert das Löschen, wird die
+// neue Kopie zurückgenommen und die Quelle bleibt.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -21,9 +24,11 @@ import {
   type Overview,
 } from '../shared/api.js';
 import { gridLabel, validGeo, type MapGeo } from '../shared/mapgeo.js';
+import { isTeamId, type MapItem } from '../shared/mapitems.js';
 import { monumentName } from '../shared/monuments.js';
 import { plainLink, type LinkState } from './link.js';
 import { createMapItems, type ItemScope } from './mapitems.js';
+import type { SharedMap } from './sharedmap.js';
 import type { Store } from './settings.js';
 
 /** `getMapMarkers` höchstens so oft (wie der Bot) und nur, solange eine Karte offen ist */
@@ -48,6 +53,7 @@ export const DEFAULT_LAYERS: MapLayers = {
   deaths: true,
   markers: true,
   own: true,
+  shared: true,
 };
 
 /** Arten aus `getMapMarkers`, die die App zeigt; alles andere (auch neue, unbekannte Arten) bleibt weg */
@@ -245,8 +251,12 @@ export interface DesktopMap {
   image(id: string): MapImage | null;
   /** Holt das Bild des aktiven Servers neu */
   reload(): Promise<ActionResult>;
-  saveItem(ctx: MapContext, id: number | null, input: unknown, expected?: number | null): MapItemResult;
-  deleteItem(ctx: MapContext, id: number): ActionResult;
+  /**
+   * Eigene Einträge (positive `id`) lokal; Team-Einträge (negative `id`) und der Wechsel der Sichtbarkeit
+   * (`input.visibility`) über den Companion-Server (RCP-0054)
+   */
+  saveItem(ctx: MapContext, id: number | null, input: unknown, expected?: number | null): Promise<MapItemResult>;
+  deleteItem(ctx: MapContext, id: number, expected?: number | null): Promise<ActionResult>;
   layers(): MapLayers;
   setLayers(patch: unknown): MapLayers;
 }
@@ -288,6 +298,10 @@ export function createMap(opts: {
   };
   /** Namen der Basen je verknüpftem Marker (RCP-0043): die Karte zeigt dort ein Kennzeichen. Nie Türcodes. */
   bases?: (relayId: string, wipe: string) => Map<number, string>;
+  /** Team-Einträge am Companion-Server (RCP-0054); ohne Angabe gibt es nur eigene Einträge */
+  shared?: SharedMap;
+  /** Verknüpfung einer Basis von Marker `from` auf `to` umhängen (Wechsel der Sichtbarkeit, RCP-0054) */
+  relinkBase?: (relayId: string, wipe: string, from: number, to: number) => void;
 }): DesktopMap {
   const { db, servers, now, log, store, cache, onChange } = opts;
   const link = opts.link ?? plainLink(servers);
@@ -373,6 +387,64 @@ export function createMap(opts: {
     return map && map.meta.relayId === ctx.relayId && map.meta.wipe === ctx.wipe ? scopeOf(map.meta) : undefined;
   }
   const CHANGED = { ok: false as const, text: 'Die Karte hat gewechselt. Bitte noch einmal versuchen.' };
+  const NO_TEAM = { ok: false as const, text: 'Team-Einträge gibt es nur per Steam am Companion-Server angemeldet.' };
+  const visibilityOf = (input: unknown) =>
+    input && typeof input === 'object' && (input as { visibility?: unknown }).visibility === 'team' ? 'team' : 'own';
+
+  /** „nur ich“ → „Team“: am Server anlegen, dann lokal löschen (scheitert das Anlegen, bleibt alles lokal) */
+  async function toTeam(
+    scope: ItemScope,
+    id: number,
+    input: unknown,
+    expected?: number | null,
+  ): Promise<MapItemResult> {
+    const shared = opts.shared!;
+    const old = items.list(scope).find((i) => i.id === id);
+    if (!old) return { ok: false, text: 'Der Eintrag ist nicht mehr vorhanden.' };
+    if (expected !== undefined && expected !== null && expected !== old.updatedAt) {
+      return {
+        ok: false,
+        stale: true,
+        text: 'Der Eintrag wurde inzwischen geändert. Das Formular zeigt den neuen Stand.',
+      };
+    }
+    const check = items.check(scope, id, input);
+    if (!check.ok) return check;
+    const made = await shared.create(scope.relayId, scope.wipe, scope.mapSize, check.item);
+    if (!made.ok) return made;
+    const gone = items.remove(scope, id);
+    if (!gone.ok) {
+      // lokal inzwischen gelöscht: am Server bleibt der neue Eintrag (er ist jetzt der einzige)
+      log('app', 'Karte: lokaler Eintrag beim Wechsel ins Team schon gelöscht');
+    }
+    opts.relinkBase?.(scope.relayId, scope.wipe, id, made.item.id);
+    onChange();
+    return made;
+  }
+
+  /** „Team“ → „nur ich“ (nur eigene): lokal anlegen, dann am Server löschen; scheitert das, lokal zurücknehmen */
+  async function toOwn(scope: ItemScope, id: number, input: unknown, expected?: number | null): Promise<MapItemResult> {
+    const shared = opts.shared!;
+    const old = shared.item(scope.relayId, scope.wipe, scope.mapSize, -id);
+    if (!old) return { ok: false, text: 'Der Eintrag ist nicht mehr vorhanden.' };
+    if (old.team?.owner !== null) {
+      return { ok: false, text: 'Nur eigene Team-Einträge lassen sich auf „nur ich“ stellen.' };
+    }
+    if (old.team.readOnly) return { ok: false, text: old.team.readOnly };
+    const kind = input && typeof input === 'object' ? (input as { kind?: unknown }).kind : undefined;
+    if (kind !== old.kind) return { ok: false, text: 'Ungültige Eingabe.' };
+    const made = items.save(scope, null, { ...(input as object), visibility: 'own' });
+    if (!made.ok) return made;
+    const gone = await shared.remove(scope.relayId, scope.wipe, -id, expected ?? old.updatedAt);
+    if (!gone.ok) {
+      items.remove(scope, made.item.id);
+      onChange();
+      return { ...gone, ...(gone.text.includes('inzwischen geändert') ? { stale: true as const } : {}) };
+    }
+    opts.relinkBase?.(scope.relayId, scope.wipe, id, made.item.id);
+    onChange();
+    return made;
+  }
 
   return {
     layers,
@@ -386,16 +458,32 @@ export function createMap(opts: {
       const map = shown();
       return map && idOf(map.meta) === id ? { bytes: map.bytes, type: map.meta.type } : null;
     },
-    saveItem(ctx, id, input, expected) {
+    async saveItem(ctx, id, input, expected) {
       const scope = scopeFor(ctx);
       if (!scope) return CHANGED;
+      const team = visibilityOf(input) === 'team';
+      const shared = opts.shared;
+      if (id !== null && isTeamId(id)) {
+        if (!shared?.available()) return NO_TEAM;
+        if (!team) return toOwn(scope, id, input, expected);
+        return shared.update(scope.relayId, scope.wipe, scope.mapSize, -id, input as never, expected ?? null);
+      }
+      if (team) {
+        if (!shared?.available()) return NO_TEAM;
+        if (id === null) return shared.create(scope.relayId, scope.wipe, scope.mapSize, input as never);
+        return toTeam(scope, id, input, expected);
+      }
       const res = items.save(scope, id, input, expected);
       if (res.ok) onChange();
       return res;
     },
-    deleteItem(ctx, id) {
+    async deleteItem(ctx, id, expected) {
       const scope = scopeFor(ctx);
       if (!scope) return CHANGED;
+      if (isTeamId(id)) {
+        if (!opts.shared?.available()) return NO_TEAM;
+        return opts.shared.remove(scope.relayId, scope.wipe, -id, expected ?? null);
+      }
       const res = items.remove(scope, id);
       if (res.ok) onChange();
       return res;
@@ -431,6 +519,7 @@ export function createMap(opts: {
         deaths: [],
         markers: [],
         items: [],
+        shared: null,
         map: null,
       } satisfies Partial<MapState>;
       if (!active) {
@@ -483,6 +572,12 @@ export function createMap(opts: {
       const live = connection.connected && connectionId !== undefined;
       if (live) refreshMarkers(relayId);
       const baseNames = opts.bases?.(relayId, meta.wipe);
+      // Team-Einträge (RCP-0054): der Abruf läuft nur, solange eine Oberfläche die Karte liest (wie die Marker)
+      const team = opts.shared?.read(relayId, meta.wipe, meta.mapSize);
+      const withBase = (i: MapItem): MapItem => {
+        const name = i.kind === 'marker' ? baseNames?.get(i.id) : undefined;
+        return name === undefined ? i : { ...i, base: name };
+      };
       return {
         ...base,
         status: 'ok',
@@ -518,10 +613,8 @@ export function createMap(opts: {
           : [],
         markers: live && markers?.relayId === relayId ? markers.list : [],
         deaths: opts.stats?.mapDeaths(relayId, meta.wipe, meta.mapSize) ?? [],
-        items: items.list(scopeOf(meta)).map((i) => {
-          const name = i.kind === 'marker' ? baseNames?.get(i.id) : undefined;
-          return name === undefined ? i : { ...i, base: name };
-        }),
+        items: [...items.list(scopeOf(meta)), ...(team?.items ?? [])].map(withBase),
+        shared: team?.state ?? null,
       };
     },
   };

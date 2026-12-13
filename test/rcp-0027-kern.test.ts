@@ -82,6 +82,7 @@ describe('RCP-0027 Kern ohne Piscord und ohne Zeichenbibliothek', () => {
     const files = readdirSync(path.join(root, 'apps/bot/src')).sort();
     // RCP-0051: API, Geräte-Token, leerer Chat und der Prozess (`service.ts`, früher `main.ts`) liegen ebenfalls im Bot
     // RCP-0052: Anmeldung per Steam, Rückfrage bei Steam, Team-Beziehung und Nutzer des Companion-Servers auch
+    // RCP-0054: geteilte Karteneinträge des Companion-Servers
     expect(files).toEqual([
       'api.ts',
       'bmcli.ts',
@@ -89,6 +90,7 @@ describe('RCP-0027 Kern ohne Piscord und ohne Zeichenbibliothek', () => {
       'login.ts',
       'main.ts',
       'mapimage.ts',
+      'mapitems.ts',
       'null-chat.ts',
       'piscord-chat.ts',
       'service.ts',

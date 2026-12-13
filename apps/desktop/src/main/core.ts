@@ -35,6 +35,7 @@ import type { HotkeyPort } from './hotkeys.js';
 import { linkState } from './link.js';
 import { createMap, wipeKey, type DesktopMap, type MapCache } from './map.js';
 import { createMapItems } from './mapitems.js';
+import { createSharedMap } from './sharedmap.js';
 import type { Notifier } from './notify.js';
 import { createOverview, parseTeam } from './overview.js';
 import type { ClientEnv, ClientFiles } from './rustclient.js';
@@ -355,6 +356,16 @@ export function createDesktopCore(opts: {
     record: opts.cameraRecord,
   });
 
+  // Team-Einträge der Karte am Companion-Server (RCP-0054): nur per Steam angemeldet
+  const sharedMap = createSharedMap({
+    store: createStore(db),
+    now,
+    log,
+    access: () => companion.mapAccess(),
+    noReport: (relay) => companion.mapNoReport(relay),
+    blocker: () => companion.reportBlocker(),
+    onChange,
+  });
   const map = createMap({
     db,
     servers,
@@ -369,6 +380,8 @@ export function createDesktopCore(opts: {
     onChange,
     stats,
     bases: (relayId, wipe) => bases.markerNames(relayId, wipe),
+    shared: sharedMap,
+    relinkBase: (relayId, wipe, from, to) => bases.relinkMarker(relayId, wipe, from, to),
   });
   // Basen mit Notizen und Türcodes (RCP-0043): ohne Zugang zu Benachrichtigungen und Protokoll
   const bases: DesktopBases = createBases({
@@ -384,6 +397,12 @@ export function createDesktopCore(opts: {
       return state.relayId === relayId ? state.cameras.map((c) => ({ id: c.id, name: c.name })) : [];
     },
     clipboard: opts.clipboard,
+    // Team-Marker (RCP-0054) aus der lokalen Kopie: eine Basis kann auf einen geteilten Marker zeigen
+    sharedMarkers: (relayId, wipe, mapSize) =>
+      sharedMap
+        .read(relayId, wipe, mapSize)
+        ?.items.filter((i) => i.kind === 'marker')
+        .map((i) => ({ id: i.id, name: i.name, grid: i.grid, x: i.x, y: i.y })) ?? [],
     onChange,
   });
 

@@ -13,7 +13,7 @@ import {
   type MapTrack,
 } from '../../shared/api.js';
 import { columnName, gridCell, gridCount, pixelsPerMeter, worldToPixel, type MapGeo } from '../../shared/mapgeo.js';
-import { ITEM_COLORS, itemCenter, type MapItemInput } from '../../shared/mapitems.js';
+import { ITEM_COLORS, itemCenter, type MapItemInput, type MapItemTeam } from '../../shared/mapitems.js';
 import { STAMP } from '../ui.js';
 import { ITEM_GLYPHS } from './icons.js';
 
@@ -37,7 +37,16 @@ export interface ShownItem extends MapItemInput {
   id: number | null;
   /** Name der verknüpften Basis (RCP-0043): der Marker trägt dann ein kleines Kennzeichen */
   base?: string;
+  /** Team-Eintrag (RCP-0054): Einträge anderer zeigt die Ebene „Einträge von Teammitgliedern“, die eigenen „own“ */
+  team?: MapItemTeam;
 }
+
+/** Hinweis im Tooltip: Team-Eintrag, von wem */
+const owner = (i: ShownItem): string =>
+  i.team ? (i.team.owner === null ? 'Team (von dir)' : `Team, von ${i.team.owner}`) : '';
+
+/** Klassen eines Eintrags nach Herkunft (RCP-0054) */
+const teamClass = (i: ShownItem) => (i.team ? (i.team.owner === null ? ' shared' : ' shared foreign') : '');
 
 /** Ausschnitt in Pixeln des skalierten Bilds */
 export interface LayerWindow {
@@ -71,6 +80,8 @@ export const MapLayers = memo(function MapLayers(props: {
   heat?: MapHeatCell[];
 }) {
   const { geo, s, layers, x0, y0, x1, y1 } = props;
+  /** Eigene Einträge auf der Ebene „own“, Team-Einträge anderer auf „shared“ (RCP-0054) */
+  const show = (i: ShownItem) => (i.team && i.team.owner !== null ? layers.shared : layers.own);
   const tracks = props.tracks ?? NO_TRACKS;
   const heat = props.heat ?? NO_HEAT;
   const k = pixelsPerMeter(geo);
@@ -190,12 +201,12 @@ export const MapLayers = memo(function MapLayers(props: {
               return near(p, r) ? <circle key={`${m.id}:${i}`} className="rustzone" cx={p.x} cy={p.y} r={r} /> : null;
             })
           : null}
-        {layers.own
+        {layers.own || layers.shared
           ? props.items.map((i) => {
-              if (i.kind === 'marker') return null;
+              if (i.kind === 'marker' || !show(i)) return null;
               const color = ITEM_COLORS[i.color];
               const common = {
-                className: `zone${i.id === props.activeId ? ' sel' : ''}`,
+                className: `zone${i.id === props.activeId ? ' sel' : ''}${teamClass(i)}`,
                 stroke: color,
                 fill: color,
                 'data-item': i.id ?? 'draft',
@@ -300,8 +311,9 @@ export const MapLayers = memo(function MapLayers(props: {
             );
           })
         : null}
-      {layers.own
+      {layers.own || layers.shared
         ? props.items.map((i) => {
+            if (!show(i)) return null;
             const c = itemCenter(i);
             const p = px(c.x, c.y);
             // der Eintrag im Formular bleibt immer stehen (sonst verlöre das Formular beim Verschieben seinen Bezug)
@@ -314,13 +326,15 @@ export const MapLayers = memo(function MapLayers(props: {
                 <button
                   type="button"
                   key={i.id ?? 'draft'}
-                  className={`mk zonename${sel}`}
+                  className={`mk zonename${sel}${teamClass(i)}`}
                   style={{ ...at(p), borderColor: color }}
                   data-item={i.id ?? 'draft'}
                   data-testid="map-item"
-                  title={i.note || undefined}
+                  data-owner={i.team ? (i.team.owner ?? 'self') : undefined}
+                  title={[owner(i), i.note].filter(Boolean).join(' · ') || undefined}
                 >
                   {i.name || 'Neue Zone'}
+                  {i.team?.owner ? <span className="by"> · {i.team.owner}</span> : null}
                 </button>
               );
             }
@@ -329,12 +343,14 @@ export const MapLayers = memo(function MapLayers(props: {
               <button
                 type="button"
                 key={i.id ?? 'draft'}
-                className={`mk own${sel}`}
+                className={`mk own${sel}${teamClass(i)}`}
                 style={at(p)}
                 data-item={i.id ?? 'draft'}
                 data-testid="map-item"
+                data-owner={i.team ? (i.team.owner ?? 'self') : undefined}
                 title={
-                  [i.base !== undefined ? `Basis „${i.base}“` : '', i.note].filter(Boolean).join(' · ') || undefined
+                  [owner(i), i.base !== undefined ? `Basis „${i.base}“` : '', i.note].filter(Boolean).join(' · ') ||
+                  undefined
                 }
               >
                 <span className="pin" style={{ background: color }}>
@@ -346,6 +362,7 @@ export const MapLayers = memo(function MapLayers(props: {
                   ) : null}
                 </span>
                 <span className="nm">{i.name || 'Neuer Marker'}</span>
+                {i.team?.owner ? <span className="by">{i.team.owner}</span> : null}
               </button>
             );
           })
