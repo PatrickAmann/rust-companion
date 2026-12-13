@@ -64,6 +64,8 @@ export function captureLogin(opts: {
     });
     // Der Seitentitel kommt von der fremden Seite: Die Titelzeile zeigt stattdessen den Host.
     win.on('page-title-updated', (e) => e.preventDefault());
+    // eine Seite darf das Schließen nie verhindern (`beforeunload`)
+    wc.on('will-prevent-unload', (e) => e.preventDefault());
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.on('closed', () => finish(null));
     wc.loadURL(opts.loginUrl).catch(() => {

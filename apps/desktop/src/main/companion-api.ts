@@ -559,7 +559,7 @@ function requester(
         await res.body?.cancel().catch(() => undefined);
         const seconds = Number(res.headers.get('Retry-After'));
         const wait = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 60_000;
-        throw new CompanionError('limited', { status: 429, retryMs: Math.min(Math.max(wait, 1_000), 3_600_000) });
+        throw new CompanionError('limited', { status: 429, retryMs: Math.min(Math.max(wait, 1_000), 24 * 3_600_000) });
       }
       const type = (res.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase();
       let text: string | null;

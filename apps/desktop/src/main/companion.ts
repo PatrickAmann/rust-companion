@@ -134,7 +134,16 @@ type Cache = {
   infoAt: number | null;
   list: CompanionList | null;
   listAt: number | null;
+  /** Der Server gab die Liste zuletzt nicht heraus (403 `no_team`); bleibt bis zu einem erfolgreichen Abruf */
+  noTeam: boolean;
 };
+
+/** Wartezeit in Worten: „in weniger als einer Minute“, „in rund 5 min“, „in rund 23 h“ */
+export function waitText(ms: number): string {
+  if (ms < 60_000) return 'in weniger als einer Minute';
+  if (ms < 90 * 60_000) return `in rund ${Math.ceil(ms / 60_000)} min`;
+  return `in rund ${Math.round(ms / 3_600_000)} h`;
+}
 
 const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const span = (ms: number): string => {
@@ -154,7 +163,9 @@ export function problemText(e: unknown): string {
     case 'unauthorized':
       return 'Der Companion-Server lehnt das Geräte-Token ab (falsch oder widerrufen).';
     case 'limited':
-      return 'Der Companion-Server begrenzt gerade die Anfragen dieses Geräts.';
+      return e.detail.retryMs
+        ? `Der Companion-Server begrenzt gerade die Anfragen dieses Geräts (nächster Versuch ${waitText(e.detail.retryMs)}).`
+        : 'Der Companion-Server begrenzt gerade die Anfragen dieses Geräts.';
     case 'unreachable':
       return 'Der Companion-Server ist nicht erreichbar.';
     case 'timeout':
@@ -178,7 +189,8 @@ const refusedAs = (e: unknown, code: string): boolean =>
 
 /**
  * Rumpf der Team-Meldung aus dem Team-Stand von Rust+ (RCP-0052): nur SteamID und Name je Mitglied, der Leader und
- * Relay-ID und Name des Servers. Ein Spieler ohne Team meldet nur sich selbst; die eigene SteamID steht immer darin.
+ * Relay-ID und Name des Servers. Ein Spieler ohne Team meldet nur sich selbst. Eine nicht leere Liste ohne die eigene
+ * SteamID gehört zu einem anderen Account (Wechsel der Kopplung): dann `undefined`, nie die eigene ID davorsetzen.
  */
 export function teamReport(
   server: { relayId: string; name: string },
@@ -195,6 +207,7 @@ export function teamReport(
     members.push({ steamId, name: name === steamId ? '' : printable(name, 64) });
   };
   const own = team.find((m) => m.steamId === self.steamId);
+  if (team.length > 0 && !own) return undefined;
   add(self.steamId, own?.name ?? self.steamName);
   for (const m of team) add(m.steamId, m.name);
   members.splice(TEAM_MEMBERS_MAX);
@@ -241,8 +254,8 @@ export interface DesktopCompanion {
   logout(): Promise<ActionResult>;
   /** Widerruft ein anderes eigenes Gerät am Server */
   revokeDevice(id: number): Promise<ActionResult>;
-  /** Neuer Team-Stand aus Rust+ (`overview.onTeam`): Grundlage der Team-Meldung */
-  team(relayId: string, members: TeamMemberSummary[]): void;
+  /** Neuer Team-Stand aus Rust+ (`overview.onTeam`) samt Verbindung: Grundlage der Team-Meldung */
+  team(relayId: string, connectionId: number, members: TeamMemberSummary[]): void;
   stop(): void;
 }
 
@@ -264,6 +277,8 @@ export function createCompanion(opts: {
   self?: () => { steamId: string; steamName: string } | undefined;
   /** Bestätigte Verbindung zu Rust+ (`link.ts`): nur dann meldet die App ihr Team */
   connected?: () => boolean;
+  /** Kennung der bestätigten Verbindung (`onConnected`); `undefined` ohne bestätigte Verbindung */
+  connection?: () => number | undefined;
 }): DesktopCompanion {
   const { db, store, now, log, onChange } = opts;
   let stopped = false;
@@ -286,8 +301,15 @@ export function createCompanion(opts: {
   let pending: Pending | undefined;
   let me: { value: CompanionMe; at: number } | undefined;
   let teamView: { relayId: string; value: CompanionTeam; at: number } | undefined;
-  /** Letzter Team-Stand aus Rust+ (je Server) */
-  let lastTeam: { relayId: string; members: TeamMemberSummary[] } | undefined;
+  /**
+   * Letzter Team-Stand aus Rust+: Server, Verbindung, über die er kam, und der damals gekoppelte Account. Er gilt nur
+   * für genau diese drei; sonst wird er verworfen (Wechsel von Account, Server oder Verbindung).
+   */
+  let lastTeam:
+    | { relayId: string; connectionId: number | undefined; owner: string | undefined; members: TeamMemberSummary[] }
+    | undefined;
+  /** Nach 401 bei Meldung, `/me` oder `/team`: so lange nichts davon (bis neues Token, Nutzeraktion oder Ablauf) */
+  let authPause = { until: -Infinity, fails: 0 };
   let reported: { signature: string; at: number } | undefined;
   let reportPause = { until: -Infinity, fails: 0 };
   let reportProblem: string | null = null;
@@ -308,7 +330,7 @@ export function createCompanion(opts: {
     if (typeof address !== 'string' || typeof token !== 'string') return undefined;
     const parsed = parseCompanionAddress(address);
     if (!parsed.ok || parsed.address !== address || !COMPANION_TOKEN_RE.test(token)) return undefined;
-    // per Steam nur mit gültiger SteamID; ohne Zugang für die Anmeldung gilt es wie ein Token von Hand
+    // per Steam nur mit gültiger SteamID; eine Zeile ohne gültige SteamID gilt wie ein Token von Hand (ohne Team-Meldung)
     if (via === 'steam' && typeof steamId === 'string' && STEAM_ID_RE.test(steamId)) {
       return { address, token, via: 'steam', steamId };
     }
@@ -317,10 +339,10 @@ export function createCompanion(opts: {
 
   /** Letzte Antworten; was nicht (mehr) zur Adresse passt oder unlesbar ist, gilt als nicht vorhanden */
   function readCache(address: string): Cache {
-    const empty: Cache = { address, info: null, infoAt: null, list: null, listAt: null };
+    const empty: Cache = { address, info: null, infoAt: null, list: null, listAt: null, noTeam: false };
     const raw = store.read<unknown>(CACHE_KEY, null) as Partial<Cache> | null;
     if (!raw || typeof raw !== 'object' || raw.address !== address) return empty;
-    const out = { ...empty };
+    const out = { ...empty, noTeam: raw.noTeam === true };
     try {
       if (raw.info && typeof raw.infoAt === 'number') {
         // gespeichert in der Form der API (`infoToWire`): dieselbe Prüfung wie für eine Antwort des Servers
@@ -344,7 +366,11 @@ export function createCompanion(opts: {
   const current = (): Cache | undefined => {
     const c = config();
     if (!c) return undefined;
-    if (!cache || cache.address !== c.address) cache = readCache(c.address);
+    if (!cache || cache.address !== c.address) {
+      cache = readCache(c.address);
+      // auch nach einem Neustart: ohne gemeinsames Team gilt die Liste nicht, bis ein Abruf gelingt
+      noTeam = cache.noTeam;
+    }
     return cache;
   };
   const saveCache = () => {
@@ -355,8 +381,17 @@ export function createCompanion(opts: {
   function failed(e: unknown, list = true): void {
     // kein gemeinsames Team (RCP-0052): der Server ist erreichbar, gibt die Liste aber nicht heraus; das sagt nur
     // ein Abruf der Liste (`list`), nicht einer der Anmeldung
-    if (list) noTeam = refusedAs(e, 'no_team');
-    if (noTeam) previous = undefined;
+    if (list && refusedAs(e, 'no_team')) {
+      // der letzte Stand der Liste gilt nicht mehr: verwerfen (auch gespeichert), nicht nur verbergen
+      noTeam = true;
+      previous = undefined;
+      if (cache) {
+        cache.list = null;
+        cache.listAt = null;
+        cache.noTeam = true;
+        saveCache();
+      }
+    }
     problem = refusedAs(e, 'no_team') ? null : problemText(e);
     rejected = e instanceof CompanionError && e.kind === 'unauthorized';
     if (e instanceof CompanionError && e.kind === 'limited') {
@@ -396,7 +431,40 @@ export function createCompanion(opts: {
     lastMe = -Infinity;
     lastView = -Infinity;
     noTeam = false;
+    authPause = { until: -Infinity, fails: 0 };
   }
+
+  /**
+   * Team-Stand, der gemeldet werden darf: vom aktiven Server, über die bestätigte Verbindung, unter dem gekoppelten
+   * Account und mit dessen SteamID darin (eine fremde Liste ohne sie gilt nie). Passt er nicht, wird er verworfen.
+   */
+  function ownTeam(): TeamMemberSummary[] | undefined {
+    const t = lastTeam;
+    if (!t) return undefined;
+    const self = opts.self?.();
+    const active = opts.active();
+    const conn = opts.connection?.();
+    const fits =
+      self !== undefined &&
+      active !== undefined &&
+      t.relayId === active.relayId &&
+      t.owner === self.steamId &&
+      conn !== undefined &&
+      t.connectionId === conn &&
+      (t.members.length === 0 || t.members.some((m) => m.steamId === self.steamId));
+    if (!fits) {
+      // ein Stand einer früheren Verbindung bleibt, bis die neue bestätigt ist (dann passt er nicht mehr)
+      if (!(conn === undefined && self?.steamId === t.owner && active?.relayId === t.relayId)) lastTeam = undefined;
+      return undefined;
+    }
+    return t.members;
+  }
+
+  /** Darf die App für diesen Account melden und am Server nach dem Team fragen? (ohne Anfrage) */
+  const mayReport = (c: Config): boolean => {
+    const self = opts.self?.();
+    return c.via === 'steam' && self !== undefined && self.steamId === c.steamId && (opts.connected?.() ?? false);
+  };
 
   /** Warum die App gerade kein Team meldet (ohne Anfrage); `undefined`: sie darf melden */
   function planProblem(c: Config): string | undefined {
@@ -409,7 +477,7 @@ export function createCompanion(opts: {
     if (!(opts.connected?.() ?? false)) {
       return 'Keine Verbindung zu Rust+: die App meldet ihr Team, sobald sie verbunden ist.';
     }
-    if (lastTeam?.relayId !== active.relayId) return 'Warte auf den ersten Team-Stand aus Rust+.';
+    if (!ownTeam()) return 'Warte auf den ersten Team-Stand aus Rust+ über die bestehende Verbindung.';
     return undefined;
   }
 
@@ -418,9 +486,9 @@ export function createCompanion(opts: {
     if (planProblem(c) !== undefined || !c.steamId) return false;
     const active = opts.active()!;
     const self = opts.self!()!;
-    const plan = teamReport(active, self, lastTeam!.members);
+    const plan = teamReport(active, self, ownTeam()!);
     if (!plan) {
-      reportProblem = 'Die Kennung des Rust-Servers hat eine unerwartete Form; die App meldet kein Team.';
+      reportProblem = 'Der Team-Stand passt nicht zu diesem Server oder Account; die App meldet kein Team.';
       return false;
     }
     const t = now();
@@ -457,6 +525,8 @@ export function createCompanion(opts: {
       }
       if (e instanceof CompanionError && e.kind === 'limited') {
         reportPause = { until: now() + (e.detail.retryMs ?? REPORT_RETRY_MS), fails: reportPause.fails };
+        reportProblem = `Der Companion-Server nimmt gerade keine Team-Meldung an; nächster Versuch ${waitText(e.detail.retryMs ?? REPORT_RETRY_MS)}.`;
+        return true;
       } else {
         const fails = reportPause.fails + 1;
         reportPause = { until: now() + Math.min(REPORT_RETRY_MS * 2 ** (fails - 1), REPORT_MS), fails };
@@ -472,7 +542,7 @@ export function createCompanion(opts: {
     const c = config();
     const ports = opts.login;
     if (stopped || !c || c.via !== 'steam' || !ports || accountBusy) return;
-    if (now() < pausedUntil) return;
+    if (now() < pausedUntil || now() < authPause.until) return;
     accountBusy = true;
     const mine = generation;
     const gone = () => mine !== generation || stopped;
@@ -496,7 +566,8 @@ export function createCompanion(opts: {
         me = { value, at: now() };
         touched = true;
       }
-      const active = opts.active();
+      // die Relay-ID geht nur hinaus, wenn die App für diesen Account auch melden dürfte
+      const active = mayReport(c) ? opts.active() : undefined;
       const v = now();
       if (active && (teamView?.relayId !== active.relayId || v - lastView >= TEAM_VIEW_MS || v < lastView)) {
         lastView = v;
@@ -505,9 +576,15 @@ export function createCompanion(opts: {
         teamView = { relayId: active.relayId, value, at: now() };
         touched = true;
       }
+      authPause = { until: -Infinity, fails: 0 };
     } catch (e) {
       if (!gone()) {
         failed(e, false);
+        // Token abgelehnt: nicht alle 5 s erneut (Pause 1, 2, 4 … bis 15 min; neues Token und „Jetzt abfragen“ heben sie auf)
+        if (e instanceof CompanionError && e.kind === 'unauthorized') {
+          const fails = authPause.fails + 1;
+          authPause = { until: now() + Math.min(REPORT_RETRY_MS * 2 ** (fails - 1), REPORT_MS), fails };
+        }
         touched = true;
       }
     } finally {
@@ -521,8 +598,10 @@ export function createCompanion(opts: {
     const active = opts.active();
     const view = active && teamView?.relayId === active.relayId ? teamView : undefined;
     const mates = view?.value.teammates ?? [];
-    const own = active && lastTeam?.relayId === active.relayId ? lastTeam.members : [];
     const self = opts.self?.();
+    // angezeigt wird die Teamliste des gekoppelten Accounts für den aktiven Server (auch kurz ohne Verbindung)
+    const own =
+      active && lastTeam?.relayId === active.relayId && self && lastTeam.owner === self.steamId ? lastTeam.members : [];
     const wrong = serverWrong || (self !== undefined && self.steamId !== c.steamId);
     const report = view?.value.report ?? null;
     return {
@@ -644,7 +723,7 @@ export function createCompanion(opts: {
         if (pending) pending = { ...pending, text: problemText(e) };
         return bad(
           e.kind === 'limited'
-            ? 'Der Companion-Server nimmt gerade keine weiteren Versuche an. Bitte später erneut versuchen.'
+            ? `Der Companion-Server nimmt gerade keine weiteren Versuche an. Bitte ${e.detail.retryMs ? waitText(e.detail.retryMs) : 'später'} erneut versuchen.`
             : `${problemText(e)} Nicht angemeldet.`,
         );
       }
@@ -667,7 +746,7 @@ export function createCompanion(opts: {
     store.write(SECRET_KEY, { address: flow.address, token: issued.token, via: 'steam', steamId: issued.steamId });
     // ein ersetztes Token soll nicht im WAL stehen bleiben
     scrub();
-    cache = { address: flow.address, info: null, infoAt: null, list: null, listAt: null };
+    cache = { address: flow.address, info: null, infoAt: null, list: null, listAt: null, noTeam: false };
     saveCache();
     previous = undefined;
     problem = null;
@@ -766,6 +845,7 @@ export function createCompanion(opts: {
       const at = now();
       cached.list = list;
       cached.listAt = at;
+      cached.noTeam = false;
       saveCache();
       recovered();
       announce(list, at);
@@ -902,6 +982,7 @@ export function createCompanion(opts: {
         infoAt: now(),
         list: null,
         listAt: null,
+        noTeam: false,
       };
       saveCache();
       previous = undefined;
@@ -929,7 +1010,9 @@ export function createCompanion(opts: {
       c.infoAt = null;
       lastMe = -Infinity;
       lastView = -Infinity;
-      reportPause = { until: -Infinity, fails: reportPause.fails };
+      // „Jetzt abfragen“ ist eine Nutzeraktion: ein abgelehntes Token wird erneut versucht; die Pause der Team-Meldung
+      // (Grenze des Servers, Fehler) bleibt
+      authPause = { until: -Infinity, fails: authPause.fails };
       pausedUntil = Math.min(pausedUntil, now());
       await tick(true);
       return problem ? bad(problem) : { ok: true, text: 'Companion-Server erreichbar.' };
@@ -1109,13 +1192,15 @@ export function createCompanion(opts: {
         const verifier = randomBytes(32).toString('base64url');
         const challenge = createHash('sha256').update(verifier, 'utf8').digest('base64url');
         log('companion', 'Anmeldung per Steam gestartet');
+        // der Vorgang am Server gilt 10 min ab dem Start im Fenster, nicht ab dem Einlösen
+        const started = now();
         const state = await ports.window(parsed.address, steamStartUrl(parsed.address, challenge));
         if (stopped) return bad('Die App wird beendet.');
         if (state === null) return bad('Anmeldung abgebrochen (Fenster geschlossen).');
         if (generation !== before) return bad(CHANGED);
         loginBusy = 'redeem';
         onChange();
-        return await redeem({ address: parsed.address, state, verifier, device, at: now(), generation }, joinCode);
+        return await redeem({ address: parsed.address, state, verifier, device, at: started, generation }, joinCode);
       } finally {
         loginBusy = null;
         onChange();
@@ -1212,8 +1297,8 @@ export function createCompanion(opts: {
       }
     },
 
-    team(relayId, members) {
-      lastTeam = { relayId, members };
+    team(relayId, connectionId, members) {
+      lastTeam = { relayId, connectionId, owner: opts.self?.()?.steamId, members };
       if (config()?.via === 'steam') void accountTick();
     },
 

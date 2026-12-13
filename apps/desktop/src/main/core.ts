@@ -230,7 +230,7 @@ export function createDesktopCore(opts: {
       stats.team(relayId, team);
       // Team-Meldung an den Companion-Server (RCP-0052): nur SteamIDs und Namen, nur per Steam angemeldet
       try {
-        companion.team(relayId, team);
+        companion.team(relayId, connectionId, team);
       } catch (e) {
         log('app', `Companion-Server (Team) fehlgeschlagen: ${String(e)}`);
       }
@@ -322,6 +322,8 @@ export function createDesktopCore(opts: {
       return row ? { steamId: row.steamId, steamName: row.steamName } : undefined;
     },
     connected: () => link.connected(),
+    // Team-Stände gelten für die Meldung nur aus der bestätigten Verbindung (nie aus einer früheren)
+    connection: () => (link.connected() ? confirmed : undefined),
   });
   // Battlemetrics-Modul des Kerns ohne Chat (RCP-0041): eigene Quelle, unabhängig von der Rust+-Verbindung
   const tracker: DesktopTracker = createTracker({

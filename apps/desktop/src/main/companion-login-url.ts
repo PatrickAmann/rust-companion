@@ -1,8 +1,8 @@
 // Regeln des Anmelde-Fensters für den Companion-Server (RCP-0052), ohne Electron und damit testbar: wohin das Fenster
 // navigieren darf und woran die App das Ende der Anmeldung erkennt.
 
-/** Form von `state` (der Server erzeugt 32 Zufallsbytes base64url, 43 Zeichen) */
-const STATE_RE = /^[A-Za-z0-9_-]{16,100}$/;
+/** Form von `state`: der Server erzeugt 32 Zufallsbytes base64url, genau 43 Zeichen */
+const STATE_RE = /^[A-Za-z0-9_-]{43}$/;
 
 /**
  * Hosts, auf die Steam beim Anmelden (OpenID, Steam Guard, Hilfe) weiterleitet; nur über HTTPS. Andere Hosts
@@ -43,8 +43,27 @@ export function companionDoneState(url: string, address: string): string | null 
 export function companionNavAllowed(url: string, address: string): boolean {
   const u = parse(url);
   if (!u) return false;
-  if (underAddress(u, address)) return true;
+  return underAddress(u, address) || isSteam(u);
+}
+
+/** Ist `url` eine Seite von Steam (HTTPS, Host aus der Liste)? */
+function isSteam(u: URL): boolean {
   if (u.protocol !== 'https:' || u.port !== '' || u.username || u.password) return false;
   const host = u.hostname.toLowerCase();
   return STEAM_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+}
+
+/**
+ * Titelzeile des Anmelde-Fensters nach Art der gezeigten Seite: eine Seite von Steam heißt „Steam – <host>“, eine
+ * Seite des Companion-Servers trägt den Hinweis, dort kein Steam-Passwort einzugeben (ein bösartiger Server könnte
+ * eine Steam-Anmeldung nachbauen). Der Seitentitel selbst wird nie gezeigt.
+ */
+export function companionLoginTitle(url: string, address: string): string {
+  const u = parse(url);
+  if (!u) return 'Am Companion-Server anmelden';
+  if (isSteam(u)) return `Steam – ${u.host}`;
+  if (underAddress(u, address)) {
+    return `Seite des Companion-Servers – ${u.host} (hier kein Steam-Passwort eingeben)`;
+  }
+  return 'Am Companion-Server anmelden';
 }

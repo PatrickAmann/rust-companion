@@ -3,8 +3,7 @@
 // eingetragenen Adresse des Servers und zu Steam; neue Fenster, Downloads und Berechtigungen gibt es nicht. Die App
 // liest aus dem Fenster nichts außer dem Erreichen von `<adresse>/auth/done?state=…`.
 import { BrowserWindow, session } from 'electron';
-import { companionDoneState, companionNavAllowed } from './companion-login-url.js';
-import { loginHost } from './login-url.js';
+import { companionDoneState, companionLoginTitle, companionNavAllowed } from './companion-login-url.js';
 
 let counter = 0;
 const TITLE = 'Am Companion-Server anmelden';
@@ -71,9 +70,11 @@ export function captureCompanionLogin(opts: {
     wc.on('did-redirect-navigation', (_e, url) => void check(url));
     wc.on('did-navigate', (_e, url) => {
       if (check(url)) return;
-      const host = loginHost(url);
-      win.setTitle(host ? `${TITLE} – ${host}` : TITLE);
+      // Titelzeile nach Art des Hosts: Steam oder Seite des Servers (dort gehört kein Steam-Passwort hin)
+      win.setTitle(companionLoginTitle(url, opts.address));
     });
+    // eine Seite darf das Schließen nie verhindern (`beforeunload`)
+    wc.on('will-prevent-unload', (e) => e.preventDefault());
     // Der Seitentitel kommt von der fremden Seite: Die Titelzeile zeigt stattdessen den Host.
     win.on('page-title-updated', (e) => e.preventDefault());
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));

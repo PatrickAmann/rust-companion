@@ -616,11 +616,15 @@ function Companion() {
                 </div>
               ) : null}
               <div className="m" data-testid="companion-login-hint">
-                Ein eigenes Fenster zeigt die Anmeldung bei Steam (die App sieht dein Passwort nicht). Danach meldet die
-                App dem Companion-Server den Namen und die Kennung des aktiven Rust-Servers und die SteamIDs und Namen
-                der Mitglieder deines Teams aus Rust+, beim Anmelden, bei jeder Änderung des Teams und sonst alle 15
-                Minuten. Das ist neu: bisher verließ keine SteamID aus Rust+ die App. Nie gehen an den Server: dein
-                Rust+-Token, Spieler-Token, Positionen und Spieler außerhalb deines Teams.
+                Ein eigenes Fenster zeigt die Anmeldung bei Steam (die App sieht dein Passwort nicht).{' '}
+                <span data-testid="companion-login-phishing">
+                  Dein Steam-Passwort gehört nur dorthin, wenn die Titelzeile des Fensters „Steam – …“ mit einem
+                  Steam-Host zeigt (z. B. steamcommunity.com); auf einer „Seite des Companion-Servers“ nie.
+                </span>{' '}
+                Danach meldet die App dem Companion-Server den Namen und die Kennung des aktiven Rust-Servers und die
+                SteamIDs und Namen der Mitglieder deines Teams aus Rust+, beim Anmelden, bei jeder Änderung des Teams
+                und sonst alle 15 Minuten. Das ist neu: bisher verließ keine SteamID aus Rust+ die App. Nie gehen an den
+                Server: dein Rust+-Token, Spieler-Token, Positionen und Spieler außerhalb deines Teams.
               </div>
             </>
           ) : null}

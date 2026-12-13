@@ -432,7 +432,39 @@ describe('RCP-0034 Grenze Easy Anti-Cheat', () => {
       }
       expect(code, login).not.toContain('preload');
       expect(code, login).not.toContain('persist:');
+      // verbotene Optionen (Nacharbeit RCP-0052)
+      for (const bad of [
+        'webviewTag',
+        'nodeIntegrationInSubFrames',
+        'nodeIntegrationInWorker',
+        'allowRunningInsecureContent',
+        'sandbox: false',
+        'webSecurity: false',
+        'contextIsolation: false',
+        'nodeIntegration: true',
+        'experimentalFeatures',
+      ]) {
+        expect(code, `${login}: ${bad}`).not.toContain(bad);
+      }
+      // Schließen nie blockierbar, keine neuen Fenster, keine Berechtigungen
+      expect(code, login).toMatch(/on\('will-prevent-unload', \(e\) => e\.preventDefault\(\)\)/);
+      expect(code, login).toContain("setWindowOpenHandler(() => ({ action: 'deny' }))");
+      expect(code, login).toContain('setPermissionRequestHandler((_wc, _permission, callback) => callback(false))');
     }
+    // Anmelde-Fenster des Companion-Servers: Navigationsregel, Ende, Downloads, Berechtigungsprüfung, Titel
+    const comp = read(path.join(root, 'apps/desktop/src/main/companion-login.ts'));
+    expect(comp).toContain("wc.on('will-navigate', (e) => guard(e))");
+    expect(comp).toContain("wc.on('will-redirect', (e) => guard(e))");
+    expect(comp).toMatch(/if \(!companionNavAllowed\(e\.url, opts\.address\)\) e\.preventDefault\(\)/);
+    expect(comp).toMatch(/if \(check\(e\.url\)\) return e\.preventDefault\(\)/);
+    expect(comp).toContain('setPermissionCheckHandler(() => false)');
+    expect(comp).toMatch(/on\('will-download', \(e, item\) => \{\s*e\.preventDefault\(\);\s*item\.cancel\(\);/);
+    expect(comp).toContain('win.setTitle(companionLoginTitle(url, opts.address))');
+    expect(comp).toContain("win.on('page-title-updated', (e) => e.preventDefault())");
+    // die App bietet nie ein Client-Zertifikat an
+    expect(index).toMatch(
+      /app\.on\('select-client-certificate', \(e, _wc, _url, _list, callback\) => \{\s*e\.preventDefault\(\);\s*callback\(\);/,
+    );
     // eine Oberfläche, eine CSP: die Minimap lädt dieselbe `index.html`
     expect(files.filter((f) => f.endsWith('.html')).map((f) => path.basename(f))).toEqual(['index.html']);
     const html = read(path.join(root, 'apps/desktop/src/renderer/index.html'));

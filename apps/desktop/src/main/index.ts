@@ -307,6 +307,12 @@ if (!app.requestSingleInstanceLock()) {
   app.setAppUserModelId('org.paddi.rust-companion');
   app.on('second-instance', showWindow);
   app.on('window-all-closed', () => app.quit());
+  // Fragt eine Seite (Anmelde-Fenster, Server, Steam) nach einem Client-Zertifikat, bietet die App nie eines an: sonst
+  // könnte ein Zertifikat aus dem Speicher des Systems an einen fremden Server gehen (gilt für alle Fenster)
+  app.on('select-client-certificate', (e, _wc, _url, _list, callback) => {
+    e.preventDefault();
+    callback();
+  });
   // Erst Push-Empfang und Verbindung beenden, dann die Datenbank schließen
   app.on('before-quit', (e) => {
     if (quitting || !core) return;
