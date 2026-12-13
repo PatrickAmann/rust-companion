@@ -44,8 +44,18 @@ export type CompanionErrorKind =
 export class CompanionError extends Error {
   constructor(
     readonly kind: CompanionErrorKind,
-    /** `attemptsLeft`: Restversuche für den Beitrittscode (RCP-0052, nur bei `join_code`) */
-    readonly detail: { status?: number; code?: string; text?: string; retryMs?: number; attemptsLeft?: number } = {},
+    /**
+     * `attemptsLeft`: Restversuche für den Beitrittscode (RCP-0052, nur bei `join_code`); `candidates`: Auswahl bei
+     * `ambiguous` (RCP-0053)
+     */
+    readonly detail: {
+      status?: number;
+      code?: string;
+      text?: string;
+      retryMs?: number;
+      attemptsLeft?: number;
+      candidates?: CompanionCandidate[];
+    } = {},
   ) {
     super(kind);
     this.name = 'CompanionError';
@@ -77,7 +87,20 @@ export interface CompanionMember {
   sinceKnown: boolean;
   lastSeen: number | null;
   changedAt: number | null;
+  /** RCP-0053: `self` oder Name des Teammitglieds; `null`: Server vor RCP-0053 */
+  owner: string | null;
+  /** Alle Besitzer, `self` zuerst */
+  owners: string[];
+  /** Herkunft des ältesten Eintrags: App, Kommandozeile, Liste des Bots (Piscord, vor RCP-0053) */
+  origin: CompanionOrigin | null;
+  /** Beginn der letzten Sitzung laut Verlauf des Servers; `null`: unbekannt */
+  lastLogin: number | null;
+  /** Online-Zeit seit `weekStart` der Liste */
+  weekMs: number;
 }
+
+export type CompanionOrigin = 'app' | 'cli' | 'bot';
+const ORIGINS = ['app', 'cli', 'bot'] as const;
 
 export interface CompanionGroup {
   key: string;
@@ -93,9 +116,54 @@ export interface CompanionList {
   stale: boolean;
   reason: string | null;
   battlemetrics: { enabled: boolean; server: CompanionBmServer | null };
+  /** RCP-0053: gemeldeter Name des Rust-Servers der Liste; `null`: keiner oder Server vor RCP-0053 */
+  server: string | null;
   groups: CompanionGroup[];
   entries: number;
   truncated: boolean;
+}
+
+/** Kandidat bei einem mehrdeutigen Namen oder einer Auflösung per Steam (RCP-0053) */
+export interface CompanionCandidate {
+  id: string;
+  name: string;
+  /** `null`: unbekannt (Treffer der Suche bei Battlemetrics) */
+  online: boolean | null;
+}
+
+/** Antwort auf `POST /api/v1/tracker/resolve` (RCP-0053) */
+export interface CompanionResolved {
+  /** Steam-Profilname */
+  name: string;
+  candidates: CompanionCandidate[];
+  text: string;
+}
+
+/** Antwort auf das Umbenennen oder Entfernen einer Gruppe (RCP-0053) */
+export interface CompanionGroupChange {
+  result: 'renamed' | 'removed';
+  text: string;
+  group: { key: string; name: string; players: number } | null;
+}
+
+/** Online-Liste des Battlemetrics-Servers eines Rust-Servers (`GET /api/v1/servers/<relay>/players`, RCP-0053) */
+export interface CompanionPlayers {
+  server: CompanionBmServer | null;
+  at: number | null;
+  ageMs: number | null;
+  stale: boolean;
+  reason: string | null;
+  players: { id: string; name: string; since: number | null; sinceKnown: boolean; groups: string[] }[];
+  total: number;
+  truncated: boolean;
+}
+
+/** Treffer der Serversuche (`GET /api/v1/servers/<relay>/bm/search`) */
+export interface CompanionBmHit {
+  id: string;
+  name: string;
+  players: number;
+  maxPlayers: number;
 }
 
 export interface CompanionSection {
@@ -198,15 +266,27 @@ export function steamStartUrl(address: string, challenge: string): string {
   return `${address}/auth/steam/start?challenge=${encodeURIComponent(challenge)}`;
 }
 
-/** Was die App vom Companion-Server braucht; jede Methode wirft `CompanionError` */
+/**
+ * Was die App vom Companion-Server braucht; jede Methode wirft `CompanionError`. `relay` (RCP-0053): Relay-ID des
+ * Rust-Servers, für den die Liste gilt (per Steam angemeldet immer); ohne Angabe die Sicht eines Tokens der
+ * Kommandozeile (Haupt-Account auf dem aktiven Server des Companion-Servers).
+ */
 export interface CompanionApi {
   info(): Promise<CompanionInfo>;
-  tracker(): Promise<CompanionList>;
+  tracker(relay?: string): Promise<CompanionList>;
   /** Abschnitte eines getrackten Spielers; ohne `from` die ganze Aufbewahrung */
-  history(playerId: string, from?: number): Promise<CompanionHistory>;
-  track(ref: string, group: string): Promise<CompanionChange>;
-  untrack(playerId: string): Promise<CompanionChange>;
-  regroup(playerId: string, group: string): Promise<CompanionChange>;
+  history(playerId: string, from?: number, relay?: string): Promise<CompanionHistory>;
+  track(ref: string, group: string, relay?: string): Promise<CompanionChange>;
+  untrack(playerId: string, relay?: string): Promise<CompanionChange>;
+  regroup(playerId: string, group: string, relay?: string): Promise<CompanionChange>;
+  /** RCP-0053; fehlen sie (Tests mit älterem Ersatz), gibt es sie in der App nicht */
+  renameGroup?(key: string, name: string, relay?: string): Promise<CompanionGroupChange>;
+  removeGroup?(key: string, relay?: string): Promise<CompanionGroupChange>;
+  resolve?(input: string, relay?: string): Promise<CompanionResolved>;
+  players?(relay: string): Promise<CompanionPlayers>;
+  bm?(relay: string): Promise<{ server: CompanionBmServer | null; observed: boolean }>;
+  bmSearch?(relay: string, query: string): Promise<CompanionBmHit[]>;
+  setBm?(relay: string, ref: string): Promise<CompanionBmServer>;
 }
 
 /**
@@ -314,6 +394,87 @@ export function parseInfo(v: unknown): CompanionInfo {
   };
 }
 
+/** Besitzer und Herkunft eines Eintrags (RCP-0053): `self` oder ein Name (eine Zeile, höchstens 64 Zeichen) */
+function ownership(mo: Obj): Pick<CompanionMember, 'owner' | 'owners' | 'origin'> {
+  const owner = mo.owner === undefined ? null : str(mo.owner, 64);
+  const owners = mo.owners === undefined ? [] : array(mo.owners, 64).map((x) => str(x, 64));
+  const origin =
+    mo.origin === undefined
+      ? null
+      : (ORIGINS as readonly unknown[]).includes(mo.origin)
+        ? (mo.origin as CompanionOrigin)
+        : invalid();
+  return { owner, owners: [...new Set(owners)], origin };
+}
+
+/** Kandidaten einer Ablehnung `ambiguous` oder einer Auflösung (höchstens 50, IDs eindeutig) */
+function candidates(v: unknown): CompanionCandidate[] {
+  const list = array(v, 50).map((c): CompanionCandidate => {
+    const o = obj(c);
+    return {
+      id: bmId(o.id),
+      name: str(o.name, NAME_MAX),
+      online: o.online === undefined || o.online === null ? null : bool(o.online),
+    };
+  });
+  if (new Set(list.map((c) => c.id)).size !== list.length) return invalid();
+  return list;
+}
+
+export function parseResolved(v: unknown): CompanionResolved {
+  const o = obj(v);
+  return { name: str(o.name, NAME_MAX), candidates: candidates(o.candidates), text: str(o.text, TEXT_MAX, true) };
+}
+
+export function parseGroupChange(v: unknown): CompanionGroupChange {
+  const o = obj(v);
+  const result = o.result === 'renamed' || o.result === 'removed' ? o.result : invalid();
+  let group: CompanionGroupChange['group'] = null;
+  if (o.group !== null && o.group !== undefined) {
+    const g = obj(o.group);
+    group = { key: str(g.key, 64), name: str(g.name, 64), players: int(g.players, 0, 100_000) };
+  }
+  return { result, text: str(o.text, TEXT_MAX), group };
+}
+
+export function parsePlayers(v: unknown): CompanionPlayers {
+  const o = obj(v);
+  const players = array(o.players, MAX_ENTRIES).map((p) => {
+    const x = obj(p);
+    return {
+      id: bmId(x.id),
+      name: str(x.name, NAME_MAX),
+      since: timeOrNull(x.since),
+      sinceKnown: bool(x.sinceKnown),
+      groups: array(x.groups, MAX_GROUPS).map((g) => str(g, 64)),
+    };
+  });
+  if (new Set(players.map((p) => p.id)).size !== players.length) return invalid();
+  return {
+    server: bmServer(o.server),
+    at: timeOrNull(o.at),
+    ageMs: o.ageMs === null ? null : int(o.ageMs, 0, TIME_MAX),
+    stale: bool(o.stale),
+    reason: strOrNull(o.reason, TEXT_MAX),
+    players,
+    total: int(o.total, 0, 1_000_000),
+    truncated: bool(o.truncated),
+  };
+}
+
+export function parseBmHits(v: unknown): CompanionBmHit[] {
+  const o = obj(v);
+  return array(o.servers, 50).map((x) => {
+    const s = obj(x);
+    return {
+      id: bmId(s.id),
+      name: str(s.name, NAME_MAX),
+      players: int(s.players, 0, 100_000),
+      maxPlayers: int(s.maxPlayers, 0, 100_000),
+    };
+  });
+}
+
 export function parseList(v: unknown): CompanionList {
   const o = obj(v);
   let entries = 0;
@@ -329,6 +490,10 @@ export function parseList(v: unknown): CompanionList {
         sinceKnown: bool(mo.sinceKnown),
         lastSeen: timeOrNull(mo.lastSeen),
         changedAt: timeOrNull(mo.changedAt),
+        // RCP-0053 (additiv): fehlt ein Feld, war es ein älterer Server; ist es da, gilt die strenge Prüfung
+        ...ownership(mo),
+        lastLogin: mo.lastLogin === undefined ? null : timeOrNull(mo.lastLogin),
+        weekMs: mo.weekMs === undefined ? 0 : int(mo.weekMs, 0, 7 * 24 * 3_600_000 + 3_600_000),
       };
     });
     entries += members.length;
@@ -349,6 +514,7 @@ export function parseList(v: unknown): CompanionList {
     stale: bool(o.stale),
     reason: strOrNull(o.reason, TEXT_MAX),
     battlemetrics: battlemetrics(o.battlemetrics),
+    server: o.server === undefined || o.server === null ? null : str(obj(o.server).name, NAME_MAX),
     groups,
     entries: int(o.entries, 0, 1_000_000),
     truncated: bool(o.truncated),
@@ -480,13 +646,20 @@ export function parseAuth(v: unknown): { steam: boolean } {
 }
 
 /** Fehlerkennung und Text eines abgelehnten Aufrufs; anderes gilt als unlesbar */
-function parseRefusal(v: unknown): { code: string; text: string; attemptsLeft?: number } {
+function parseRefusal(v: unknown): {
+  code: string;
+  text: string;
+  attemptsLeft?: number;
+  candidates?: CompanionCandidate[];
+} {
   const o = obj(v);
   const code = typeof o.error === 'string' && /^[a-z_]{1,40}$/.test(o.error) ? o.error : invalid();
   const left = o.attemptsLeft;
   const attemptsLeft =
     typeof left === 'number' && Number.isInteger(left) && left >= 0 && left <= 100 ? { attemptsLeft: left } : {};
-  return { code, text: str(o.text, TEXT_MAX, true), ...attemptsLeft };
+  // Kandidaten nur bei `ambiguous` (RCP-0053); unlesbare machen die ganze Antwort unlesbar
+  const more = code === 'ambiguous' && o.candidates !== undefined ? { candidates: candidates(o.candidates) } : {};
+  return { code, text: str(o.text, TEXT_MAX, true), ...attemptsLeft, ...more };
 }
 
 // --- Abruf ---
@@ -580,7 +753,7 @@ function requester(
         });
       }
       if (res.status >= 200 && res.status < 300) return json;
-      let refusal: { code: string; text: string };
+      let refusal: ReturnType<typeof parseRefusal>;
       try {
         refusal = parseRefusal(json);
       } catch {
@@ -606,18 +779,49 @@ export function companionApi(
   const call = requester(address, token || 'x', fetchImpl);
 
   const player = (id: string): string => (BM_ID_RE.test(id) ? id : invalid());
+  /** Relay-ID, wie der Server sie annimmt (1 bis 128 druckbare Zeichen); eine andere geht nicht hinaus */
+  const relayOk = (relay: string): string => (/^[\x21-\x7e]{1,128}$/.test(relay) ? relay : invalid());
+  /** Abfrage `?relay=…` (RCP-0053); ohne Angabe keine (Token der Kommandozeile) */
+  const q = (relay: string | undefined, more: string[] = []): string => {
+    const parts = [...(relay === undefined ? [] : [`relay=${encodeURIComponent(relayOk(relay))}`]), ...more];
+    return parts.length ? `?${parts.join('&')}` : '';
+  };
+  const withRelay = (body: Record<string, unknown>, relay: string | undefined) =>
+    relay === undefined ? body : { relay: relayOk(relay), ...body };
+  const groupKey = (key: string): string => (key.length > 0 && key.length <= 64 ? encodeURIComponent(key) : invalid());
+  const server = (relay: string) => `/api/v1/servers/${encodeURIComponent(relayOk(relay))}`;
 
   return {
     info: async () => parseInfo(await call('GET', '/api/v1/info')),
-    tracker: async () => parseList(await call('GET', '/api/v1/tracker')),
-    async history(playerId, from) {
-      const query = from === undefined ? '' : `?from=${Math.max(0, Math.floor(from))}`;
-      return parseHistory(await call('GET', `/api/v1/tracker/${player(playerId)}/history${query}`), playerId);
+    tracker: async (relay) => parseList(await call('GET', `/api/v1/tracker${q(relay)}`)),
+    async history(playerId, from, relay) {
+      const more = from === undefined ? [] : [`from=${Math.max(0, Math.floor(from))}`];
+      return parseHistory(await call('GET', `/api/v1/tracker/${player(playerId)}/history${q(relay, more)}`), playerId);
     },
-    track: async (ref, group) => parseChange(await call('POST', '/api/v1/tracker', { ref, group })),
-    untrack: async (playerId) => parseChange(await call('DELETE', `/api/v1/tracker/${player(playerId)}`)),
-    regroup: async (playerId, group) =>
-      parseChange(await call('PATCH', `/api/v1/tracker/${player(playerId)}`, { group })),
+    track: async (ref, group, relay) =>
+      parseChange(await call('POST', '/api/v1/tracker', withRelay({ ref, group }, relay))),
+    untrack: async (playerId, relay) =>
+      parseChange(await call('DELETE', `/api/v1/tracker/${player(playerId)}${q(relay)}`)),
+    regroup: async (playerId, group, relay) =>
+      parseChange(await call('PATCH', `/api/v1/tracker/${player(playerId)}${q(relay)}`, { group })),
+    renameGroup: async (key, name, relay) =>
+      parseGroupChange(await call('PATCH', `/api/v1/tracker/groups/${groupKey(key)}${q(relay)}`, { name })),
+    removeGroup: async (key, relay) =>
+      parseGroupChange(await call('DELETE', `/api/v1/tracker/groups/${groupKey(key)}${q(relay)}`)),
+    resolve: async (input, relay) =>
+      parseResolved(await call('POST', '/api/v1/tracker/resolve', withRelay({ input }, relay))),
+    players: async (relay) => parsePlayers(await call('GET', `${server(relay)}/players`)),
+    async bm(relay) {
+      const o = obj(await call('GET', `${server(relay)}/bm`));
+      return { server: bmServer(o.server), observed: bool(o.observed) };
+    },
+    bmSearch: async (relay, query) =>
+      parseBmHits(await call('GET', `${server(relay)}/bm/search?q=${encodeURIComponent(query)}`)),
+    async setBm(relay, ref) {
+      const o = obj(await call('PUT', `${server(relay)}/bm`, { id: ref }));
+      if (o.result !== 'mapped') return invalid();
+      return bmServer(o.server) ?? invalid();
+    },
     me: async () => parseMe(await call('GET', '/api/v1/me')),
     async revokeDevice(deviceId) {
       if (!Number.isInteger(deviceId) || deviceId < 1) return invalid();

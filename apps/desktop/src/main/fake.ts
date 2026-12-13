@@ -8,7 +8,9 @@ import {
   CompanionError,
   type CompanionAccountApi,
   type CompanionApi,
+  type CompanionCandidate,
   type CompanionList,
+  type CompanionMember,
   type CompanionTeam,
   type CompanionTeamReport,
 } from './companion-api.js';
@@ -1058,14 +1060,32 @@ export const FAKE_COMPANION = {
   /** Ein anderer Steam-Account als der in der App gekoppelte (`probe('companion', 'other')`) */
   other: '76561190000000077',
 };
-const FAKE_COMPANION_MODES = ['ok', 'down', 'rejected', 'steam', 'noSteam', 'self', 'other', 'kicked', 'team'] as const;
+const FAKE_COMPANION_MODES = [
+  'ok',
+  'down',
+  'rejected',
+  'steam',
+  'noSteam',
+  'self',
+  'other',
+  'kicked',
+  'team',
+  // RCP-0053: Team-Meldungen gelten nicht (`expired`) bzw. wieder (`valid`); Steam-Schlüssel am Server fehlt/da
+  'expired',
+  'valid',
+  'noSteamKey',
+  'steamKey',
+] as const;
 export type FakeCompanionMode = (typeof FAKE_COMPANION_MODES)[number];
 /** Mitglieder des Probe-Teams (wie `teamInfo` in `createFakePorts`); so meldet der Bot sein Team */
 const FAKE_TEAM = [FAKE_STEAM_ID, '76561190000000002', '76561190000000003'];
 
 /**
  * Companion-Server im Speicher: Trackerliste in zwei Gruppen, Verlauf aus `fakeObserved`, Tracken nach BM-ID oder
- * Namen mit denselben Antworten wie der echte Server (nicht gefunden, mehrdeutig, schon getrackt).
+ * Namen mit denselben Antworten wie der echte Server (nicht gefunden, mehrdeutig, schon getrackt). RCP-0053: Einträge
+ * je Besitzer und Rust-Server; ein Steam-Nutzer sieht seine und die des Bots (Dresh), solange beide sich im Team
+ * melden, und braucht eine Team-Meldung für `relay`. Vereinfachung: ein Token von Hand sieht alle Einträge des
+ * Probe-Servers (aus Sicht des Bots).
  */
 export function createFakeCompanion(now: () => number = Date.now): {
   api: (address: string, token: string) => CompanionApi & CompanionAccountApi;
@@ -1112,7 +1132,7 @@ export function createFakeCompanion(now: () => number = Date.now): {
     return {
       server: mine?.name ?? null,
       report: mine
-        ? { at: mine.at, ageMs: Math.max(0, now() - mine.at), valid: true, members: mine.members.size }
+        ? { at: mine.at, ageMs: Math.max(0, now() - mine.at), valid: reportsValid, members: mine.members.size }
         : null,
       validDays: 30,
       teammates: teammates(steamId, relay),
@@ -1122,55 +1142,85 @@ export function createFakeCompanion(now: () => number = Date.now): {
     ...FAKE_BM_PLAYERS.map((p) => ({ id: p.id, name: p.name, minutes: p.minutes, online: true })),
     ...[FAKE_BM_GUEST, FAKE_BM_OFFLINE, FAKE_BM_NAMESAKE].map((p) => ({ ...p, minutes: null, online: false })),
   ];
-  const rows: { id: string; group: string }[] = [
-    { id: '900101', group: 'Nachbarn Ost' },
-    { id: FAKE_BM_OFFLINE.id, group: 'Nachbarn Ost' },
-    { id: '900103', group: 'Clan Süd' },
+  type Row = { id: string; group: string; owner: string; relay: string; origin: 'app' | 'cli' | 'bot' };
+  const relay0 = FAKE_COMPANION.relay;
+  /** Dresh (Bot) trackt zwei Spieler, einen davon aus der alten Liste über Piscord; der Probe-Spieler einen */
+  const rows: Row[] = [
+    { id: '900101', group: 'Nachbarn Ost', owner: FAKE_COMPANION.bot, relay: relay0, origin: 'bot' },
+    { id: FAKE_BM_OFFLINE.id, group: 'Nachbarn Ost', owner: FAKE_COMPANION.bot, relay: relay0, origin: 'app' },
+    { id: '900103', group: 'Clan Süd', owner: FAKE_STEAM_ID, relay: relay0, origin: 'app' },
   ];
-  const groupName = (raw: string) => {
-    const text = raw.trim().slice(0, 32) || 'Allgemein';
-    return rows.find((r) => r.group.toLowerCase() === text.toLowerCase())?.group ?? text;
-  };
-  const refuse = (code: string, text: string) => new CompanionError('refused', { status: 409, code, text });
+  const bmMap = new Map<string, { id: string; name: string }>([[relay0, FAKE_COMPANION.bm]]);
+  let reportsValid = true;
+  let steamKey = true;
+  const refuse = (code: string, text: string, more: { candidates?: CompanionCandidate[] } = {}) =>
+    new CompanionError('refused', { status: 409, code, text, ...more });
   const player = (p: (typeof known)[number], group: string | null) => ({ id: p.id, name: p.name, group });
   const lastSeen = t0 - 3 * HOUR_MS;
-  const list = (): CompanionList => {
+  /** Sicht: wer fragt (SteamID; Token von Hand = Bot), für welchen Rust-Server, welche Besitzer sind sichtbar */
+  type Scope = { self: string; relay: string; owners: Set<string>; origin: 'app' | 'cli'; serverName: string };
+  const visible = (sc: Scope) => rows.filter((r) => r.relay === sc.relay && sc.owners.has(r.owner));
+  const groupName = (sc: Scope, raw: string) => {
+    const text = raw.trim().slice(0, 32) || 'Allgemein';
+    return visible(sc).find((r) => r.group.toLowerCase() === text.toLowerCase())?.group ?? text;
+  };
+  const ownerLabel = (sc: Scope, owner: string) =>
+    owner === sc.self ? 'self' : owner === FAKE_COMPANION.bot ? FAKE_COMPANION.botName : 'Teammitglied';
+  const sinceOf = (p: (typeof known)[number]) =>
+    p.online ? (p.minutes === null ? t0 - 5 * 60_000 : t0 - p.minutes * 60_000) : null;
+  const list = (sc: Scope): CompanionList => {
     const at = now() - 20_000;
-    const keys = [...new Set(rows.map((r) => r.group.toLowerCase()))];
+    const mine = visible(sc);
+    const keys = [...new Set(mine.map((r) => r.group.toLowerCase()))];
     return {
       at,
       ageMs: 20_000,
       stale: false,
       reason: null,
-      battlemetrics: { enabled: true, server: FAKE_COMPANION.bm },
+      battlemetrics: { enabled: true, server: bmMap.get(sc.relay) ?? null },
+      server: sc.serverName,
       groups: keys.map((key) => {
-        const members = rows
-          .filter((r) => r.group.toLowerCase() === key)
-          .map((r) => {
-            const p = known.find((k) => k.id === r.id)!;
-            const since = p.online ? (p.minutes === null ? t0 - 5 * 60_000 : t0 - p.minutes * 60_000) : null;
-            return {
-              id: p.id,
-              name: p.name,
-              online: p.online,
-              since,
-              sinceKnown: p.online && p.minutes !== null,
-              lastSeen: p.online ? at : lastSeen,
-              changedAt: p.online ? since : lastSeen,
-            };
-          });
+        const inGroup = mine.filter((r) => r.group.toLowerCase() === key);
+        const members = [...new Set(inGroup.map((r) => r.id))].map((id): CompanionMember => {
+          const p = known.find((k) => k.id === id)!;
+          const entries = inGroup.filter((r) => r.id === id);
+          const owners = [...new Set(entries.map((r) => ownerLabel(sc, r.owner)))].sort(
+            (a, b) => Number(b === 'self') - Number(a === 'self'),
+          );
+          const since = sinceOf(p);
+          return {
+            id: p.id,
+            name: p.name,
+            online: p.online,
+            since,
+            sinceKnown: p.online && p.minutes !== null,
+            lastSeen: p.online ? at : lastSeen,
+            changedAt: p.online ? since : lastSeen,
+            owner: owners[0]!,
+            owners,
+            origin: entries[0]!.origin,
+            lastLogin: p.online ? since : lastSeen - 90 * 60_000,
+            weekMs: p.online ? (p.minutes ?? 5) * 60_000 + 3 * HOUR_MS : 2 * HOUR_MS,
+          };
+        });
         return {
           key,
-          name: rows.find((r) => r.group.toLowerCase() === key)!.group,
+          name: inGroup[0]!.group,
           online: members.filter((m) => m.online).length,
           total: members.length,
           members,
         };
       }),
-      entries: rows.length,
+      entries: mine.length,
       truncated: false,
     };
   };
+  /** Kandidaten zu einem Namen (Teiltreffer, wie die Suche des echten Servers) */
+  const candidatesFor = (name: string): CompanionCandidate[] =>
+    known
+      .filter((k) => k.name.toLowerCase().includes(name.toLowerCase()))
+      .slice(0, 20)
+      .map((k) => ({ id: k.id, name: k.name, online: k.online }));
   const reachable = (address: string) => {
     requests++;
     if (mode === 'down' || address !== FAKE_COMPANION.address) throw new CompanionError('unreachable');
@@ -1186,22 +1236,27 @@ export function createFakeCompanion(now: () => number = Date.now): {
       }
       if (session) session.device.lastUsed = now();
     };
-    /** Trackerliste: Steam-Nutzer nur mit Team-Beziehung zum Bot auf dessen aktivem Server */
-    const access = () => {
+    /**
+     * Sicht auf die Trackerliste (RCP-0053): Steam-Nutzer immer mit `relay` und gültiger eigener Meldung dafür (sonst
+     * 403 `no_report`), Token von Hand ohne `relay` als Bot auf dem Probe-Server
+     */
+    const access = (relay: string | undefined): Scope => {
       check();
       const session = sessions.get(token);
-      if (
-        session &&
-        session.steamId !== FAKE_COMPANION.bot &&
-        teammates(session.steamId, FAKE_COMPANION.relay).length === 0
-      ) {
-        throw refused(
-          403,
-          'no_team',
-          'Kein gemeinsames Team mit dem Rust+-Account des Servers auf dessen aktivem Rust-Server',
-        );
+      if (!session) {
+        if (relay !== undefined && relay !== relay0) throw refused(403, 'no_report', 'keine gültige Team-Meldung');
+        const all = new Set([FAKE_COMPANION.bot, FAKE_STEAM_ID, FAKE_COMPANION.other]);
+        return { self: FAKE_COMPANION.bot, relay: relay0, owners: all, origin: 'cli', serverName: FAKE_SERVER };
       }
+      if (relay === undefined) throw refused(400, 'bad_request', '„relay“ fehlt (Relay-ID des Rust-Servers)');
+      const mine = teamReports.get(session.steamId)?.get(relay);
+      if (!mine || !reportsValid) {
+        throw refused(403, 'no_report', 'keine gültige Team-Meldung für diesen Rust-Server: die App meldet ihr Team');
+      }
+      const owners = new Set([session.steamId, ...teammates(session.steamId, relay).map((m) => m.steamId)]);
+      return { self: session.steamId, relay, owners, origin: 'app', serverName: mine.name };
     };
+    const notFound = () => new CompanionError('refused', { status: 404, code: 'not_found', text: 'nicht gefunden' });
     const user = () => {
       check();
       const session = sessions.get(token);
@@ -1278,65 +1333,175 @@ export function createFakeCompanion(now: () => number = Date.now): {
           missing: [],
         };
       },
-      async tracker() {
-        access();
-        return list();
+      async tracker(relay) {
+        return list(access(relay));
       },
-      async history(id) {
-        access();
+      async history(id, _from, relay) {
+        const sc = access(relay);
         const p = known.find((k) => k.id === id);
-        if (!p || !rows.some((r) => r.id === id))
-          throw new CompanionError('refused', { status: 404, code: 'not_found' });
+        if (!p || !visible(sc).some((r) => r.id === id)) throw notFound();
         return {
           id,
           name: p.name,
           from: now() - 90 * DAY_MS,
           keepDays: 90,
           gapMs: 300_000,
-          battlemetrics: FAKE_COMPANION.bm,
+          battlemetrics: bmMap.get(sc.relay) ?? null,
           reason: null,
           sections: fakeObserved(now()),
           truncated: false,
         };
       },
-      async track(ref, group) {
-        access();
+      async track(ref, group, relay) {
+        const sc = access(relay);
         const wanted = ref.trim().toLowerCase();
         let p = /^\d+$/.test(wanted)
           ? known.find((k) => k.id === wanted)
           : known.find((k) => k.name.toLowerCase() === wanted);
         if (!p && !/^\d+$/.test(wanted)) {
-          const partial = known.filter((k) => k.name.toLowerCase().includes(wanted));
-          if (partial.length > 1) {
-            throw refuse('ambiguous', `mehrdeutig: ${partial.map((k, i) => `${i + 1}. ${k.name}`).join(', ')}`);
+          const found = candidatesFor(wanted);
+          const online = found.filter((c) => c.online);
+          if (online.length > 1) {
+            throw refuse('ambiguous', `mehrdeutig: ${online.length} Spieler online`, { candidates: online });
           }
-          p = partial[0];
+          if (online.length === 1) p = known.find((k) => k.id === online[0]!.id);
+          else if (found.length > 0) {
+            throw refuse('ambiguous', `${found.length} Kandidat(en) gefunden, bitte wählen`, { candidates: found });
+          }
         }
-        if (!p) throw new CompanionError('refused', { status: 404, code: 'not_found', text: 'nicht gefunden' });
-        const name = groupName(group);
-        if (rows.some((r) => r.id === p.id && r.group === name)) {
+        if (!p) throw notFound();
+        const name = groupName(sc, group);
+        if (visible(sc).some((r) => r.id === p.id && r.group === name)) {
           return { result: 'already', text: `schon getrackt: ${p.name} (${name})`, player: player(p, name) };
         }
-        rows.push({ id: p.id, group: name });
+        rows.push({ id: p.id, group: name, owner: sc.self, relay: sc.relay, origin: sc.origin });
         return { result: 'tracked', text: `getrackt: ${p.name} (Gruppe ${name})`, player: player(p, name) };
       },
-      async untrack(id) {
-        access();
+      async untrack(id, relay) {
+        const sc = access(relay);
         const p = known.find((k) => k.id === id);
-        if (!p || !rows.some((r) => r.id === id))
-          throw new CompanionError('refused', { status: 404, code: 'not_found' });
-        for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.id === id) rows.splice(i, 1);
+        const mine = visible(sc).filter((r) => r.id === id);
+        if (!p || mine.length === 0) throw notFound();
+        for (const r of mine) rows.splice(rows.indexOf(r), 1);
         return { result: 'untracked', text: `nicht mehr getrackt: ${p.name}`, player: player(p, null) };
       },
-      async regroup(id, group) {
-        access();
+      async regroup(id, group, relay) {
+        const sc = access(relay);
         const p = known.find((k) => k.id === id);
-        const at = rows.findIndex((r) => r.id === id);
-        if (!p || at < 0) throw new CompanionError('refused', { status: 404, code: 'not_found' });
-        const name = groupName(group);
-        for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.id === id) rows.splice(i, 1);
-        rows.splice(Math.min(at, rows.length), 0, { id, group: name });
+        const mine = visible(sc).filter((r) => r.id === id);
+        if (!p || mine.length === 0) throw notFound();
+        const name = groupName(sc, group);
+        const first = mine[0]!;
+        for (const r of mine.slice(1)) rows.splice(rows.indexOf(r), 1);
+        first.group = name;
         return { result: 'regrouped', text: `Gruppe von ${p.name}: ${name}`, player: player(p, name) };
+      },
+      async renameGroup(key, name, relay) {
+        const sc = access(relay);
+        const mine = visible(sc).filter((r) => r.group.toLowerCase() === key);
+        if (mine.length === 0)
+          throw new CompanionError('refused', { status: 404, code: 'not_found', text: 'Gruppe nicht gefunden' });
+        const target = groupName(sc, name);
+        const old = mine[0]!.group;
+        for (const r of mine) r.group = target;
+        const players = new Set(
+          visible(sc)
+            .filter((r) => r.group === target)
+            .map((r) => r.id),
+        ).size;
+        return {
+          result: 'renamed',
+          text: `Gruppe ${old} heißt jetzt ${target}`,
+          group: { key: target.toLowerCase(), name: target, players },
+        };
+      },
+      async removeGroup(key, relay) {
+        const sc = access(relay);
+        const mine = visible(sc).filter((r) => r.group.toLowerCase() === key);
+        if (mine.length === 0)
+          throw new CompanionError('refused', { status: 404, code: 'not_found', text: 'Gruppe nicht gefunden' });
+        const old = mine[0]!.group;
+        const players = new Set(mine.map((r) => r.id)).size;
+        for (const r of mine) rows.splice(rows.indexOf(r), 1);
+        return {
+          result: 'removed',
+          text: `Gruppe ${old} entfernt (${players} Spieler)`,
+          group: { key, name: old, players },
+        };
+      },
+      async resolve(input, relay) {
+        access(relay);
+        if (!steamKey) throw refuse('no_steam_key', 'Am Server ist kein Steam-Web-API-Schlüssel hinterlegt');
+        const text = input.trim().replace(/^(?:https?:\/\/)?(?:www\.)?/i, '');
+        const vanity = /^steamcommunity\.com\/id\/([^/]+)\/?$/i.exec(text)?.[1];
+        const id =
+          vanity !== undefined
+            ? vanity === FAKE_STEAM_VANITY
+              ? FAKE_STEAM.one
+              : undefined
+            : /^(?:steamcommunity\.com\/profiles\/)?(7656\d{13})\/?$/.exec(text)?.[1];
+        if (vanity === undefined && id === undefined)
+          throw refused(400, 'bad_request', 'Eingabe: SteamID64 oder Steam-Adresse');
+        const name = id ? FAKE_STEAM_NAMES[id] : undefined;
+        if (!name)
+          throw new CompanionError('refused', { status: 404, code: 'not_found', text: 'Steam-Profil nicht gefunden' });
+        const found = candidatesFor(name);
+        return {
+          name,
+          candidates: found,
+          text: found.length ? `${found.length} Kandidat(en) gefunden` : 'nicht gefunden',
+        };
+      },
+      async players(relay) {
+        const sc = access(relay);
+        const at = now() - 20_000;
+        const groups = new Map<string, string[]>();
+        for (const r of visible(sc)) groups.set(r.id, [...new Set([...(groups.get(r.id) ?? []), r.group])]);
+        const server = bmMap.get(sc.relay) ?? null;
+        const online = server
+          ? known
+              .filter((k) => k.online)
+              .map((k) => ({
+                id: k.id,
+                name: k.name,
+                since: sinceOf(k),
+                sinceKnown: k.minutes !== null,
+                groups: groups.get(k.id) ?? [],
+              }))
+              .sort((a, b) => (a.since ?? 0) - (b.since ?? 0))
+          : [];
+        return {
+          server,
+          at: server ? at : null,
+          ageMs: server ? 20_000 : null,
+          stale: false,
+          reason: server ? null : 'kein Server zugeordnet',
+          players: online,
+          total: online.length,
+          truncated: false,
+        };
+      },
+      async bm(relay) {
+        const sc = access(relay);
+        const server = bmMap.get(sc.relay) ?? null;
+        return { server, observed: server !== null && rows.some((r) => r.relay === sc.relay) };
+      },
+      async bmSearch(relay, query) {
+        access(relay);
+        return FAKE_BM_SERVERS.filter((x) => x.name.toLowerCase().includes(query.toLowerCase()));
+      },
+      async setBm(relay, ref) {
+        const sc = access(relay);
+        const id = /(\d{1,12})\s*$/.exec(ref)?.[1];
+        const server = FAKE_BM_SERVERS.find((x) => x.id === id);
+        if (!server)
+          throw new CompanionError('refused', {
+            status: 404,
+            code: 'not_found',
+            text: 'Battlemetrics kennt diesen Server nicht',
+          });
+        bmMap.set(sc.relay, { id: server.id, name: server.name });
+        return { id: server.id, name: server.name };
       },
     };
   };
@@ -1415,6 +1580,8 @@ export function createFakeCompanion(now: () => number = Date.now): {
       if (next === 'steam' || next === 'noSteam') steamLogin = next === 'steam';
       if (next === 'self' || next === 'other') loginAs = next === 'self' ? FAKE_STEAM_ID : FAKE_COMPANION.other;
       if (next === 'kicked' || next === 'team') kicked = next === 'kicked';
+      if (next === 'expired' || next === 'valid') reportsValid = next === 'valid';
+      if (next === 'noSteamKey' || next === 'steamKey') steamKey = next === 'steamKey';
       return true;
     },
     requests: () => requests,

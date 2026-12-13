@@ -823,8 +823,8 @@ function CompanionTeam(props: { account: CompanionAccountState; now: number }) {
               {account.trackerAllowed === null
                 ? '—'
                 : account.trackerAllowed
-                  ? 'freigegeben (gemeinsames Team mit dem Rust+-Account des Servers)'
-                  : 'nicht freigegeben (kein gemeinsames Team mit dem Rust+-Account des Servers)'}
+                  ? 'freigegeben (deine Einträge und die deines Teams auf diesem Rust-Server)'
+                  : 'noch nicht freigegeben (der Server kennt deine Team-Meldung für diesen Rust-Server noch nicht)'}
             </span>
           </div>
           {team.problem ? (

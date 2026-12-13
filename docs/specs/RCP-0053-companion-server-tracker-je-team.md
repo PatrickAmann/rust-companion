@@ -1,7 +1,7 @@
 ---
 id: RCP-0053
 title: Companion-Server, getrackte Spieler je Team
-status: active
+status: done
 started: 2026-12-13
 type: feature
 priority: 1
@@ -265,3 +265,30 @@ Geänderte bestehende Tests (gestrichene Befehle oder von dieser Spec verlangtes
 - Ein gesperrter Haupt-Account (`user block`) sieht in Piscord weiter seine eigenen Einträge, nur keine der Teammitglieder.
 - Der aktive Server wird immer beobachtet, auch ohne Einträge (Piscord, Info-Karte); er zählt zu den 30.
 - Piscord-Sicht hängt am Team-Stand des Bots (höchstens 2 min alt): ohne Verbindung des Haupt-Accounts zeigt Piscord nur dessen eigene Einträge.
+
+## Umsetzung App
+
+Stand 2026-12-13, auf dem Branch `claude/desktop-app`. Dateien: `apps/desktop/src/main/companion-api.ts` (neue Wege, strenge Prüfung), `companion.ts` (Liste je Rust-Server, Kandidaten, Gruppen, Online-Liste, Zuordnung, Übernahme, `trackerBridge`), `fake.ts` (`createFakeCompanion` nach RCP-0053), `bridge.ts`, `core.ts`, `preload/index.ts`, `shared/api.ts`, `renderer/views/TrackerView.tsx` (`RemoteTracker`, `TeamToggle`, `Adopt`), `SettingsView.tsx`, `styles.css`. Tests: `test/rcp-0053-desktop-companion.test.ts` (Modul gegen den unechten Server, echte Umsetzung gegen `apps/bot/src/api.ts`), Rauchtest `[RCP-0053]`. Festlegungen mit Begründung:
+
+- **Per Steam immer `relay`:** Jeder Tracker-Aufruf trägt die Relay-ID des aktiven Rust-Servers der App (Abfrage, bei `POST` im Rumpf; in Pfaden und Gruppen-`key` URL-kodiert). Ohne aktiven Server fragt die App keine Liste und erklärt das (`waitingCode: 'no_server'`), statt den Übergang ohne `relay` zu nutzen. Mit Token von Hand bleibt es bei Aufrufen ohne `relay` (Sicht des Haupt-Accounts, F). Grund: G verlangt die Liste des aktiven Servers unabhängig vom Bot; ein Rückfall auf dessen Server zeigte fremde Spieler.
+- **Liste je Relay-ID gemerkt:** Der letzte Stand trägt die Relay-ID (`desktopServerCache.relay`); er gilt nur für denselben aktiven Server. Ein Serverwechsel holt die Liste sofort. Login/Logout entstehen nur zwischen zwei Listen derselben Relay-ID; Alarm-Zeilen und „Zuweisen …“ gelten nur für diese Relay-ID. Der Namensvergleich (`sameServer`) gilt nur noch für Token von Hand.
+- **`no_report`:** verwirft den letzten Stand (auch gespeichert), zeigt eine Erklärung samt dem Grund, warum die App gerade nicht meldet (z. B. keine Verbindung), und stößt einmal je Relay-ID eine neue Team-Meldung an (auch ohne Änderung; „einmal“, damit eine Ablehnung trotz Meldung keine Schleife wird). Nach der Meldung holt die App die Liste sofort. Ersetzt `no_team` und `TrackerRemoteState.noTeam` (Feld entfällt, neu `waiting`/`waitingCode`).
+- **Schalter „Einträge von Teammitgliedern zeigen“:** in `rust_state` `desktopTrackerRemote` (`showTeam`, Standard an; bleibt beim Abmelden, kein Geheimnis). Er blendet Spieler aus, deren `owner` nicht `self` ist, und zählt sie (`hidden`). Er wirkt **nur auf die Anzeige der Liste**: Login/Logout, Alarm-Zeilen und „Zuweisen …“ nutzen weiter alle Einträge (eine Meldung über einen Gegner des Teams soll nicht davon abhängen, was jemand gerade ausblendet).
+- **Besitzer und Herkunft:** je Spieler ein Kennzeichen „von <Name>“ (Name des Teammitglieds wie vom Server, als Text), Tooltip mit allen Besitzern; Herkunft `bot` als „über Piscord“ (alte Liste des Bots, mit `!rust track` angelegt), `cli` als „über Kommandozeile“; `app` ohne Kennzeichen. Die neuen Felder (`owner`, `owners`, `origin`, `lastLogin`, `weekMs`, `server`) liest die App streng, wenn sie da sind; fehlen sie (Server vor RCP-0053), gelten Standardwerte.
+- **Gruppen umbenennen/entfernen** gehen auch mit Token von Hand (der Server erlaubt sie ohne `relay`); **Online-Liste und Zuordnung** nur per Steam, weil die Pfade `/servers/<relay>/…` die Relay-ID brauchen und die App die des Bots nicht kennt.
+- **Online-Liste:** nur solange die Ansicht offen ist (die Ansicht fragt mit `viewing`, die Einstellungen nicht; gilt 30 s nach dem letzten Abruf der Ansicht), höchstens einmal je Minute, beim Öffnen ab 10 s; zusammen mit `GET /servers/<relay>/bm` für „beobachtet“. „Tracken“ dort schickt die BM-Spieler-ID.
+- **Kandidaten:** bei 409 `ambiguous` (auch mit Token von Hand) und aus `POST /tracker/resolve` zeigt die App die Auswahl der RCP-0046; „Tracken“ geht nur für IDs der letzten Antwort (15 min) und schickt die BM-ID. `no_steam_key` erklärt, dass der Betreiber `RC_STEAM_KEY` setzen muss; per Steam angemeldet nutzt die App nie ihren eigenen Battlemetrics-Token oder Steam-Schlüssel für die Liste des Servers. Mit Token von Hand löst die App eine SteamID wie bisher selbst auf (RCP-0051).
+- **SteamID an den Server:** per Steam angemeldet gehen eingegebene SteamID64, `…/profiles/<id>` und `…/id/<Name>` an den Server (`resolve`); die Eingabezeile sagt das in einem hervorgehobenen Satz. Die App schreibt sie weder ins Log noch in `desktopTrackerSteamIds`.
+- **„Lokale Liste übernehmen“:** angeboten, wenn per Steam angemeldet, die eigene Liste nicht leer ist und weder abgelehnt („Nicht mehr fragen“) noch schon einmal vollständig übernommen (`desktopTrackerRemote.adoptDismissed`). Übernommen werden nur BM-Spieler-ID und Gruppenname, je Spieler und Gruppe einmal, nacheinander über `POST /tracker` mit `relay`; bei 429 wartet die App `Retry-After` (höchstens 2 min je Eintrag, dann zählt er als fehlgeschlagen), bei 401 oder `no_report` bricht sie ab. Ergebnis „n übernommen, m schon vorhanden, k fehlgeschlagen“; ins Log nur die Zahlen. Lokale Liste und lokaler Verlauf bleiben.
+- **„Spieler & Tracker“ übergeben aus „Kämpfe“** ist per Steam auch ohne eigenen Battlemetrics-Token möglich (`trackable`), weil der Server die SteamID auflöst.
+- **Unechter Server (Probe-Modus):** Einträge je Besitzer und Relay-ID; Dresh (Bot) trackt zwei Spieler, einen davon „über Piscord“, der Probe-Spieler einen. Steam-Nutzer brauchen `relay` (sonst 400) und eine Meldung (sonst `no_report`); ein Token von Hand sieht vereinfacht alle Einträge des Probe-Servers. Neue Modi `expired`/`valid` (Meldungen gelten nicht/wieder) und `noSteamKey`/`steamKey`.
+
+Angepasste bestehende Tests (von G überholt): `rcp-0052-desktop-companion` „aus dem Team entfernt“ (jetzt: nur die Einträge des Teammitglieds verschwinden) und „Nacharbeit 2“ (jetzt `no_report` statt `no_team`), Log-Zeile im Test zum Beitrittscode; `rcp-0051-desktop-companion` „[AK Ändern]“ (Kandidaten statt Text, Gruppen am Server, Wrapper mit den neuen Wegen); Rauchtest `[RCP-0051]` (Gruppen-Knöpfe da, `data-via`), `[RCP-0052]` (aus dem Team entfernt: nur eigene Einträge statt Erklärung).
+
+## Offen / nicht geprüft (App)
+
+- Nicht gegen echtes Battlemetrics oder Steam geprüft (Kandidaten und Auflösung nur gegen den unechten Server und den echten Server mit gestelltem Battlemetrics).
+- Die Abweichung „Übergang ohne `relay`“ am Server wird von der App nicht mehr gebraucht; sie kann am Server entfallen (400 wie in D).
+- `me().tracker.allowed` nutzt die App nicht mehr; „Trackerliste“ in den Einstellungen sagt jetzt, ob der Server die Liste des aktiven Rust-Servers herausgibt.
+- Mit Token von Hand fehlen Online-Liste und Zuordnung (die App kennt die Relay-ID des Bots nicht). Ein Weg wäre, dass `/api/v1/info` für Token der Kommandozeile die Pfade ohne Relay-ID anbietet.
+- Die Übernahme läuft im Hauptprozess und endet mit dem Beenden der App; ein Neustart bietet die übrigen Einträge erneut an (der Server antwortet für schon angelegte mit „schon vorhanden“).

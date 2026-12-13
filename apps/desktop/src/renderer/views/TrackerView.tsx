@@ -1,6 +1,7 @@
 // Ansicht „Spieler & Tracker“ (RCP-0041): Online-Liste und getrackte Spieler in Gruppen aus dem Battlemetrics-Modul,
 // dazu der Verlauf je Spieler aus den eigenen Beobachtungen der App. Mit Companion-Server (RCP-0051) gilt dessen
-// Liste und Verlauf; was der Server nicht kann (Gruppen umbenennen/entfernen, Zuordnung, Online-Liste), fehlt dann.
+// Liste und Verlauf; per Steam angemeldet (RCP-0053) die Liste des aktiven Rust-Servers mit den Einträgen der
+// Teammitglieder, Gruppen, Online-Liste und Zuordnung am Server.
 import {
   IconArrowsExchange,
   IconCalendarTime,
@@ -49,7 +50,8 @@ function useTracker(): { data: TrackerState | undefined; reload: () => void } {
     last.current = Date.now();
     const open = opened.current;
     opened.current = false;
-    window.rc.tracker(open).then(setData, () => undefined);
+    // `viewing`: der Abruf kommt aus der offenen Ansicht (mit Companion-Server holt die App dann die Online-Liste)
+    window.rc.tracker(open, true).then(setData, () => undefined);
   }, []);
   useEffect(() => {
     load();
@@ -117,8 +119,8 @@ function GroupInput(props: {
 }
 
 /** Zuordnung des aktiven Servers zu einem Battlemetrics-Server: Suche nach Namen oder ID/Adresse */
-function Mapping(props: { state: TrackerState; run: Run }) {
-  const { state, run } = props;
+function Mapping(props: { state: TrackerState; run: Run; remote?: TrackerRemoteState }) {
+  const { state, run, remote } = props;
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(state.server ?? '');
   const [found, setFound] = useState<BmSearchResult>();
@@ -158,10 +160,18 @@ function Mapping(props: { state: TrackerState; run: Run }) {
         </div>
       ) : (
         <div className="k">
-          Diesem Server ist noch kein Battlemetrics-Server zugeordnet. Bei genau gleichem Namen ordnet die App ihn
-          selbst zu; sonst suche ihn hier oder trage seine ID ein.
+          {remote
+            ? 'Diesem Rust-Server ist am Companion-Server noch kein Battlemetrics-Server zugeordnet. Beim ersten Tracken sucht der Server selbst nach dem Namen (genau ein Treffer gilt); sonst suche ihn hier oder trage seine ID ein.'
+            : 'Diesem Server ist noch kein Battlemetrics-Server zugeordnet. Bei genau gleichem Namen ordnet die App ihn selbst zu; sonst suche ihn hier oder trage seine ID ein.'}
         </div>
       )}
+      {remote && state.mapping && remote.observed !== null ? (
+        <div className="m" data-testid="tracker-observed">
+          {remote.observed
+            ? 'Der Companion-Server fragt diesen Server rund um die Uhr ab.'
+            : 'Der Companion-Server fragt diesen Server gerade nicht regelmäßig ab (noch keine Einträge).'}
+        </div>
+      ) : null}
       {open ? (
         <>
           <form className="tform" onSubmit={submit}>
@@ -215,7 +225,9 @@ function Mapping(props: { state: TrackerState; run: Run }) {
               ))
             : null}
           <div className="m">
-            Die Adresse wird nur gelesen (die ID darin), nie aufgerufen. Jede Suche ist eine Anfrage an die API.
+            {remote
+              ? 'Suche und Zuordnung laufen über den Companion-Server (sein Battlemetrics-Token); die Zuordnung gilt für alle auf diesem Rust-Server.'
+              : 'Die Adresse wird nur gelesen (die ID darin), nie aufgerufen. Jede Suche ist eine Anfrage an die API.'}
           </div>
         </>
       ) : null}
@@ -363,11 +375,12 @@ function MemberRow(props: {
   selected: boolean;
   onSelect: () => void;
   run: Run;
-  /** Liste des Companion-Servers (RCP-0051): ohne „Letzter Login“ und „Diese Woche“, Änderungen am Server */
+  /** Liste des Companion-Servers (RCP-0051): Änderungen am Server; seit RCP-0053 mit Besitzer und Herkunft */
   remote: boolean;
 }) {
   const { m, group, now, run, remote } = props;
-  const cols = remote ? 4 : 6;
+  const cols = 6;
+  const others = (m.owners ?? []).map((o) => (o === 'self' ? 'du' : o));
   const [mode, setMode] = useState<'move' | 'remove'>();
   const [target, setTarget] = useState('');
   // online mit bekanntem Beginn: der Login laut Battlemetrics; sonst der Beginn der letzten beobachteten Sitzung
@@ -379,17 +392,37 @@ function MemberRow(props: {
         data-player={m.id}
         className={[props.selected ? 'cur' : '', m.steamId ? 'hassub' : ''].join(' ').trim() || undefined}
       >
-        <td className="sel">{m.name}</td>
+        <td className="sel">
+          {m.name}
+          {(m.owner && m.owner !== 'self') || m.origin === 'bot' || m.origin === 'cli' ? (
+            <div className="owners">
+              {m.owner && m.owner !== 'self' ? (
+                <span className="badge" data-testid="tracked-owner" title={`Getrackt von: ${others.join(', ')}`}>
+                  von {m.owner}
+                </span>
+              ) : null}
+              {m.origin === 'bot' || m.origin === 'cli' ? (
+                <span
+                  className="badge"
+                  data-testid="tracked-origin"
+                  title={
+                    m.origin === 'bot'
+                      ? 'Stammt aus der früheren Liste des Bots (mit !rust track in Piscord angelegt).'
+                      : 'Mit einem Geräte-Token von der Kommandozeile des Servers angelegt.'
+                  }
+                >
+                  {m.origin === 'bot' ? 'über Piscord' : 'über Kommandozeile'}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </td>
         <td className={m.online ? 'ok' : 'k'} data-testid="tracked-status">
           {m.online ? 'online' : m.lastSeen !== null ? `offline · seit ${when(m.lastSeen, now)}` : 'offline'}
         </td>
         <td>{m.online && m.since !== null ? `${m.known ? '' : 'mind. '}${duration(now - m.since)}` : '—'}</td>
-        {remote ? null : (
-          <>
-            <td>{login !== null ? when(login, now) : '—'}</td>
-            <td>{m.weekMs > 0 ? hours(m.weekMs) : '—'}</td>
-          </>
-        )}
+        <td data-testid="tracked-login">{login !== null ? when(login, now) : '—'}</td>
+        <td data-testid="tracked-week">{m.weekMs > 0 ? hours(m.weekMs) : '—'}</td>
         <td className="n acts-cell">
           <button
             type="button"
@@ -465,7 +498,7 @@ function MemberRow(props: {
               <div className="acts flat">
                 <span className="k">
                   {remote
-                    ? `${m.name} am Companion-Server nicht mehr tracken (aus allen Gruppen)? Das gilt für alle, die diese Liste nutzen; den Verlauf löscht der Server beim nächsten Aufräumen.`
+                    ? `${m.name} am Companion-Server nicht mehr tracken (aus allen Gruppen)? Das entfernt auch die Einträge deiner Teammitglieder für diesen Spieler; den Verlauf löscht der Server beim nächsten Aufräumen.`
                     : `${m.name} aus „${group.name}“ entfernen? Steht der Spieler in keiner Gruppe mehr, wird sein Verlauf gelöscht.`}
                 </span>
                 <button
@@ -495,11 +528,14 @@ function Group(props: {
   selected: string | undefined;
   onSelect: (id: string) => void;
   run: Run;
-  /** Liste des Companion-Servers: Gruppen umbenennen und entfernen kann der Server nicht (RCP-0051) */
+  /** Liste des Companion-Servers (RCP-0051) */
   remote?: boolean;
+  /** Gruppen umbenennen und entfernen geht (ohne Server immer, mit Server seit RCP-0053) */
+  editable?: boolean;
 }) {
   const { group, run } = props;
   const remote = props.remote ?? false;
+  const editable = props.editable ?? !remote;
   const [mode, setMode] = useState<'rename' | 'remove'>();
   const [name, setName] = useState(group.name);
   const online = group.members.filter((m) => m.online).length;
@@ -513,7 +549,7 @@ function Group(props: {
             {online} von {group.members.length} online
           </span>
         </span>
-        {remote ? null : (
+        {!editable ? null : (
           <span className="devacts nowrap">
             <button
               type="button"
@@ -558,8 +594,9 @@ function Group(props: {
       ) : mode === 'remove' ? (
         <div className="acts flat">
           <span className="k">
-            Gruppe „{group.name}“ mit {group.members.length} Spielern entfernen? Der Verlauf von Spielern, die in keiner
-            anderen Gruppe stehen, wird gelöscht.
+            {remote
+              ? `Gruppe „${group.name}“ mit ${group.members.length} Spielern am Companion-Server entfernen? Das entfernt alle Einträge der Gruppe, die du siehst, auch die deiner Teammitglieder.`
+              : `Gruppe „${group.name}“ mit ${group.members.length} Spielern entfernen? Der Verlauf von Spielern, die in keiner anderen Gruppe stehen, wird gelöscht.`}
           </span>
           <button
             type="button"
@@ -581,12 +618,8 @@ function Group(props: {
               <th>Name</th>
               <th>Status</th>
               <th>Sitzung</th>
-              {remote ? null : (
-                <>
-                  <th>Letzter Login</th>
-                  <th>Diese Woche</th>
-                </>
-              )}
+              <th>Letzter Login</th>
+              <th>Diese Woche</th>
               <th />
             </tr>
           </thead>
@@ -776,10 +809,20 @@ function AddPlayer(props: {
           ) : null}
         </div>
       ) : null}
-      {state.remote ? (
+      {state.remote?.via === 'steam' ? (
+        <div className="m" data-testid="add-remote-note">
+          Name im Spiel, Battlemetrics-ID oder -Adresse, SteamID64 oder Steam-Adresse (…/profiles/…, …/id/…). Alles geht
+          an den Companion-Server; bei mehreren passenden Spielern erscheint eine Auswahl.{' '}
+          <span className="warn" data-testid="add-steam-note">
+            Eine eingegebene SteamID oder Steam-Adresse geht dabei an den Companion-Server.
+          </span>{' '}
+          Er löst sie mit seinem Steam-Schlüssel zum Profilnamen auf und speichert sie nicht. {state.tracked} Spieler in
+          deiner Liste.
+        </div>
+      ) : state.remote ? (
         <div className="m" data-testid="add-remote-note">
           Name im Spiel, Battlemetrics-ID oder -Adresse gehen an den Companion-Server; er trackt in seiner Liste (bei
-          mehreren passenden Namen nennt er sie, dann genauer eingeben). Eine SteamID löst die App mit deinem eigenen
+          mehreren passenden Namen erscheint eine Auswahl). Eine SteamID löst die App mit deinem eigenen
           Battlemetrics-Token selbst auf; an den Server geht nur die Battlemetrics-ID. {state.tracked} Spieler am Server
           getrackt.
         </div>
@@ -1075,15 +1118,106 @@ export function TrackerView(props: {
 const MISSING_TEXT: Record<CompanionMissing, string> = {
   rustServer: 'Der Server hat keinen aktiven Rust-Server (in Piscord koppeln: !rust link).',
   battlemetrics: 'Battlemetrics ist am Server nicht eingerichtet (RC_BM_TOKEN).',
-  bmServer: 'Dem aktiven Server ist am Server kein Battlemetrics-Server zugeordnet (in Piscord: !rust bm).',
+  bmServer:
+    'Dem aktiven Server ist am Server kein Battlemetrics-Server zugeordnet (zuordnen lässt er sich in der App mit Anmeldung per Steam).',
 };
 
-/** Was dem Companion-Server fehlt, als Sätze (auch für die Einstellungen) */
-export const missingText = (m: CompanionMissing) => MISSING_TEXT[m];
+/** Was dem Companion-Server fehlt, als Sätze (auch für die Einstellungen); `steam`: Liste je Rust-Server (RCP-0053) */
+export const missingText = (m: CompanionMissing, steam = false) =>
+  steam && m === 'bmServer'
+    ? 'Diesem Rust-Server ist am Companion-Server noch kein Battlemetrics-Server zugeordnet: rechts suchen und zuordnen.'
+    : MISSING_TEXT[m];
+
+/** „Einträge von Teammitgliedern zeigen“ (RCP-0053): wirkt nur auf die Anzeige */
+function TeamToggle(props: { remote: TrackerRemoteState; run: Run }) {
+  const { remote } = props;
+  return (
+    <div className="panel" data-testid="tracker-team-toggle">
+      <label className="line flat">
+        <input
+          type="checkbox"
+          checked={remote.showTeam}
+          data-testid="tracker-show-team"
+          onChange={(e) => props.run(window.rc.setTrackerShowTeam(e.target.checked))}
+        />
+        <span className="grow">Einträge von Teammitgliedern zeigen</span>
+        {!remote.showTeam && remote.hidden > 0 ? (
+          <span className="badge" data-testid="tracker-hidden">
+            {remote.hidden} ausgeblendet
+          </span>
+        ) : null}
+      </label>
+      <div className="m">
+        Je Eintrag steht, von wem er stammt. Der Schalter wirkt nur auf diese Liste; Meldungen und Alarm-Zeilen nutzen
+        weiter alle Einträge.
+      </div>
+    </div>
+  );
+}
+
+/** „Lokale Liste übernehmen“ (RCP-0053): einmaliges Angebot, Fortschritt und Ergebnis */
+function Adopt(props: { remote: TrackerRemoteState; run: Run }) {
+  const adopt = props.remote.adopt!;
+  return (
+    <div className="panel" data-testid="tracker-adopt">
+      <h2>
+        <IconArrowsExchange size={16} stroke={1.75} aria-hidden="true" />
+        Lokale Liste übernehmen
+      </h2>
+      {adopt.running ? (
+        <div className="k" role="status" data-testid="adopt-progress">
+          Übernahme läuft: {adopt.done} von {adopt.entries}. Der Server begrenzt Änderungen; das kann einige Minuten
+          dauern.
+        </div>
+      ) : adopt.result ? (
+        <div className="line flat">
+          <div className="grow k" role="status" data-testid="adopt-result">
+            {adopt.result} Die eigene Liste der App und ihr Verlauf bleiben gespeichert.
+          </div>
+          <button
+            type="button"
+            className="link"
+            data-testid="adopt-close"
+            onClick={() => props.run(window.rc.dismissTrackerAdopt())}
+          >
+            Schließen
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="k">
+            Die App hat eine eigene Trackerliste ({adopt.entries} {adopt.entries === 1 ? 'Eintrag' : 'Einträge'}).
+            Sollen diese Spieler samt Gruppen am Companion-Server angelegt werden? Übernommen werden nur
+            Battlemetrics-Spieler-IDs und Gruppennamen; die eigene Liste und ihr Verlauf bleiben in der App.
+          </div>
+          <div className="acts">
+            <button
+              type="button"
+              className="btn sm pri"
+              data-testid="adopt-run"
+              onClick={() => props.run(window.rc.adoptTrackerList())}
+            >
+              Lokale Liste übernehmen
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="adopt-dismiss"
+              onClick={() => props.run(window.rc.dismissTrackerAdopt())}
+            >
+              Nicht mehr fragen
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 /**
  * „Spieler & Tracker“ mit Companion-Server (RCP-0051): Liste, Stand und Verlauf vom Server. Ist er nicht erreichbar
  * oder lehnt das Token ab, bleibt der letzte Stand mit Alter und Grund stehen; die lokale Liste erscheint nicht.
+ * Per Steam angemeldet (RCP-0053) gilt die Liste des aktiven Rust-Servers der App, mit Online-Liste und Zuordnung.
  */
 function RemoteTracker(props: {
   state: TrackerState;
@@ -1100,18 +1234,32 @@ function RemoteTracker(props: {
   prefill?: { text: string; n: number };
 }) {
   const { state, remote, now, run, selected } = props;
-  const loaded = remote.fetchedAt !== null && !remote.noTeam;
+  const steam = remote.via === 'steam';
+  const waiting = remote.waiting !== null;
+  const loaded = remote.fetchedAt !== null && !waiting;
+  const players = remote.players;
   const sub = [
-    'Companion-Server',
-    remote.noTeam ? 'kein gemeinsames Team' : null,
+    steam ? 'Companion-Server · Liste dieses Rust-Servers' : 'Companion-Server',
+    remote.waitingCode === 'no_report' ? 'Team-Meldung fehlt' : null,
+    remote.waitingCode === 'no_server' ? 'kein aktiver Server' : null,
     state.at !== null ? `${state.online.length} getrackt online` : null,
     state.at !== null ? `${state.stale ? 'letzter Stand' : 'Stand'} ${age(state.at, now)}` : null,
     remote.problem ? 'nicht aktuell' : state.reason,
   ]
     .filter(Boolean)
     .join(' · ');
+  // Online-Liste vom Server in der Form der eigenen Online-Liste (Stand der Online-Liste statt der Trackerliste)
+  const onlineState: TrackerState | undefined = players
+    ? {
+        ...state,
+        online: players.online,
+        at: players.at,
+        stale: players.stale,
+        reason: players.problem ?? players.reason ?? (players.fetchedAt === null ? 'noch keine Daten' : null),
+      }
+    : undefined;
   return (
-    <section data-testid="view-tracker" data-source="server">
+    <section data-testid="view-tracker" data-source="server" data-via={remote.via}>
       {props.head(sub)}
       <Notice notice={props.notice} />
       {remote.problem ? (
@@ -1131,28 +1279,27 @@ function RemoteTracker(props: {
           </div>
         </div>
       ) : null}
-      {remote.noTeam ? (
-        <div className="panel warnpanel" role="status" data-testid="tracker-remote-noteam">
+      {remote.waiting ? (
+        <div className="panel warnpanel" role="status" data-testid="tracker-remote-waiting">
           <div className="line flat">
             <div className="grow">
-              <div className="sel warn">Die Trackerliste des Companion-Servers gilt für dich nicht</div>
-              <div className="k">
-                Der Server gibt seine Liste nur an Mitglieder des Teams seines Rust+-Accounts heraus. Du bist auf dessen
-                aktivem Rust-Server gerade nicht mit ihm im selben Team, oder deine App hat das Team noch nicht gemeldet
-                (sie meldet es mit Verbindung zu Rust+ von selbst). Sobald ihr im Spiel im selben Team seid, erscheint
-                die Liste hier. Die eigene Liste dieser App gilt solange nicht; sie bleibt gespeichert. Trackerlisten je
-                Team folgen in einem späteren Schritt.
+              <div className="sel warn">
+                {remote.waitingCode === 'no_report'
+                  ? 'Der Companion-Server wartet auf deine Team-Meldung'
+                  : 'Kein aktiver Rust-Server'}
               </div>
+              <div className="k">{remote.waiting}</div>
             </div>
-            <button type="button" className="btn sm" data-testid="tracker-noteam-settings" onClick={props.goSettings}>
+            <button type="button" className="btn sm" data-testid="tracker-waiting-settings" onClick={props.goSettings}>
               Team am Server ansehen
             </button>
           </div>
         </div>
       ) : null}
+      {remote.adopt && !waiting ? <Adopt remote={remote} run={run} /> : null}
       <div className="cols2">
         <div className="stack wide">
-          {remote.noTeam ? null : (
+          {waiting ? null : (
             <AddPlayer
               key={`server|${props.prefill?.n ?? 0}`}
               state={state}
@@ -1163,9 +1310,10 @@ function RemoteTracker(props: {
               prefill={props.prefill?.text}
             />
           )}
+          {steam && loaded ? <TeamToggle remote={remote} run={run} /> : null}
           {!loaded ? (
             <div className="panel">
-              {remote.problem || remote.noTeam ? (
+              {remote.problem || waiting ? (
                 <div className="k" data-testid="tracker-remote-none">
                   Keine Liste vom Server.
                 </div>
@@ -1180,8 +1328,11 @@ function RemoteTracker(props: {
                 Tracker
               </h2>
               <div className="k">
-                Am Companion-Server ist noch kein Spieler getrackt. Suche oben nach Name, Battlemetrics-ID oder SteamID;
-                die Liste gilt für alle, die diesen Server nutzen (auch für !rust tracked in Piscord).
+                {remote.hidden > 0
+                  ? 'Alle Einträge stammen von Teammitgliedern und sind ausgeblendet (Schalter oben).'
+                  : steam
+                    ? 'Für diesen Rust-Server ist noch niemand getrackt, weder von dir noch von deinen Teammitgliedern. Suche oben nach Name, Battlemetrics-ID oder SteamID oder wähle rechts einen Spieler aus der Online-Liste.'
+                    : 'Am Companion-Server ist noch kein Spieler getrackt. Suche oben nach Name oder Battlemetrics-ID.'}
               </div>
             </div>
           ) : (
@@ -1195,6 +1346,7 @@ function RemoteTracker(props: {
                 onSelect={props.setSelected}
                 run={run}
                 remote
+                editable={remote.groupEdit}
               />
             ))
           )}
@@ -1226,7 +1378,9 @@ function RemoteTracker(props: {
                 {remote.address}
               </span>
               <span>Rust-Server</span>
-              <span className="sel">{remote.server ?? '—'}</span>
+              <span className="sel" data-testid="tracker-remote-server">
+                {remote.server ?? '—'}
+              </span>
               <span>Battlemetrics</span>
               <span className="sel" data-testid="tracker-mapped">
                 {state.mapping ? (
@@ -1248,61 +1402,66 @@ function RemoteTracker(props: {
             </div>
             {remote.missing.map((m) => (
               <div className="m warn" key={m} data-testid="tracker-remote-missing">
-                {missingText(m)}
+                {missingText(m, steam)}
               </div>
             ))}
             {remote.truncated ? (
               <div className="m warn">Der Server schickt höchstens 500 Einträge; weitere fehlen hier.</div>
             ) : null}
             <div className="m">
-              Eine Liste für das ganze Team: Änderungen hier gelten auch für !rust tracked in Piscord. Gruppen
-              umbenennen oder entfernen und die Zuordnung des Battlemetrics-Servers gehen nur am Server. Die eigene
-              Liste dieser App bleibt gespeichert und gilt wieder, wenn du den Server in den Einstellungen entfernst.
+              {steam
+                ? 'Die Liste gilt für den aktiven Rust-Server dieser App: deine Einträge und die deiner Teammitglieder, die den Companion-Server nutzen. Was du hier änderst, sehen sie auch. Die eigene Liste dieser App bleibt gespeichert und gilt wieder, wenn du den Server in den Einstellungen entfernst.'
+                : 'Mit Geräte-Token von Hand zeigt die App, was der Rust+-Account des Servers auf dessen aktivem Rust-Server sieht. Online-Liste und Zuordnung des Battlemetrics-Servers gibt es mit Anmeldung per Steam. Die eigene Liste dieser App bleibt gespeichert und gilt wieder, wenn du den Server in den Einstellungen entfernst.'}
             </div>
           </div>
-          <div className="panel" data-testid="tracker-online">
-            <h2>
-              <IconUsersGroup size={16} stroke={1.75} aria-hidden="true" />
-              Getrackte Spieler online
-            </h2>
-            {!loaded ? (
-              remote.problem || remote.noTeam ? (
-                <div className="k">—</div>
+          {steam && loaded ? <Mapping key={state.relayId ?? ''} state={state} run={run} remote={remote} /> : null}
+          {onlineState && loaded ? (
+            <Online state={onlineState} now={now} run={run} />
+          ) : (
+            <div className="panel" data-testid="tracker-online">
+              <h2>
+                <IconUsersGroup size={16} stroke={1.75} aria-hidden="true" />
+                Getrackte Spieler online
+              </h2>
+              {!loaded ? (
+                remote.problem || waiting ? (
+                  <div className="k">—</div>
+                ) : (
+                  <SkelLines rows={3} />
+                )
+              ) : state.online.length === 0 ? (
+                <div className="k">Niemand aus der Liste online.</div>
               ) : (
-                <SkelLines rows={3} />
-              )
-            ) : state.online.length === 0 ? (
-              <div className="k">Niemand aus der Liste online.</div>
-            ) : (
-              <div className="loglist">
-                {state.online.map((p) => (
-                  <div className="line" key={p.id} data-testid="online-player" data-player={p.id}>
-                    <div className="grow sel">
-                      {p.name}{' '}
-                      {p.groups.map((g) => (
-                        <span className="badge bad" key={g}>
-                          {g}
-                        </span>
-                      ))}
+                <div className="loglist">
+                  {state.online.map((p) => (
+                    <div className="line" key={p.id} data-testid="online-player" data-player={p.id}>
+                      <div className="grow sel">
+                        {p.name}{' '}
+                        {p.groups.map((g) => (
+                          <span className="badge bad" key={g}>
+                            {g}
+                          </span>
+                        ))}
+                      </div>
+                      <span className="k">
+                        {p.known ? '' : 'mind. '}
+                        {duration(now - p.since)}
+                      </span>
                     </div>
-                    <span className="k">
-                      {p.known ? '' : 'mind. '}
-                      {duration(now - p.since)}
-                    </span>
-                  </div>
-                ))}
+                  ))}
+                </div>
+              )}
+              <div className="m">
+                Die vollständige Online-Liste zeigt die App mit Anmeldung per Steam (vom Companion-Server).
               </div>
-            )}
-            <div className="m">
-              Die vollständige Online-Liste des Servers zeigt nur der eigene Abruf der App, der mit Companion-Server
-              ruht.
             </div>
-          </div>
+          )}
         </div>
       </div>
       <div className="m foot-note">
         Quelle: Companion-Server (offizielle Battlemetrics-API mit dem Token des Servers, Abruf einmal je Minute rund um
-        die Uhr). Die App holt die Liste einmal je Minute und beim Öffnen dieser Ansicht.
+        die Uhr). Die App holt die Liste einmal je Minute und beim Öffnen dieser Ansicht
+        {steam ? ', die Online-Liste höchstens einmal je Minute, solange die Ansicht offen ist' : ''}.
         {remote.fetchedAt !== null ? ` Zuletzt abgerufen ${STAMP.format(remote.fetchedAt)}.` : ''}
       </div>
     </section>

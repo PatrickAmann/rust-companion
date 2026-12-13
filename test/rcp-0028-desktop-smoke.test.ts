@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionJoin|companionLogin|companionLogout|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|adoptTrackerList|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionJoin|companionLogin|companionLogout|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissTrackerAdopt|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -1744,10 +1744,15 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
         /^Companion-Server · 2 getrackt online · Stand vor \d+ s$/,
       );
       expect(
-        await cdp.eval('[...document.querySelectorAll("[data-testid=tracker-group] h2")].map((h) => h.innerText)'),
+        await cdp.eval(
+          '[...document.querySelectorAll("[data-testid=tracker-group] h2 > span:first-child")].map((h) => h.innerText)',
+        ),
       ).toEqual(['Gruppe „Nachbarn Ost“ 1 von 2 online', 'Gruppe „Clan Süd“ 1 von 1 online']);
-      expect(await count('[data-testid=group-rename]')).toBe(0);
-      expect(await count('[data-testid=group-remove]')).toBe(0);
+      // RCP-0053: Gruppen umbenennen/entfernen geht am Server auch mit Token von Hand; Zuordnung und volle
+      // Online-Liste gibt es nur per Steam
+      expect(await count('[data-testid=group-rename]')).toBe(2);
+      expect(await count('[data-testid=group-remove]')).toBe(2);
+      expect(await cdp.eval('document.querySelector("[data-testid=view-tracker]").dataset.via')).toBe('token');
       expect(await count('[data-testid=tracker-mapping]')).toBe(0);
       expect(await count('[data-testid=online-track]')).toBe(0);
       expect(await count('[data-testid=tracked][data-player="900105"]')).toBe(0);
@@ -1930,18 +1935,15 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor('document.querySelectorAll("[data-testid=companion-device-row]").length === 1', 'widerrufen');
       expect(await text('[data-testid=companion-note]')).toBe('Gerät „Laptop“ am Companion-Server widerrufen.');
 
-      // Tracker: Liste des Servers; aus dem Team entfernt: Erklärung statt Liste, kein Rückfall
+      // Tracker: Liste des aktiven Rust-Servers (RCP-0053); aus dem Team entfernt: nur noch die eigenen Einträge
       await nav('tracker');
       await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 2', 'Liste vom Server');
       expect(await cdp.eval('window.rc.probe("companion", "kicked")')).toBe(true);
-      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-remote-noteam]")', 'kein gemeinsames Team');
-      expect(await count('[data-testid=tracker-group]')).toBe(0);
-      expect(await count('[data-testid=add-input]')).toBe(0);
-      expect(await text('[data-testid=tracker-remote-noteam]')).toContain('nicht mit ihm im selben Team');
-      expect(await text('[data-testid=tracker-sub]')).toContain('kein gemeinsames Team');
-      await cdp.eval('document.querySelector(".content").scrollTop = 0');
-      await shots(cdp, 'companion-tracker-ohne-team');
+      await cdp.eval('window.rc.checkCompanion()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 1', 'nur eigene');
+      expect(await count('[data-testid=tracked-owner]')).toBe(0);
       expect(await cdp.eval('window.rc.probe("companion", "team")')).toBe(true);
+      await cdp.eval('window.rc.checkCompanion()');
       await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 2', 'wieder im Team');
 
       // Abmelden: Gerät am Server widerrufen, Token in der App gelöscht
@@ -1986,6 +1988,155 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const state = db.select().from(rustState).all();
       db.$client.close();
       expect(state.some((r) => r.key.startsWith('desktopServer') || r.value.includes('rc_probe-steam'))).toBe(false);
+    },
+    120_000,
+  );
+
+  // RCP-0053: per Steam angemeldet gilt die Liste des aktiven Rust-Servers, mit Einträgen des Teams (unechter Server)
+  it.skipIf(!!packagedApp)(
+    '[RCP-0053] Liste je Rust-Server: Besitzer, Schalter, Kandidaten, SteamID am Server, Gruppen, Online-Liste, Zuordnung, Übernehmen, Team-Meldung fehlt',
+    async () => {
+      const dataDir = tmp();
+      const { cdp } = await paired(dataDir);
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const nav = (view: string) => click(`nav button[data-view=${view}]`);
+      const top = () => cdp.eval('document.querySelector(".content").scrollTop = 0');
+      const scroll = (sel: string) =>
+        cdp.eval(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ behavior: "instant" })`);
+      const steamTwo = '76561190000000102';
+
+      // eigene Liste der App (für „Lokale Liste übernehmen“), dann per Steam anmelden (Probe: ohne Fenster)
+      expect(await cdp.eval('window.rc.setBmToken("probe-bm-token-0123456789").then((r) => r.ok)')).toBe(true);
+      expect(await cdp.eval('window.rc.assignBmServer("9000001").then((r) => r.ok)')).toBe(true);
+      await new Promise((r) => setTimeout(r, 2100));
+      expect(await cdp.eval('window.rc.trackPlayer("900105", "Eigene").then((r) => r.ok)')).toBe(true);
+      expect(
+        await cdp.eval(
+          'window.rc.companionLogin("https://probe.invalid", "Probe-PC", "probe-beitritt-2026").then((r) => r.ok)',
+        ),
+      ).toBe(true);
+
+      // Liste des aktiven Rust-Servers: Einträge von Dresh (Teammitglied, einer über Piscord) und eigene
+      await nav('tracker');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 2', 'Liste vom Server');
+      expect(await cdp.eval('document.querySelector("[data-testid=view-tracker]").dataset.via')).toBe('steam');
+      expect(await text('[data-testid=tracker-sub]')).toMatch(/^Companion-Server · Liste dieses Rust-Servers/);
+      expect(
+        await cdp.eval('[...document.querySelectorAll("[data-testid=tracked-owner]")].map((b) => b.innerText)'),
+      ).toEqual(['von Dresh <b>Fumble</b>', 'von Dresh <b>Fumble</b>']);
+      expect(await text('[data-testid=tracked][data-player="900101"] [data-testid=tracked-origin]')).toBe(
+        'über Piscord',
+      );
+      expect(await count('[data-testid=tracked][data-player="900103"] [data-testid=tracked-owner]')).toBe(0);
+      expect(await count('[data-testid=tracker-group] b')).toBe(0);
+      expect(await text('[data-testid=tracked][data-player="900101"] [data-testid=tracked-week]')).not.toBe('—');
+      expect(await count('[data-testid=group-rename]')).toBe(2);
+      expect(await text('[data-testid=add-steam-note]')).toContain('geht dabei an den Companion-Server');
+      expect(await cdp.eval('document.querySelector("[data-testid=tracker-show-team]").checked')).toBe(true);
+      // volle Online-Liste vom Server mit „Tracken“, Zuordnung mit Ändern
+      await cdp.waitFor('document.querySelectorAll("[data-testid=online-player]").length === 6', 'Online-Liste');
+      expect(await count('[data-testid=online-track]')).toBe(6);
+      expect(await text('[data-testid=tracker-mapping] [data-testid=tracker-mapped]')).toContain('Solo/Duo');
+      expect(await count('[data-testid=tracker-adopt]')).toBe(1);
+      expect(await count('[data-testid=view-tracker] [data-testid=skeleton]')).toBe(0);
+      await top();
+      await shots(cdp, 'tracker-companion-team');
+
+      // Schalter: nur eigene Einträge, gemerkt
+      await click('[data-testid=tracker-show-team]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 1', 'nur eigene');
+      expect(await text('[data-testid=tracker-hidden]')).toBe('2 ausgeblendet');
+      await click('[data-testid=tracker-show-team]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 2', 'wieder alle');
+
+      // Name mit nur Offline-Treffern: Kandidaten zur Auswahl
+      await typeInto(cdp, '[data-testid=add-input]', 'sprin');
+      await typeInto(cdp, '[data-testid=add-group]', 'Gäste');
+      await click('[data-testid=add-submit]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=add-candidate]").length === 1', 'Kandidat');
+      expect(await text('[data-testid=add-note]')).toContain('Kandidat');
+      // SteamID: der Server löst sie auf, Auswahl
+      await typeInto(cdp, '[data-testid=add-input]', steamTwo);
+      await click('[data-testid=add-submit]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=add-lookup]")?.dataset.via === "steamName"',
+        'Kandidaten zur SteamID',
+      );
+      expect(await text('[data-testid=add-note]')).toContain('Steam-Namen „Hannelore“');
+      await scroll('[data-testid=add-panel]');
+      await shots(cdp, 'tracker-companion-kandidaten');
+      await typeInto(cdp, '[data-testid=add-input]', 'sprin');
+      await click('[data-testid=add-submit]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=add-candidate]").length === 1', 'Kandidat');
+      await click('[data-testid=add-pick]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 3', 'Gäste angelegt');
+      expect(await text('[data-testid=notice]')).toBe('Getrackt: sprinkles (Gruppe Gäste)');
+      // ohne Steam-Schlüssel am Server: klare Erklärung
+      expect(await cdp.eval('window.rc.probe("companion", "noSteamKey")')).toBe(true);
+      await typeInto(cdp, '[data-testid=add-input]', steamTwo);
+      await click('[data-testid=add-submit]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=add-problem]")', 'ohne Schlüssel');
+      expect(await text('[data-testid=add-problem]')).toContain('RC_STEAM_KEY');
+      expect(await cdp.eval('window.rc.probe("companion", "steamKey")')).toBe(true);
+
+      // Gruppe umbenennen und entfernen am Server
+      await click('[data-testid=tracker-group][data-group="gäste"] [data-testid=group-rename]');
+      await typeInto(cdp, '[data-testid=tracker-group][data-group="gäste"] [data-testid=group-name]', 'Besuch');
+      await click('[data-testid=tracker-group][data-group="gäste"] [data-testid=group-rename-save]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-group][data-group=besuch]")', 'umbenannt');
+      expect(await text('[data-testid=notice]')).toBe('Gruppe Gäste heißt jetzt Besuch');
+      await click('[data-testid=tracker-group][data-group=besuch] [data-testid=group-remove]');
+      expect(await text('[data-testid=tracker-group][data-group=besuch]')).toContain('auch die deiner Teammitglieder');
+      await click('[data-testid=tracker-group][data-group=besuch] [data-testid=group-remove-confirm]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 2', 'entfernt');
+
+      // aus der Online-Liste tracken
+      await click('[data-testid=online-player][data-player="900102"] [data-testid=online-track]');
+      await typeInto(cdp, '[data-testid=track-group]', 'Clan Süd');
+      await click('[data-testid=track-submit]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracked][data-player=\\"900102\\"]")', 'getrackt');
+
+      // Zuordnung ändern: Suche am Server, Treffer zuordnen
+      await click('[data-testid=mapping-edit]');
+      await typeInto(cdp, '[data-testid=mapping-input]', 'Trio');
+      await click('[data-testid=mapping-submit]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=mapping-hit]").length === 1', 'Treffer');
+      await scroll('[data-testid=tracker-mapping]');
+      await shots(cdp, 'tracker-companion-zuordnung');
+      await click('[data-testid=mapping-hit] button');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=tracker-mapping] [data-testid=tracker-mapped]")?.innerText.includes("Trio")',
+        'zugeordnet',
+      );
+
+      // lokale Liste übernehmen: nur BM-ID und Gruppe, Ergebnis
+      await click('[data-testid=adopt-run]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=adopt-result]")', 'übernommen');
+      expect(await text('[data-testid=adopt-result]')).toMatch(/^1 übernommen, 0 schon vorhanden, 0 fehlgeschlagen\./);
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-group][data-group=eigene]")', 'Gruppe Eigene');
+      await top();
+      await shots(cdp, 'tracker-companion-uebernommen');
+      await click('[data-testid=adopt-close]');
+      await cdp.waitFor('!document.querySelector("[data-testid=tracker-adopt]")', 'Angebot weg');
+
+      // Team-Meldung gilt am Server nicht: Erklärung statt Liste, kein Rückfall
+      expect(await cdp.eval('window.rc.probe("companion", "expired")')).toBe(true);
+      await cdp.eval('window.rc.checkCompanion()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-remote-waiting]")', 'Team-Meldung fehlt');
+      expect(await count('[data-testid=tracker-group]')).toBe(0);
+      expect(await text('[data-testid=tracker-remote-waiting]')).toContain('keine gültige Team-Meldung');
+      await top();
+      await shots(cdp, 'tracker-companion-team-meldung');
+      expect(await cdp.eval('window.rc.probe("companion", "valid")')).toBe(true);
+      await cdp.eval('window.rc.checkCompanion()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length >= 2', 'Liste wieder da');
+
+      const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(logText).toContain('companion: Lokale Liste übernommen: 1 neu, 0 vorhanden, 0 fehlgeschlagen');
+      expect(logText).not.toContain(steamTwo);
+      expect(logText.split('\n').filter((l) => l.includes('companion:') && /7656\d/.test(l))).toEqual([]);
     },
     120_000,
   );

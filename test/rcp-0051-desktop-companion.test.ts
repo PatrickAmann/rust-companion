@@ -341,6 +341,9 @@ function setup(o: { db?: Db; api?: (address: string, token: string) => Companion
         track: wrap('track', inner.track),
         untrack: wrap('untrack', inner.untrack),
         regroup: wrap('regroup', inner.regroup),
+        // RCP-0053
+        renameGroup: wrap('renameGroup', inner.renameGroup!),
+        removeGroup: wrap('removeGroup', inner.removeGroup!),
       };
     });
   const bm = createFakeBm(() => time.t);
@@ -493,7 +496,9 @@ describe('RCP-0051 D: Companion-Server in der App (`companion.ts`)', () => {
     expect(s.bm.requests()).toBe(bmBefore);
   });
 
-  it('[AK Ändern] Tracken (ID, Name, mehrdeutig, nicht gefunden), Gruppe ändern, Entfernen am Server; Gruppen umbenennen/entfernen gesperrt', async () => {
+  // RCP-0053: mehrdeutige Namen liefern Kandidaten (auch mit Token von Hand), Gruppen umbenennen/entfernen geht
+  // am Server (ohne `relay`); Zuordnung und Serversuche gibt es nur per Steam
+  it('[AK Ändern] Tracken (ID, Name, Kandidaten, nicht gefunden), Gruppe ändern, Entfernen, Gruppen am Server; Zuordnung gesperrt', async () => {
     const s = setup();
     await s.companion.set(ADDRESS, TOKEN);
     await s.settle();
@@ -507,9 +512,16 @@ describe('RCP-0051 D: Companion-Server in der App (`companion.ts`)', () => {
       tracked: true,
       text: 'Getrackt: .psY (Gruppe Allgemein)',
     });
-    expect(await s.view.add!('nox', '')).toEqual({
-      ok: false,
-      text: 'Companion-Server: Mehrdeutig: 1. noxx, 2. noxx_tv',
+    // ein einziger Online-Treffer wird getrackt; nur Offline-Treffer: Kandidaten, getrackt erst die gewählte ID
+    expect(await s.view.add!('sprin', '')).toMatchObject({
+      ok: true,
+      tracked: false,
+      lookup: { via: 'name', candidates: [{ id: FAKE_BM_OFFLINE.id, name: 'sprinkles', online: false }] },
+    });
+    expect(await s.view.pick!('900101', '')).toMatchObject({ ok: false, text: /nicht aus der letzten Suche/ });
+    expect(await s.view.pick!(FAKE_BM_OFFLINE.id, 'Gäste')).toEqual({
+      ok: true,
+      text: 'Getrackt: sprinkles (Gruppe Gäste)',
     });
     expect(await s.view.add!('Niemand da', '')).toEqual({ ok: false, text: 'Companion-Server: Nicht gefunden' });
     expect(await s.view.track('900104', 'Nachbarn Ost')).toEqual({
@@ -525,28 +537,39 @@ describe('RCP-0051 D: Companion-Server in der App (`companion.ts`)', () => {
       ok: false,
       text: 'Der Spieler ist am Companion-Server nicht (mehr) getrackt.',
     });
-    expect(await s.view.renameGroup('nachbarn ost', 'X')).toMatchObject({ ok: false });
-    expect(await s.view.removeGroup('nachbarn ost')).toMatchObject({ ok: false });
-    expect(await s.view.assign('9000002')).toMatchObject({ ok: false });
-    expect(await s.view.search('Probe')).toMatchObject({ ok: false });
+    expect(await s.view.renameGroup('gäste', 'Besuch')).toEqual({ ok: true, text: 'Gruppe Gäste heißt jetzt Besuch' });
+    expect(await s.view.removeGroup('besuch')).toEqual({ ok: true, text: 'Gruppe Besuch entfernt (1 Spieler)' });
+    expect(await s.view.removeGroup('besuch')).toEqual({
+      ok: false,
+      text: 'Diese Gruppe gibt es am Companion-Server nicht (mehr).',
+    });
+    expect(await s.view.assign('9000002')).toMatchObject({ ok: false, text: /Token von Hand/ });
+    expect(await s.view.search('Probe')).toMatchObject({ ok: false, text: /Token von Hand/ });
     await s.settle();
     expect(s.calls.filter((c) => !['info()', 'tracker()'].includes(c))).toEqual([
       'track("900104","Nachbarn ost")',
       'track(".psY","")',
-      'track("nox","")',
+      'track("sprin","")',
+      `track("${FAKE_BM_OFFLINE.id}","Gäste")`,
       'track("Niemand da","")',
       'track("900104","Nachbarn Ost")',
       'regroup("900104","Feinde")',
       'untrack("900104")',
       'untrack("900104")',
+      'renameGroup("gäste","Besuch")',
+      'removeGroup("besuch")',
+      'removeGroup("besuch")',
     ]);
     // ins Log nur die Art der Änderung, keine Namen
     expect(s.logs.filter((l) => l.startsWith('companion: Änderung'))).toEqual([
       'companion: Änderung am Server: tracked',
       'companion: Änderung am Server: tracked',
+      'companion: Änderung am Server: tracked',
       'companion: Änderung am Server: already',
       'companion: Änderung am Server: regrouped',
       'companion: Änderung am Server: untracked',
+      'companion: Änderung am Server: renamed',
+      'companion: Änderung am Server: removed',
     ]);
     expect(s.view.state().groups.map((g) => g.name)).toEqual(['Nachbarn Ost', 'Clan Süd', 'Allgemein']);
   });

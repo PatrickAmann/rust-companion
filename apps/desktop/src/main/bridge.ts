@@ -404,8 +404,24 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
     const isText = (v: unknown): v is string => typeof v === 'string' && v.length <= NAME_INPUT_MAX;
     ipc.handle(
       CHANNELS.tracker,
-      guard((open) => tracker.state(open === true)),
+      guard((open, viewing) => tracker.state(open === true, viewing === true)),
     );
+    // RCP-0053: Schalter und „Lokale Liste übernehmen“ (nur mit Companion-Server; sonst ablehnende Antwort)
+    const { setShowTeam, adopt, dismissAdopt } = tracker;
+    if (setShowTeam && adopt && dismissAdopt) {
+      ipc.handle(
+        CHANNELS.setTrackerShowTeam,
+        guard((value) => (typeof value === 'boolean' ? setShowTeam(value) : BAD_INPUT)),
+      );
+      ipc.handle(
+        CHANNELS.adoptTrackerList,
+        guard(() => adopt()),
+      );
+      ipc.handle(
+        CHANNELS.dismissTrackerAdopt,
+        guard(() => dismissAdopt()),
+      );
+    }
     ipc.handle(
       CHANNELS.trackerHistory,
       guard((playerId) => (isBmId(playerId) ? tracker.history(playerId) : null)),

@@ -471,9 +471,19 @@ export interface DesktopApi {
   openRelease(): Promise<boolean>;
   /**
    * Spieler und Tracker über Battlemetrics (RCP-0041): letzter Stand, ohne eigene Anfrage. `open`: die Ansicht wurde
-   * gerade geöffnet; mit Companion-Server (RCP-0051) fragt die App dann den Server (höchstens alle 10 s).
+   * gerade geöffnet; mit Companion-Server (RCP-0051) fragt die App dann den Server (höchstens alle 10 s). `viewing`:
+   * der Abruf kommt aus der geöffneten Ansicht (RCP-0053: nur dann holt die App die Online-Liste vom Server).
    */
-  tracker(open?: boolean): Promise<TrackerState>;
+  tracker(open?: boolean, viewing?: boolean): Promise<TrackerState>;
+  /**
+   * RCP-0053, nur mit Companion-Server: „Einträge von Teammitgliedern zeigen“ (gemerkt in `rust_state`); wirkt nur
+   * auf die Anzeige der Liste
+   */
+  setTrackerShowTeam(on: boolean): Promise<ActionResult>;
+  /** „Lokale Liste übernehmen“ (RCP-0053): legt die Spieler der eigenen Liste samt Gruppen am Server an */
+  adoptTrackerList(): Promise<ActionResult>;
+  /** Das Angebot „Lokale Liste übernehmen“ nicht mehr zeigen */
+  dismissTrackerAdopt(): Promise<ActionResult>;
   /** Companion-Server (RCP-0051): Adresse und Stand, nie das Token */
   companion(): Promise<CompanionState>;
   /** Prüft Adresse und Geräte-Token mit einer Anfrage und hinterlegt sie; ersetzt einen hinterlegten Server */
@@ -624,6 +634,9 @@ export const CHANNELS = {
   dismissUpdate: 'rc:update-dismiss',
   openRelease: 'rc:update-open',
   tracker: 'rc:tracker',
+  setTrackerShowTeam: 'rc:tracker-team',
+  adoptTrackerList: 'rc:tracker-adopt',
+  dismissTrackerAdopt: 'rc:tracker-adopt-dismiss',
   trackerHistory: 'rc:tracker-history',
   companion: 'rc:companion',
   setCompanion: 'rc:companion-set',
@@ -1254,6 +1267,12 @@ export interface TrackerMember {
   weekMs: number;
   /** SteamID64, die der Nutzer beim Hinzufügen selbst eingegeben hat (RCP-0046); nicht von Battlemetrics, ungeprüft */
   steamId: string | null;
+  /** RCP-0053, nur mit Companion-Server: `self` oder Name des Teammitglieds, dem der Eintrag gehört */
+  owner?: string | null;
+  /** Alle Besitzer (derselbe Spieler von mehreren getrackt), `self` zuerst */
+  owners?: string[];
+  /** Herkunft des ältesten Eintrags: App, Token der Kommandozeile, Liste des Bots aus Piscord (vor RCP-0053) */
+  origin?: 'app' | 'cli' | 'bot' | null;
 }
 
 /** Kandidat einer Suche im Feld „Spieler hinzufügen“ (RCP-0046) */
@@ -1349,10 +1368,54 @@ export interface TrackerRemoteState {
   /** Mehr Einträge, als der Server schickt (über 500) */
   truncated: boolean;
   /**
-   * Der Server gibt die Liste nicht heraus (403 `no_team`, RCP-0052): per Steam angemeldet, aber auf seinem aktiven
-   * Rust-Server nicht im Team mit seinem Rust+-Account. `groups` und `online` sind dann leer.
+   * RCP-0053: `steam`: per Steam angemeldet, die Liste gilt für den aktiven Rust-Server der App (eigene Einträge und
+   * die der Teammitglieder); `token`: Token von Hand, Sicht des Haupt-Accounts am Server
    */
-  noTeam: boolean;
+  via: 'steam' | 'token';
+  /**
+   * Warum es (noch) keine Liste gibt, obwohl der Server erreichbar ist: keine gültige Team-Meldung für diesen
+   * Rust-Server (403 `no_report`) oder kein aktiver Rust-Server in der App. `groups` und `online` sind dann leer.
+   */
+  waiting: string | null;
+  /** Grund aus `waiting` als Kennung: `no_report` oder `no_server`; `null` ohne */
+  waitingCode: 'no_report' | 'no_server' | null;
+  /** „Einträge von Teammitgliedern zeigen“ (Standard an) */
+  showTeam: boolean;
+  /** So viele Einträge von Teammitgliedern blendet der Schalter gerade aus */
+  hidden: number;
+  /** Gruppen umbenennen und entfernen geht am Server */
+  groupEdit: boolean;
+  /** Volle Online-Liste vom Server (nur per Steam angemeldet); `null`: gibt es nicht */
+  players: TrackerRemotePlayers | null;
+  /** Der Server fragt den zugeordneten Battlemetrics-Server gerade regelmäßig ab; `null`: unbekannt */
+  observed: boolean | null;
+  /** „Lokale Liste übernehmen“; `null`: kein Angebot */
+  adopt: TrackerAdoptState | null;
+}
+
+/** Online-Liste des zugeordneten Battlemetrics-Servers laut Companion-Server (RCP-0053) */
+export interface TrackerRemotePlayers {
+  /** Stand des Servers (eigene Uhr); `null`: keine Daten */
+  at: number | null;
+  stale: boolean;
+  reason: string | null;
+  online: TrackerOnline[];
+  total: number;
+  truncated: boolean;
+  /** Letzte Antwort (eigene Uhr); `null`: noch keine */
+  fetchedAt: number | null;
+  problem: string | null;
+}
+
+/** Angebot und Fortschritt von „Lokale Liste übernehmen“ (RCP-0053) */
+export interface TrackerAdoptState {
+  /** Einträge der eigenen Liste der App (Spieler je Gruppe) */
+  entries: number;
+  running: boolean;
+  /** So weit ist die laufende Übernahme */
+  done: number;
+  /** Ergebnis der letzten Übernahme („n übernommen, m schon vorhanden, k fehlgeschlagen“); `null`: noch keine */
+  result: string | null;
 }
 
 /** Was dem Companion-Server fehlt: aktiver Rust-Server, Battlemetrics-Token, Zuordnung des BM-Servers */
@@ -1413,7 +1476,10 @@ export interface CompanionAccountState {
   wrongAccount: boolean;
   /** Eigene Geräte am Server (`null`: noch nicht abgefragt) */
   devices: CompanionDeviceState[] | null;
-  /** Darf dieses Gerät die Trackerliste des Servers lesen (Team-Beziehung zum Bot)? `null`: unbekannt */
+  /**
+   * RCP-0053: Gibt der Server die Liste des aktiven Rust-Servers heraus (`false`: 403 `no_report`, Team-Meldung fehlt)?
+   * `null`: unbekannt
+   */
   trackerAllowed: boolean | null;
   /** „Dein Team am Companion-Server“; `null` bei Token von Hand */
   team: CompanionTeamState | null;

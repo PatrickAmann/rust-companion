@@ -324,6 +324,9 @@ export function createDesktopCore(opts: {
     connected: () => link.connected(),
     // Team-Stände gelten für die Meldung nur aus der bestätigten Verbindung (nie aus einer früheren)
     connection: () => (link.connected() ? confirmed : undefined),
+    // „Lokale Liste übernehmen“ (RCP-0053): nur BM-Spieler-ID und Gruppenname der eigenen Liste
+    local: () =>
+      db.select({ id: bmTracked.bmPlayerId, group: bmTracked.groupName }).from(bmTracked).orderBy(bmTracked.id).all(),
   });
   // Battlemetrics-Modul des Kerns ohne Chat (RCP-0041): eigene Quelle, unabhängig von der Rust+-Verbindung
   const tracker: DesktopTracker = createTracker({
@@ -438,7 +441,8 @@ export function createDesktopCore(opts: {
     wipeAt: (relayId) => wipeOf(relayId)?.wipeAt,
     self: () => account()?.steamId,
     source: () => autoServer.state(),
-    trackable: () => tracker.hasToken(),
+    // per Steam am Companion-Server löst der Server SteamIDs auf (RCP-0053), sonst braucht es den eigenen Token
+    trackable: () => tracker.hasToken() || companion.mode() === 'steam',
     // „Zuweisen …“ (RCP-0050): nur ID und Name der getrackten Spieler, nur mit eingerichtetem Modul
     // mit Companion-Server (RCP-0051) dessen Liste, ohne eigene Anfrage
     tracked: () =>

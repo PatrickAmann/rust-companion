@@ -262,6 +262,13 @@ h1 {
   background: var(--bg-accent);
   color: var(--text-accent);
 }
+/* Besitzer und Herkunft eines Eintrags am Companion-Server (RCP-0053), unter dem Namen */
+.owners {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
 .alertbar {
   display: flex;
   align-items: center;

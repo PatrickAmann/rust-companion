@@ -348,8 +348,8 @@ describe('RCP-0052 D: Anmeldung und Team in der App (`companion.ts`, unechter Se
       'companion: Anmeldung: Beitrittscode verlangt',
       'companion: Anmeldung: Beitrittscode abgelehnt',
       'companion: Per Steam angemeldet',
-      // ohne Team-Stand aus Rust+ keine Meldung, also (noch) keine Freigabe der Trackerliste
-      'companion: Trackerliste nicht freigegeben (kein gemeinsames Team)',
+      // ohne Team-Stand aus Rust+ keine Meldung, also (noch) keine Liste dieses Rust-Servers (RCP-0053: `no_report`)
+      'companion: Trackerliste: keine gültige Team-Meldung für diesen Rust-Server',
     ]);
     // eine zweite Anmeldung erst nach dem Abmelden
     expect(await s.companion.login(ADDRESS, '', '')).toMatchObject({ ok: false, text: /bereits per Steam angemeldet/ });
@@ -465,31 +465,32 @@ describe('RCP-0052 D: Anmeldung und Team in der App (`companion.ts`, unechter Se
     expect(s.companion.state().account!.team!.problem).toMatch(/kein Rust\+-Account gekoppelt/);
   });
 
-  it('[AK D] aus dem Team entfernt: Trackerliste gilt nicht (no_team), kein Rückfall; zurück im Team: wieder da', async () => {
+  // RCP-0053 ersetzt `no_team`: die Liste gilt je Rust-Server; aus dem Team entfernt verschwinden nur die Einträge
+  // des (früheren) Teammitglieds, die eigenen bleiben
+  it('[RCP-0053] aus dem Team entfernt: Einträge des Teammitglieds verschwinden, eigene bleiben; zurück im Team: wieder da', async () => {
     const s = setup();
     s.companion.team(FAKE_COMPANION.relay, s.link.conn, PROBE_TEAM);
     await signedIn(s);
     await s.companion.tick(true);
     await s.settle();
     const local = { token: false } as never;
-    expect(s.companion.trackerState(local, false).remote).toMatchObject({ noTeam: false });
-    expect(s.companion.trackerState(local, false).groups.length).toBeGreaterThan(0);
+    const ids = () =>
+      s.companion
+        .trackerState(local, false)
+        .groups.flatMap((g) => g.members.map((m) => `${m.id}:${m.owner}:${m.origin}`));
+    expect(s.companion.trackerState(local, false).remote).toMatchObject({ via: 'steam', waiting: null });
+    expect(ids()).toEqual(['900101:Dresh <b>Fumble</b>:bot', '900199:Dresh <b>Fumble</b>:app', '900103:self:app']);
     s.server.mode('kicked');
     await s.companion.check();
     await s.settle();
-    const st = s.companion.trackerState(local, false);
-    expect(st.remote).toMatchObject({ noTeam: true, problem: null });
-    expect(st.groups).toEqual([]);
-    expect(st.online).toEqual([]);
-    expect(s.companion.trackedPlayers()).toEqual([]);
-    expect(s.companion.alarmLines(FAKE_COMPANION.relay, T0)).toEqual([]);
-    expect(s.companion.state().account!.trackerAllowed).toBe(false);
+    expect(ids()).toEqual(['900103:self:app']);
+    expect(s.companion.trackedPlayers().map((p) => p.id)).toEqual(['900103']);
+    expect(s.companion.state().account!.trackerAllowed).toBe(true);
     expect(s.companion.state().account!.team!.members.find((m) => m.bot)).toBeUndefined();
     s.server.mode('team');
     await s.companion.check();
     await s.settle();
-    expect(s.companion.trackerState(local, false).remote).toMatchObject({ noTeam: false });
-    expect(s.companion.trackerState(local, false).groups.length).toBeGreaterThan(0);
+    expect(ids()).toHaveLength(3);
   });
 
   it('[AK D] anderes Gerät widerrufen; Abmelden widerruft dieses Gerät und löscht das Token; Token von Hand bleibt wie bisher', async () => {
@@ -587,7 +588,8 @@ describe('RCP-0052 D: Nacharbeit nach Review', () => {
     expect(s.server.reports()).toHaveLength(1);
   });
 
-  it('[Nacharbeit 2] nach `no_team` kommt der letzte Stand nicht zurück: weder bei Ausfall noch nach Neustart', async () => {
+  // RCP-0053 ersetzt `no_team` durch `no_report`: der letzte Stand kommt nicht zurück, die App erklärt und meldet neu
+  it('[RCP-0053] `no_report`: Erklärung statt Liste, letzter Stand verworfen (auch nach Neustart), neue Meldung holt die Liste', async () => {
     const s = setup();
     s.companion.team(FAKE_COMPANION.relay, s.link.conn, PROBE_TEAM);
     await signedIn(s);
@@ -595,8 +597,11 @@ describe('RCP-0052 D: Nacharbeit nach Review', () => {
     await s.settle();
     const local = { token: false } as never;
     expect(s.companion.trackerState(local, false).groups.length).toBeGreaterThan(0);
-    s.server.mode('kicked');
+    // die Meldung gilt am Server nicht mehr, und die App kann gerade nicht melden (keine Verbindung)
+    s.link.connected = false;
+    s.server.mode('expired');
     await s.companion.check();
+    await s.settle();
     const saved = (db = s.db) =>
       JSON.parse(
         db
@@ -604,34 +609,31 @@ describe('RCP-0052 D: Nacharbeit nach Review', () => {
           .from(rustState)
           .all()
           .find((r) => r.key === 'desktopServerCache')!.value,
-      ) as {
-        list: unknown;
-        noTeam: boolean;
-      };
-    expect(saved()).toMatchObject({ list: null, noTeam: true });
-    // nicht erreichbar: weiter keine Liste, weiter die Erklärung
-    s.server.mode('down');
-    await s.companion.check();
-    const down = s.companion.trackerState(local, false);
-    expect(down.groups).toEqual([]);
-    expect(down.remote).toMatchObject({ noTeam: true });
-    expect(down.remote!.problem).toMatch(/nicht erreichbar/);
+      ) as { list: unknown };
+    expect(saved().list).toBeNull();
+    const st = s.companion.trackerState(local, false);
+    expect(st.groups).toEqual([]);
+    expect(st.online).toEqual([]);
+    expect(st.remote).toMatchObject({ waitingCode: 'no_report', problem: null });
+    expect(st.remote!.waiting).toContain('keine gültige Team-Meldung');
+    expect(st.remote!.waiting).toContain('Keine Verbindung zu Rust+');
     expect(s.companion.alarmLines(FAKE_COMPANION.relay, s.time.t)).toEqual([]);
     expect(s.companion.trackedPlayers()).toEqual([]);
-    // Neustart der App (gleiche Datenbank): auch ohne Abruf keine Liste, die Erklärung bleibt
-    s.companion.stop();
+    expect(s.companion.state().account!.trackerAllowed).toBe(false);
+    expect(await s.companion.track('900105', '')).toMatchObject({ ok: false, text: /keine gültige Team-Meldung/ });
+    // Neustart der App (gleiche Datenbank): kein alter Stand
     const again = setup({ db: s.db, time: s.time, server: s.server });
-    const after = again.companion.trackerState(local, false);
-    expect(after.groups).toEqual([]);
-    expect(after.remote).toMatchObject({ noTeam: true });
-    expect(again.companion.trackedPlayers()).toEqual([]);
-    // zurück im Team und erreichbar: die Liste kommt mit dem nächsten erfolgreichen Abruf
-    s.server.mode('ok');
-    s.server.mode('team');
-    await again.companion.check();
-    expect(again.companion.trackerState(local, false).remote).toMatchObject({ noTeam: false });
-    expect(again.companion.trackerState(local, false).groups.length).toBeGreaterThan(0);
-    expect(saved(again.db)).toMatchObject({ noTeam: false });
+    expect(again.companion.trackerState(local, false).groups).toEqual([]);
+    again.companion.stop();
+    // Meldung gilt wieder und die App ist verbunden: sie meldet von selbst (auch ohne Änderung) und holt die Liste
+    const before = s.server.reports().length;
+    s.server.mode('valid');
+    s.link.connected = true;
+    s.companion.team(FAKE_COMPANION.relay, s.link.conn, PROBE_TEAM);
+    await s.settle();
+    expect(s.server.reports().length).toBe(before + 1);
+    expect(s.companion.trackerState(local, false).remote).toMatchObject({ waiting: null, waitingCode: null });
+    expect(s.companion.trackerState(local, false).groups.length).toBeGreaterThan(0);
   });
 
   it('[Nacharbeit 3] Token abgelehnt: in 10 min nur wenige Anfragen an die Wege des Nutzers, „Jetzt abfragen“ versucht erneut', async () => {
