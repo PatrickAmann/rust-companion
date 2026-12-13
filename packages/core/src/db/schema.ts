@@ -99,6 +99,12 @@ export const bmTracked = sqliteTable(
     relayId: text('relay_id').notNull().default(''),
     /** angelegt über: `app` (Gerät eines Nutzers), `cli` (Token der Kommandozeile), `bot` (Liste des Bots vor RCP-0053), `local` (Desktop-App) */
     origin: text('origin').notNull().default('bot'),
+    /**
+     * angelegt am (ms seit Epoche; Nacharbeit RCP-0053): Verlauf und Summen liefert der Server erst ab dem frühesten
+     * sichtbaren Eintrag eines Spielers. 0 = „schon immer“: die Liste des Bots von vor RCP-0053 (und die lokale Liste
+     * der Desktop-App); Zeilen mit Besitzer, die vor der Migration entstanden, tragen deren Zeitpunkt.
+     */
+    createdAt: integer('created_at').notNull().default(0),
   },
   (t) => [
     unique('bm_tracked_owner_relay_player_group_unique').on(t.ownerId, t.relayId, t.bmPlayerId, t.groupKey),
@@ -448,6 +454,11 @@ export const apiUsers = sqliteTable('api_users', {
   lastSeen: integer('last_seen'),
   /** gesperrt seit; `null`: nicht gesperrt */
   blockedAt: integer('blocked_at'),
+  /**
+   * zugelassen durch (Nacharbeit RCP-0053): `code` Beitrittscode, `main` als Haupt-Account des Bots ohne Code,
+   * `revoked` früherer Haupt-Account ohne Code (braucht bei der nächsten Anmeldung den Beitrittscode)
+   */
+  admittedBy: text('admitted_by').notNull().default('code'),
 });
 
 /**

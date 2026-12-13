@@ -517,10 +517,21 @@ describe('RCP-0053 B Zuordnung', () => {
 });
 
 describe('RCP-0053 C Beobachtung', () => {
-  /** n Rust-Server mit je einem Eintrag und eigener Zuordnung */
-  function manyServers(h: Harness, bm: FakeBm, n: number, owner: number) {
+  /**
+   * n Rust-Server mit je einem Eintrag und eigener Zuordnung; je Server ein eigener Nutzer mit gültiger Meldung
+   * (Nacharbeit RCP-0053: nur solche Server werden beobachtet; je Nutzer höchstens 3 Server)
+   */
+  function manyServers(h: Harness, bm: FakeBm, n: number, _owner?: number) {
     for (let i = 0; i < n; i++) {
       const relay = `relay-x-${i}`;
+      const steamId = `765611980001${String(10000 + i).slice(-5)}`;
+      const owner = h.users.admit(steamId).id;
+      h.teams.report(owner, steamId, {
+        relayId: relay,
+        serverName: `Server ${i}`,
+        members: [{ steamId, name: `S${i}` }],
+        leader: null,
+      });
       const bmId = String(9000 + i);
       bm.world(bmId, `Server ${i}`, [{ id: '1001', name: 'Anna', sessionStart: T0 - MIN }]);
       h.db

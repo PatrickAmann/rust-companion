@@ -143,9 +143,10 @@ function boot(o: { noBm?: boolean; noMapping?: boolean; noServer?: boolean } = {
       steamId: STEAM_ID,
       steamName: 'Ich',
       token: RUST_TOKEN,
-      expiresAt: T0 - DAY,
+      // Nacharbeit RCP-0053: nur ein gültig gekoppelter Haupt-Account wird ohne Beitrittscode Nutzer
+      expiresAt: T0 + 30 * DAY,
       push: { secret: 'PUSH-GEHEIM' },
-      status: 'expired',
+      status: 'active',
       linkedAt: T0 - 10 * DAY,
     })
     .run();
@@ -503,6 +504,8 @@ describe('RCP-0051 B: Endpunkte', () => {
     const { bm, time, app, db } = env;
     bm.statuses['1001'] = { id: '1001', name: 'Alpha', online: false, lastSeen: null };
     await app.tracker.track('1001', '');
+    // Nacharbeit RCP-0053: Verlauf erst ab dem frühesten sichtbaren Eintrag; dieser gilt hier als „schon immer“
+    db.update(bmTracked).set({ createdAt: 0 }).run();
     db.insert(bmObserved)
       .values([
         { bmId: BMID, bmPlayerId: '1001', online: true, start: T0 - 3 * DAY, end: T0 - 3 * DAY + 60 * MIN },

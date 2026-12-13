@@ -63,6 +63,10 @@ export interface ApiLimits {
    * dem Battlemetrics-Server. Teure Anfragen an Battlemetrics und Steam.
    */
   searchesPerUser: { burst: number; perSec: number };
+  /** Anfragen an Battlemetrics je Nutzer (Nacharbeit RCP-0053): Tracken per ID, Zuordnen, eigener Abruf */
+  bmPerUser: { burst: number; perSec: number };
+  /** Auflösungen per Steam je Nutzer und Tag (Nacharbeit RCP-0053, Kontingent der Steam Web API) */
+  resolvesPerUserDay: { burst: number; perSec: number };
   /** höchstens so viele Spieler in `GET /servers/<relay>/players` */
   onlineMax: number;
 }
@@ -83,6 +87,8 @@ export const DEFAULT_LIMITS: ApiLimits = {
   teamBodyBytes: 16 * 1024,
   teamReportsPerUser: { burst: 20, perSec: 1 / 30 },
   searchesPerUser: { burst: 10, perSec: 10 / 60 },
+  bmPerUser: { burst: 20, perSec: 20 / 60 },
+  resolvesPerUserDay: { burst: 200, perSec: 200 / 86_400 },
   onlineMax: 500,
 };
 
@@ -186,6 +192,7 @@ const OUTCOME_STATUS: Record<string, number> = {
   ambiguous: 409,
   too_many: 409,
   too_many_servers: 409,
+  stale_team: 409,
   no_server: 409,
   no_mapping: 409,
   no_data: 409,
@@ -216,6 +223,10 @@ export function createApiServer(opts: {
   const writesByToken = buckets(limits.writesPerToken, now);
   const teamByUser = buckets(limits.teamReportsPerUser, now);
   const searches = buckets(limits.searchesPerUser, now);
+  const bmByUser = buckets(limits.bmPerUser, now);
+  const resolvesPerDay = buckets(limits.resolvesPerUserDay, now);
+  /** eigene Abrufe der Online-Liste je Nutzer und Rust-Server (Nacharbeit RCP-0053) */
+  const ownFetch = new Map<string, { at: number; online: Awaited<ReturnType<AppTracker['servers']['fetch']>> }>();
   /** Pause nach HTTP 429 von Steam; Zustand „Schlüssel abgelehnt“ fürs Log (eine Zeile je Wechsel) */
   let steamPausedUntil = 0;
   let steamRejected = false;
@@ -387,7 +398,9 @@ export function createApiServer(opts: {
     const mapping = tracker.servers.mapping(scope.relayId);
     const from = tracker.weekStart();
     const ids = [...new Set(state.groups.flatMap((g) => g.members.map((m) => m.id)))];
-    const summary = mapping ? tracker.summary(ids, mapping.bmId, from) : undefined;
+    // Nacharbeit RCP-0053: Verlauf erst ab dem frühesten sichtbaren Eintrag je Spieler (kein Leck fremden Trackings)
+    const floors = new Map(state.groups.flatMap((g) => g.members.map((m) => [m.id, m.trackedSince] as const)));
+    const summary = mapping ? tracker.summary(ids, mapping.bmId, from, floors) : undefined;
     const t = now();
     let left = limits.trackedMax;
     /** Einträge aller Gruppen (ein Spieler in zwei Gruppen zählt zweimal) */
@@ -452,8 +465,14 @@ export function createApiServer(opts: {
       .groups.flatMap((g) => g.members)
       .find((m) => m.id === id);
     if (!member) throw new HttpError(404, 'not_found', 'nicht getrackt');
+    // Nacharbeit RCP-0053: nie vor dem frühesten sichtbaren Eintrag dieses Spielers
+    from = Math.max(from, member.trackedSince);
     const bm = tracker.servers.mapping(scope.relayId);
-    const found = bm ? tracker.sections(id, bm.bmId, from, limits.sectionsMax) : { sections: [], truncated: false };
+    const raw2 = bm ? tracker.sections(id, bm.bmId, from, limits.sectionsMax) : { sections: [], truncated: false };
+    const found = {
+      truncated: raw2.truncated,
+      sections: raw2.sections.map((x) => (x.start < from ? { ...x, start: from } : x)),
+    };
     return {
       id,
       name: member.name,
@@ -472,25 +491,52 @@ export function createApiServer(opts: {
     if (r.code === 'tracked' || r.code === 'already' || r.code === 'untracked' || r.code === 'regrouped') {
       if (r.code !== 'already')
         log('api', `${device}: ${what} ${r.player?.id ?? '?'}${r.player?.group ? ` (Gruppe ${r.player.group})` : ''}`);
-      return send(res, r.code === 'already' ? 200 : ok, { result: r.code, text: r.text, player: r.player ?? null });
+      return send(res, r.code === 'already' ? 200 : ok, {
+        result: r.code,
+        text: r.text,
+        player: r.player ?? null,
+        ...(r.skipped && { skipped: r.skipped }),
+      });
     }
     if (r.code === 'renamed' || r.code === 'removed') {
       log('api', `${device}: ${what} (${r.group?.players ?? 0} Spieler)`);
-      return send(res, ok, { result: r.code, text: r.text, group: r.group ?? null });
+      return send(res, ok, {
+        result: r.code,
+        text: r.text,
+        group: r.group ?? null,
+        ...(r.skipped && { skipped: r.skipped }),
+      });
     }
     const status = OUTCOME_STATUS[r.code] ?? 500;
     send(
       res,
       status,
-      { error: r.code, text: r.text, ...(r.candidates && { candidates: r.candidates }) },
+      {
+        error: r.code,
+        text: r.text,
+        ...(r.candidates && { candidates: r.candidates }),
+        ...(r.skipped && { skipped: r.skipped }),
+      },
       r.code === 'limited' ? { 'Retry-After': '60' } : {},
     );
   }
 
-  /** Bremse für Suchen (RCP-0053): je Nutzer, Token der Kommandozeile je Token */
+  /** Schlüssel der Grenzen je Nutzer (Nacharbeit RCP-0053): Token der Kommandozeile handeln als Haupt-Account */
+  const userKey = (who: Who) => {
+    if (who.userId !== null) return `u${who.userId}`;
+    const main = tracker.mainUser();
+    return main === undefined ? `t${who.id}` : `u${main}`;
+  };
+  /** Bremse für Suchen (RCP-0053): je Nutzer */
   function searchSlot(who: Who): void {
-    const wait = searches.take(who.userId === null ? `t${who.id}` : `u${who.userId}`);
+    const wait = searches.take(userKey(who));
     if (wait) throw new HttpError(429, 'rate_limited', 'zu viele Suchen', { 'Retry-After': seconds(wait) });
+  }
+  /** Bremse für Anfragen an Battlemetrics (Nacharbeit RCP-0053): Tracken per ID, Zuordnen, eigener Abruf; je Nutzer */
+  function bmSlot(who: Who): void {
+    const wait = bmByUser.take(userKey(who));
+    if (wait)
+      throw new HttpError(429, 'rate_limited', 'zu viele Anfragen an Battlemetrics', { 'Retry-After': seconds(wait) });
   }
 
   /**
@@ -566,6 +612,12 @@ export function createApiServer(opts: {
       );
     }
     searchSlot(who);
+    const dayWait = resolvesPerDay.take(userKey(who));
+    if (dayWait) {
+      throw new HttpError(429, 'rate_limited', 'Tagesgrenze für Auflösungen per Steam erreicht', {
+        'Retry-After': seconds(dayWait),
+      });
+    }
     if (now() < steamPausedUntil) {
       throw new HttpError(503, 'limited', 'Steam: Limit erreicht', {
         'Retry-After': seconds(steamPausedUntil - now()),
@@ -592,12 +644,27 @@ export function createApiServer(opts: {
   }
 
   /** `GET /servers/<relay>/players` (RCP-0053): letzter Abruf, Gruppen der Sicht je Spieler */
-  async function onlinePlayers(scope: BmScope) {
+  async function onlinePlayers(who: Who, scope: BmScope) {
     const mapping = tracker.servers.mapping(scope.relayId);
-    const online = await tracker.servers.online(scope.relayId);
+    const state = tracker.scoped(scope).state();
     const groups = new Map<string, string[]>();
-    for (const g of tracker.scoped(scope).state().groups) {
+    for (const g of state.groups) {
       for (const m of g.members) groups.set(m.id, [...(groups.get(m.id) ?? []), g.name]);
+    }
+    let online;
+    if (ownView(scope)) online = await tracker.servers.online(scope.relayId);
+    else {
+      // Nacharbeit RCP-0053: ohne eigene sichtbare Einträge ein eigener Abruf (höchstens 1 je Minute je Nutzer und
+      // Server): sein Alter sagt nichts darüber, ob andere diesen Server beobachten
+      const key = `${userKey(who)}\u0000${scope.relayId}`;
+      const cached = ownFetch.get(key);
+      if (cached && now() - cached.at < 60_000) online = cached.online;
+      else {
+        bmSlot(who);
+        online = await tracker.servers.fetch(scope.relayId);
+        if (ownFetch.size > 5000) ownFetch.clear();
+        ownFetch.set(key, { at: now(), online });
+      }
     }
     const t = now();
     const players = (online?.players ?? []).slice(0, limits.onlineMax).map((p) => ({
@@ -617,6 +684,12 @@ export function createApiServer(opts: {
       total: online?.players.length ?? 0,
       truncated: (online?.players.length ?? 0) > limits.onlineMax,
     };
+  }
+
+  /** Hat die Sicht eigene oder sichtbare Einträge auf dem Server, oder ist es der aktive Server des Bots? */
+  function ownView(scope: BmScope): boolean {
+    if (tracker.active()?.relayId === scope.relayId) return true;
+    return tracker.scoped(scope).state().groups.length > 0;
   }
 
   /** Bezeichnung des Geräts im Log: Name des Tokens der Kommandozeile, bei Nutzern nur Nummern (RCP-0052) */
@@ -783,6 +856,7 @@ export function createApiServer(opts: {
       const scope = scopeOrFail(who, relay);
       // Namen kosten Suchen bei Battlemetrics (RCP-0053)
       if (!/^\d{1,12}$/.test(ref) && !/battlemetrics\.com\/players\/\d/i.test(ref)) searchSlot(who);
+      else bmSlot(who);
       return changed(res, device, await tracker.scoped(scope).track(ref, group), 201, 'getrackt');
     }
     if (name === 'resolve') return send(res, 200, await resolve(who, await readJson(req)));
@@ -803,7 +877,7 @@ export function createApiServer(opts: {
     }
     if (name === 'bm' || name === 'bmsearch' || name === 'players') {
       const scope = scopeOrFail(who, relayOfPath(id!));
-      if (name === 'players') return send(res, 200, await onlinePlayers(scope));
+      if (name === 'players') return send(res, 200, await onlinePlayers(who, scope));
       if (name === 'bmsearch') {
         const q = (url.searchParams.get('q') ?? scope.serverName ?? '').trim();
         if (!q || q.length > 100) throw new HttpError(400, 'bad_request', '„q“: 1 bis 100 Zeichen');
@@ -817,12 +891,29 @@ export function createApiServer(opts: {
         const m = tracker.servers.mapping(scope.relayId);
         return send(res, 200, {
           server: m ? { id: m.bmId, name: m.name } : null,
-          observed: m !== undefined && tracker.servers.observed().includes(m.bmId),
+          // Nacharbeit RCP-0053: nur aus der eigenen Sicht (eigene oder sichtbare Einträge, aktiver Server des Bots)
+          observed: m !== undefined && ownView(scope) && tracker.servers.observed().includes(m.bmId),
         });
       }
       const body = await readJson(req);
       const ref = field(body, 'id', 200)?.trim();
       if (!ref) throw new HttpError(400, 'bad_request', '„id“ fehlt (BM-Server-ID oder Adresse)');
+      // Nacharbeit RCP-0053: eine bestehende Zuordnung ändert nur, wer mit allen Besitzern von Einträgen auf diesem
+      // Rust-Server frisch im Team ist (für den aktiven Server zählt der Haupt-Account als Besitzer)
+      if (tracker.servers.mapping(scope.relayId)) {
+        const owners = new Set(tracker.servers.owners(scope.relayId));
+        const main = tracker.mainUser();
+        if (main !== undefined && tracker.active()?.relayId === scope.relayId) owners.add(main);
+        const allowed = scope.writable ?? [scope.owner];
+        if ([...owners].some((o) => !allowed.includes(o))) {
+          throw new HttpError(
+            403,
+            'mapping_locked',
+            'Die Zuordnung ändern nur Nutzer, die mit allen anderen Trackern dieses Servers im Team sind; sonst der Betreiber',
+          );
+        }
+      }
+      bmSlot(who);
       const r = await tracker.servers.setMapping(scope.relayId, ref);
       if (r.code !== 'mapped') {
         const status = r.code === 'bad_request' ? 400 : (OUTCOME_STATUS[r.code] ?? 500);

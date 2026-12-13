@@ -3,7 +3,7 @@
 // SteamIDs stehen nie im Log; die Kommandozeile zeigt sie dem Betreiber auf dem Host.
 import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
-import { apiTokens, apiUsers } from '@rust-companion/core/db/schema.js';
+import { apiTeamReports, apiTokens, apiUsers, bmTracked, servers } from '@rust-companion/core/db/schema.js';
 import { withDataDb } from './tokens.js';
 
 /** SteamID64 eines Einzel-Accounts */
@@ -33,7 +33,8 @@ export interface UserStore {
   block(steamId: string): { devices: number } | undefined;
   /** Hebt die Sperre auf (widerrufene Geräte bleiben widerrufen); `false` ohne gesperrten Nutzer */
   unblock(steamId: string): boolean;
-  list(): (UserRow & { devices: DeviceInfo[] })[];
+  /** mit Geräten und den Rust-Servern, auf denen der Nutzer Einträge hat (Nacharbeit RCP-0053) */
+  list(): (UserRow & { devices: DeviceInfo[]; trackers: { server: string; entries: number }[] })[];
 }
 
 export function createUserStore(db: Db, now: () => number = Date.now): UserStore {
@@ -49,6 +50,25 @@ export function createUserStore(db: Db, now: () => number = Date.now): UserStore
       .where(and(eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)))
       .orderBy(asc(apiTokens.id))
       .all();
+  /** Rust-Server mit Einträgen des Nutzers; Name aus seiner Meldung oder der Serverliste des Bots */
+  const trackersOf = (userId: number) => {
+    const counts = new Map<string, number>();
+    for (const r of db
+      .select({ relayId: bmTracked.relayId })
+      .from(bmTracked)
+      .where(eq(bmTracked.ownerId, userId))
+      .all())
+      counts.set(r.relayId, (counts.get(r.relayId) ?? 0) + 1);
+    return [...counts].map(([relayId, entries]) => {
+      const report = db
+        .select({ name: apiTeamReports.serverName })
+        .from(apiTeamReports)
+        .where(and(eq(apiTeamReports.userId, userId), eq(apiTeamReports.relayId, relayId)))
+        .get();
+      const known = db.select({ name: servers.name }).from(servers).where(eq(servers.relayId, relayId)).get();
+      return { server: report?.name ?? known?.name ?? 'unbekannter Server', entries };
+    });
+  };
   const bySteamId = (steamId: string) => db.select().from(apiUsers).where(eq(apiUsers.steamId, steamId)).get();
 
   return {
@@ -57,6 +77,11 @@ export function createUserStore(db: Db, now: () => number = Date.now): UserStore
     admit(steamId) {
       const t = now();
       db.insert(apiUsers).values({ steamId, admittedAt: t, lastSeen: t }).onConflictDoNothing().run();
+      // Nacharbeit RCP-0053: ein früherer Haupt-Account (`revoked`) ist jetzt mit Beitrittscode zugelassen
+      db.update(apiUsers)
+        .set({ admittedBy: 'code', admittedAt: t })
+        .where(and(eq(apiUsers.steamId, steamId), eq(apiUsers.admittedBy, 'revoked')))
+        .run();
       return bySteamId(steamId)!;
     },
     seen(id) {
@@ -100,7 +125,7 @@ export function createUserStore(db: Db, now: () => number = Date.now): UserStore
         .from(apiUsers)
         .orderBy(asc(apiUsers.id))
         .all()
-        .map((u) => ({ ...u, devices: devices(u.id) }));
+        .map((u) => ({ ...u, devices: devices(u.id), trackers: trackersOf(u.id) }));
     },
   };
 }
@@ -131,9 +156,11 @@ export function runUserCli(
       err('keine Nutzer');
       return 0;
     }
-    out(['SteamID', 'zugelassen', 'zuletzt gesehen', 'Status', 'Geräte'].join('\t'));
+    out(['SteamID', 'zugelassen', 'zuletzt gesehen', 'Status', 'Geräte', 'Tracker'].join('\t'));
     for (const u of rows) {
-      const status = u.blockedAt === null ? 'aktiv' : `gesperrt ${iso(u.blockedAt)}`;
+      const via = u.admittedBy === 'main' ? ' (Haupt-Account)' : u.admittedBy === 'revoked' ? ' (Code nötig)' : '';
+      const status = (u.blockedAt === null ? 'aktiv' : `gesperrt ${iso(u.blockedAt)}`) + via;
+      const trackers = u.trackers.map((t) => `${cell(t.server)}: ${t.entries}`).join(', ') || '-';
       const names = u.devices.map((d) => cell(d.name)).join(', ');
       out(
         [
@@ -142,6 +169,7 @@ export function runUserCli(
           iso(u.lastSeen),
           status,
           `${u.devices.length}${names ? ` (${names})` : ''}`,
+          trackers,
         ].join('\t'),
       );
     }
@@ -158,7 +186,9 @@ export function runUserCli(
         err('Kein Nutzer mit dieser SteamID');
         return 1;
       }
-      err(`Nutzer gesperrt, ${r.devices} Gerät(e) widerrufen`);
+      err(
+        `Nutzer gesperrt, ${r.devices} Gerät(e) widerrufen; seine Einträge zählen nicht mehr für die Beobachtung und sind für andere unsichtbar`,
+      );
       return 0;
     }
     if (!store.unblock(steamId)) {

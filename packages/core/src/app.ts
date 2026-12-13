@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { CHANNEL_ROLES, channelByName, isChannelRole, type ChannelRole } from './channels.js';
 import type { Card, ChatMessage, ChatPort } from './chat.js';
 import type { Db } from './db/index.js';
@@ -9,6 +9,7 @@ import { helpCards, helpText } from './help.js';
 import type { Battlemetrics } from './battlemetrics/ports.js';
 import {
   BM_ENTRIES_MAX,
+  BM_USER_SERVERS_MAX,
   createBm,
   type BmScope,
   type BmScoped,
@@ -17,7 +18,7 @@ import {
   type BmTrackOutcome,
 } from './bm.js';
 import { CONFIRM_MS, createBmHistory, weekStart, type BmSection, type BmSummary } from './bmhistory.js';
-import { apiUsers, bmTracked, channelRoles, accounts, serverPlayers } from './db/schema.js';
+import { apiTokens, apiUsers, bmTracked, channelRoles, accounts, serverPlayers } from './db/schema.js';
 import { createInfo } from './info.js';
 import { createPlayers } from './players.js';
 import { createLog } from './log.js';
@@ -69,7 +70,13 @@ export interface AppOptions {
    * (RCP-0052/0053, `Teams.teammates` des Bots; nur solche mit eigenem Nutzer). Ohne: niemand (jeder sieht nur seine
    * eigenen Einträge).
    */
-  teammates?: (userId: number, relayId: string) => { userId: number; name: string }[];
+  teammates?: (userId: number, relayId: string, opts?: { fresh?: boolean }) => { userId: number; name: string }[];
+  /**
+   * Nacharbeit RCP-0053: hat dieser Nutzer gerade eine gültige Team-Meldung für den Rust-Server (und ist nicht
+   * gesperrt)? Nur dann zählen seine Einträge für die Beobachtung. Ohne: immer. Der Haupt-Account auf dem aktiven
+   * Server zählt immer.
+   */
+  ownerValid?: (userId: number, relayId: string) => boolean;
   /**
    * Läuft die API des Companion-Servers (RCP-0053)? Ohne sie lässt sich nichts tracken: `!rust tracked` sagt das, wenn
    * es keine Einträge gibt. Standard: aus.
@@ -99,7 +106,7 @@ export interface AppTracker {
   /** Abschnitte eines Spielers auf einem Battlemetrics-Server (RCP-0053) */
   sections(playerId: string, bmId: string, from: number, max: number): { sections: BmSection[]; truncated: boolean };
   /** Letzter Login und Online-Zeit seit `from` je Spieler aus dem Verlauf (RCP-0053) */
-  summary(ids: string[], bmId: string, from: number): Map<string, BmSummary>;
+  summary(ids: string[], bmId: string, from: number, floors?: Map<string, number>): Map<string, BmSummary>;
   /** Beginn der laufenden Woche (Montag 0 Uhr in der Zeitzone der App) */
   weekStart(): number;
   /** Zuordnung des aktiven Servers zu einem Battlemetrics-Server */
@@ -266,20 +273,47 @@ export function createApp(opts: AppOptions): App {
 
   /** Liste des Bots von vor RCP-0053 noch nicht übernommen (einmal je Lauf, sobald Haupt-Account und Server bekannt) */
   let legacy = true;
+  /**
+   * Nutzer des Haupt-Accounts (RCP-0053). Nacharbeit: Zulassung ohne Beitrittscode (`admitted_by = 'main'`) und
+   * Übernahme der alten Liste nur bei gültiger Kopplung; ein früherer Haupt-Account ohne Beitrittscode verliert die
+   * Zulassung (`revoked`, Geräte widerrufen), sobald ein anderer gültiger Haupt-Account gilt. Ist keine Kopplung
+   * gültig, zeigt Piscord weiter die Liste des zuletzt zugelassenen Haupt-Accounts (bestehende Zeile), ohne neue
+   * Zulassung: eine abgelaufene Kopplung soll die Liste nicht verschwinden lassen.
+   */
   function mainUser(): { id: number; relayId: string; serverName: string } | undefined {
     const main = mainSteamId(db, now());
     const server = servers.active();
     if (!main || !server || server.relayId !== main.relayId) return undefined;
-    db.insert(apiUsers)
-      .values({ steamId: main.steamId, admittedAt: now(), lastSeen: null })
-      .onConflictDoNothing()
-      .run();
+    if (main.valid) {
+      db.insert(apiUsers)
+        .values({ steamId: main.steamId, admittedAt: now(), lastSeen: null, admittedBy: 'main' })
+        .onConflictDoNothing()
+        .run();
+      db.update(apiUsers)
+        .set({ admittedBy: 'main' })
+        .where(and(eq(apiUsers.steamId, main.steamId), eq(apiUsers.admittedBy, 'revoked')))
+        .run();
+      const former = db
+        .select()
+        .from(apiUsers)
+        .where(and(eq(apiUsers.admittedBy, 'main'), ne(apiUsers.steamId, main.steamId)))
+        .all();
+      for (const f of former) {
+        db.update(apiUsers).set({ admittedBy: 'revoked' }).where(eq(apiUsers.id, f.id)).run();
+        db.update(apiTokens)
+          .set({ revokedAt: now() })
+          .where(and(eq(apiTokens.userId, f.id), isNull(apiTokens.revokedAt)))
+          .run();
+        log('bm', `Nutzer #${f.id}: Zulassung als Haupt-Account zurückgenommen, Geräte widerrufen`);
+      }
+    }
     const user = db.select().from(apiUsers).where(eq(apiUsers.steamId, main.steamId)).get();
     if (!user) return undefined;
-    if (legacy) {
+    if (legacy && main.valid) {
       legacy = false;
       // Einträge ohne Besitzer gehen auf den Haupt-Account und den aktiven Server über; gleiche Einträge, die er
-      // dort schon hat, ersetzen sie (Konflikt mit dem eindeutigen Schlüssel)
+      // dort schon hat, ersetzen sie (Konflikt mit dem eindeutigen Schlüssel). `created_at` bleibt 0 (schon immer):
+      // der Verlauf dieser Liste entstand für sie
       const moved = db.run(
         sql`update or ignore bm_tracked set owner_id = ${user.id}, relay_id = ${main.relayId} where owner_id = 0 and relay_id = ''`,
       );
@@ -294,6 +328,8 @@ export function createApp(opts: AppOptions): App {
   function scopeOf(userId: number, relayId: string, o: { origin: string; serverName?: string }): BmScope {
     const mates = opts.teammates?.(userId, relayId).filter((m) => m.userId !== userId) ?? [];
     const names = new Map(mates.map((m) => [m.userId, m.name]));
+    // Nacharbeit RCP-0053: fremde Einträge ändern nur bei frischer Beziehung (höchstens 24 h)
+    const fresh = opts.teammates?.(userId, relayId, { fresh: true }).map((m) => m.userId) ?? [];
     return {
       relayId,
       owners: [userId, ...names.keys()],
@@ -302,6 +338,8 @@ export function createApp(opts: AppOptions): App {
       ...(o.serverName !== undefined && { serverName: o.serverName }),
       ownerName: (id) => (id === userId ? undefined : (names.get(id) ?? undefined)),
       max: BM_ENTRIES_MAX,
+      maxServers: BM_USER_SERVERS_MAX,
+      writable: [userId, ...fresh.filter((id) => names.has(id))],
     };
   }
   function mainScope(origin: string): BmScope | undefined {
@@ -322,6 +360,11 @@ export function createApp(opts: AppOptions): App {
     // RCP-0053: Piscord zeigt die Sicht des Haupt-Accounts; beobachtet werden alle Server mit Einträgen
     scope: () => mainScope('bot'),
     servers: 'all',
+    ownerValid: (ownerId, relayId) => {
+      const main = mainUser();
+      if (main && main.id === ownerId && main.relayId === relayId) return true;
+      return opts.ownerValid ? opts.ownerValid(ownerId, relayId) : true;
+    },
     onSnapshot: (s) => {
       try {
         history?.record(s);
@@ -352,7 +395,7 @@ export function createApp(opts: AppOptions): App {
     servers: battlemetrics.servers,
     sections: (playerId, bmId, from, max) =>
       history ? history.sections(playerId, bmId, from, max) : { sections: [], truncated: false },
-    summary: (ids, bmId, from) => (history ? history.summary(ids, bmId, from) : new Map()),
+    summary: (ids, bmId, from, floors) => (history ? history.summary(ids, bmId, from, floors) : new Map()),
     weekStart: () => weekStart(now(), timeZone),
     mapping: () => battlemetrics.mapping(),
     state: () => battlemetrics.trackedState(),

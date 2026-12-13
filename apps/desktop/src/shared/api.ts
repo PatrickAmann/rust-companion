@@ -1416,6 +1416,8 @@ export interface TrackerAdoptState {
   done: number;
   /** Ergebnis der letzten Übernahme („n übernommen, m schon vorhanden, k fehlgeschlagen“); `null`: noch keine */
   result: string | null;
+  /** Rust-Server, für den die Einträge angelegt werden (aktiver Server der App; Nacharbeit RCP-0053); `null`: keiner */
+  target: string | null;
 }
 
 /** Was dem Companion-Server fehlt: aktiver Rust-Server, Battlemetrics-Token, Zuordnung des BM-Servers */

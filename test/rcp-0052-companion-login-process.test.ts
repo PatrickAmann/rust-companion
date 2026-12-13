@@ -163,7 +163,7 @@ describe('RCP-0052 A: Kommandozeile user', () => {
     const list = cli(['user', 'list'], env);
     expect(list.code).toBe(0);
     expect(list.out).toBe(
-      'SteamID\tzugelassen\tzuletzt gesehen\tStatus\tGeräte\n76561198000000001\t2026-12-13T10:00:00Z\t-\taktiv\t0\n',
+      'SteamID\tzugelassen\tzuletzt gesehen\tStatus\tGeräte\tTracker\n76561198000000001\t2026-12-13T10:00:00Z\t-\taktiv\t0\t-\n',
     );
     expect(cli(['user', 'block', '76561198000000001'], env).code).toBe(0);
     expect(cli(['user', 'list'], env).out).toMatch(/gesperrt 20\d\d-/);

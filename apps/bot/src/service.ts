@@ -68,6 +68,11 @@ const chat: ChatPort = config.piscordUrl
   : new NullChat();
 /** Teams (RCP-0052) für die Sichtbarkeit der Trackerliste; erst nach `createApp` angelegt (braucht `app.team`) */
 let teams: Teams | undefined;
+/** Gültige eigene Meldung eines nicht gesperrten Nutzers (Nacharbeit RCP-0053) */
+function ownerValid(userId: number, relayId: string): boolean {
+  if (!teams) return true;
+  return teams.own(userId, relayId)?.valid === true && teams.active(userId);
+}
 const app = createApp({
   chat,
   db,
@@ -81,11 +86,13 @@ const app = createApp({
   // ohne Piscord: kein Modul sendet oder fasst gemerkte Nachrichten an (gemerkte Zuordnungen bleiben)
   withoutChat: !withChat,
   // RCP-0053: Einträge der Teammitglieder (nur mit Anmeldung per Steam gibt es Teams)
-  teammates: (userId, relayId) =>
-    (teams?.teammates(userId, relayId) ?? []).flatMap((m) =>
+  teammates: (userId, relayId, o) =>
+    (teams?.teammates(userId, relayId, o) ?? []).flatMap((m) =>
       m.userId === null ? [] : [{ userId: m.userId, name: m.name }],
     ),
   trackerApi: config.apiListen !== undefined,
+  // Nacharbeit RCP-0053: beobachtet werden nur Server, zu denen ein Besitzer von Einträgen gültig meldet
+  ...(config.apiListen && config.login && { ownerValid: (userId, relayId) => ownerValid(userId, relayId) }),
 });
 const tickTimer = setInterval(() => {
   app.tick().catch((e: unknown) => log('app', `Prüfung der Kopplungen fehlgeschlagen: ${String(e)}`));

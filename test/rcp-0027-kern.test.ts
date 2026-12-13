@@ -84,6 +84,7 @@ describe('RCP-0027 Kern ohne Piscord und ohne Zeichenbibliothek', () => {
     // RCP-0052: Anmeldung per Steam, Rückfrage bei Steam, Team-Beziehung und Nutzer des Companion-Servers auch
     expect(files).toEqual([
       'api.ts',
+      'bmcli.ts',
       'config.ts',
       'login.ts',
       'main.ts',

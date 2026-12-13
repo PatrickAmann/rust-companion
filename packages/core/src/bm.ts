@@ -32,6 +32,8 @@ const NOT_CONFIGURED = 'Battlemetrics ist nicht eingerichtet';
 export const BM_POLL_MS = 60_000;
 /** höchstens so viele beobachtete Battlemetrics-Server (RCP-0053) */
 export const BM_SERVERS_MAX = 30;
+/** höchstens so viele Rust-Server mit eigenen Einträgen je Nutzer (Nacharbeit RCP-0053) */
+export const BM_USER_SERVERS_MAX = 3;
 /** höchstens so viele Einträge je Besitzer und Rust-Server (RCP-0053) */
 export const BM_ENTRIES_MAX = 200;
 /** höchstens so viele Kandidaten bei einer Namenssuche (RCP-0053) */
@@ -98,6 +100,13 @@ export interface BmScope {
   ownerName?: (ownerId: number) => string | undefined;
   /** Grenze für Einträge des Besitzers auf diesem Server; ohne: keine */
   max?: number;
+  /**
+   * Besitzer, deren Einträge der Nutzer ändern und entfernen darf (Nacharbeit RCP-0053: er selbst und Teammitglieder
+   * mit frischer Beziehung, höchstens 24 h); ohne Angabe: alle sichtbaren. Andere bleiben unberührt (`skipped`).
+   */
+  writable?: number[];
+  /** Grenze für Rust-Server mit eigenen Einträgen je Besitzer (Nacharbeit RCP-0053); ohne: keine */
+  maxServers?: number;
 }
 
 /** Einträge ohne Besitzer und ohne Server: lokale Liste der Desktop-App */
@@ -120,6 +129,8 @@ export interface BmTrackedMember {
   owners: number[];
   /** Herkunft des ältesten Eintrags (RCP-0053) */
   origin: string;
+  /** frühester Zeitpunkt, seit dem einer der sichtbaren Einträge besteht (0 = schon immer; Nacharbeit RCP-0053) */
+  trackedSince: number;
 }
 
 /** Trackerliste in der Reihenfolge von `!rust tracked` samt Stand des letzten Abrufs (RCP-0051) */
@@ -159,6 +170,7 @@ export interface BmTrackOutcome {
     | 'bm_error'
     | 'too_many'
     | 'too_many_servers'
+    | 'stale_team'
     | 'off';
   text: string;
   /** betroffener Spieler: BM-Spieler-ID, Name, Gruppe (bei `tracked`, `already`, `regrouped`, `untracked`) */
@@ -167,6 +179,11 @@ export interface BmTrackOutcome {
   candidates?: BmCandidate[];
   /** betroffene Gruppe (RCP-0053, `renamed`, `removed`) und Zahl der Spieler */
   group?: { key: string; name: string; players: number };
+  /**
+   * Nacharbeit RCP-0053: fremde Einträge, die unberührt blieben, weil die Beziehung zu ihrem Besitzer nicht frisch ist
+   * (Zahl der Einträge und Namen der Besitzer)
+   */
+  skipped?: { entries: number; owners: string[] };
 }
 
 /** Online-Liste eines Rust-Servers (RCP-0053, API) */
@@ -209,6 +226,13 @@ export interface BmServers {
   online(relayId: string): Promise<BmOnline | undefined>;
   /** Letzter Abruf des zugeordneten Servers ohne Anfrage */
   last(relayId: string): BmOnline | undefined;
+  /**
+   * Fragt den zugeordneten Server jetzt ab (Nacharbeit RCP-0053: Online-Liste für Nutzer ohne eigene Einträge dort, mit
+   * eigener Grenze im Aufrufer); in einer Pause nichts
+   */
+  fetch(relayId: string): Promise<BmOnline | undefined>;
+  /** Besitzer von Einträgen auf diesem Rust-Server (Nacharbeit RCP-0053, Sperre der Zuordnung) */
+  owners(relayId: string): number[];
   /** Grund ohne Online-Liste */
   reason(relayId: string): string;
   /** beobachtete Battlemetrics-Server (IDs) */
@@ -325,6 +349,11 @@ export function createBm(opts: {
    * Battlemetrics-Server, denen Rust-Server mit Einträgen zugeordnet sind, über `tick`.
    */
   servers?: 'active' | 'all';
+  /**
+   * Nacharbeit RCP-0053 (`servers: 'all'`): hat dieser Besitzer gerade eine gültige Team-Meldung für den Rust-Server?
+   * Nur dann zählen seine Einträge für die Beobachtung. Ohne Angabe: immer.
+   */
+  ownerValid?: (ownerId: number, relayId: string) => boolean;
 }): BmModule {
   const { db, bm, chat, active, isStaff, channelFor, formatDuration, now, log } = opts;
   const multi = opts.servers === 'all';
@@ -370,12 +399,41 @@ export function createBm(opts: {
       if (!seen.owners.includes(r.ownerId)) seen.owners.push(r.ownerId);
       seen.rows.push(r.id);
       if (r.lastSeen !== null && (seen.lastSeen === null || r.lastSeen > seen.lastSeen)) seen.lastSeen = r.lastSeen;
+      seen.createdAt = Math.min(seen.createdAt, r.createdAt);
     }
     const list = [...merged.values()];
     const order: string[] = [];
     for (const r of list) if (!order.includes(r.groupKey)) order.push(r.groupKey);
     return list.sort((a, b) => order.indexOf(a.groupKey) - order.indexOf(b.groupKey) || a.id - b.id);
   }
+
+  /**
+   * Teilt Zeilen in solche, die die Sicht ändern darf, und fremde ohne frische Beziehung (Nacharbeit RCP-0053);
+   * `skipped` nennt Zahl und Besitzer der unberührten
+   */
+  function splitWritable(
+    scope: BmScope | undefined,
+    ids: number[],
+  ): { ids: number[]; skipped?: { entries: number; owners: string[] } } {
+    if (!scope?.writable || ids.length === 0) return { ids };
+    const rows = db.select().from(bmTracked).where(inArray(bmTracked.id, ids)).all();
+    const ok = rows.filter((r) => scope.writable!.includes(r.ownerId)).map((r) => r.id);
+    const rest = rows.filter((r) => !scope.writable!.includes(r.ownerId));
+    if (rest.length === 0) return { ids: ok };
+    const owners = [...new Set(rest.map((r) => scope.ownerName?.(r.ownerId) ?? 'Teammitglied'))];
+    return { ids: ok, skipped: { entries: rest.length, owners } };
+  }
+
+  /** Antwort, wenn nur fremde Einträge ohne frische Beziehung betroffen wären */
+  const staleTeam = (skipped: { entries: number; owners: string[] }): BmTrackOutcome => ({
+    code: 'stale_team',
+    text: `nicht geändert: gehört ${skipped.owners.join(', ')}; dessen App war seit über einem Tag nicht am Server`,
+    skipped,
+  });
+  const skippedNote = (skipped?: { entries: number; owners: string[] }) =>
+    skipped
+      ? `; unberührt: ${skipped.entries} ${skipped.entries === 1 ? 'Eintrag gehört' : 'Einträge gehören'} ${skipped.owners.join(', ')}, dessen App war seit über einem Tag nicht am Server`
+      : '';
 
   /** Kennzeichen für Einträge, die nur Teammitgliedern gehören (Piscord, RCP-0053); eigene ohne */
   function ownerMark(scope: BmScope | undefined, rs: Entry[]): string {
@@ -631,13 +689,19 @@ export function createBm(opts: {
     if (server) relays.push(server.relayId);
     if (multi) {
       const rows = db
-        .select({ relayId: bmTracked.relayId, first: sql<number>`min(${bmTracked.id})` })
+        .select({
+          relayId: bmTracked.relayId,
+          ownerId: bmTracked.ownerId,
+          first: sql<number>`min(${bmTracked.id})`,
+        })
         .from(bmTracked)
         .where(ne(bmTracked.relayId, ''))
-        .groupBy(bmTracked.relayId)
+        .groupBy(bmTracked.relayId, bmTracked.ownerId)
         .all()
         .sort((a, b) => a.first - b.first);
-      for (const r of rows) relays.push(r.relayId);
+      // Nacharbeit RCP-0053: nur Rust-Server, zu denen ein Besitzer von Einträgen gerade eine gültige Meldung hat
+      const valid = opts.ownerValid ?? (() => true);
+      for (const r of rows) if (!relays.includes(r.relayId) && valid(r.ownerId, r.relayId)) relays.push(r.relayId);
     }
     const ids: string[] = [];
     for (const relayId of relays) {
@@ -863,6 +927,33 @@ export function createBm(opts: {
       if (scope.max !== undefined && ownCount(scope) >= scope.max) {
         return { code: 'too_many', text: `höchstens ${scope.max} Einträge je Nutzer und Rust-Server` };
       }
+      if (scope.maxServers !== undefined) {
+        const relays = db
+          .selectDistinct({ relayId: bmTracked.relayId })
+          .from(bmTracked)
+          .where(eq(bmTracked.ownerId, scope.owner))
+          .all()
+          .map((r) => r.relayId);
+        if (!relays.includes(scope.relayId) && relays.length >= scope.maxServers) {
+          return {
+            code: 'too_many_servers',
+            text: `Du trackst schon auf ${scope.maxServers} Rust-Servern; entferne erst die Einträge eines anderen Servers`,
+          };
+        }
+      }
+      // schon sichtbar: ohne Anfrage bei Battlemetrics (Nacharbeit RCP-0053)
+      const id = parseBmPlayerRef(ref);
+      if (id) {
+        const { groupKey, groupName } = groupFor(scope, group);
+        const seen = entries(scope).find((r) => r.bmPlayerId === id && r.groupKey === groupKey);
+        if (seen) {
+          return {
+            code: 'already',
+            text: `schon getrackt: ${seen.name} (${groupName})`,
+            player: { id, name: seen.name, group: groupName },
+          };
+        }
+      }
     }
     let target: { id: string; name: string; lastSeen: number | null };
     if (!numbersAreIds && /^\d+$/.test(ref) && Number(ref) < MAX_LIST_NUMBER) {
@@ -911,6 +1002,7 @@ export function createBm(opts: {
         ownerId: scope.owner,
         relayId: scope.relayId,
         origin: scope.origin,
+        createdAt: now(),
       })
       .onConflictDoNothing()
       .run();
@@ -932,9 +1024,12 @@ export function createBm(opts: {
 
   function untrackRows(scope: BmScope | undefined, playerId: string): BmTrackOutcome {
     if (!bm) return { code: 'off', text: NOT_CONFIGURED };
-    const ids = entries(scope)
+    const all = entries(scope)
       .filter((r) => r.bmPlayerId === playerId)
       .flatMap((r) => r.rows);
+    if (all.length === 0) return { code: 'not_found', text: 'nicht gefunden' };
+    const { ids, skipped } = splitWritable(scope, all);
+    if (ids.length === 0) return staleTeam(skipped!);
     const removed =
       ids.length === 0
         ? []
@@ -946,16 +1041,24 @@ export function createBm(opts: {
             .sort((a, b) => a.id - b.id);
     if (removed.length === 0) return { code: 'not_found', text: 'nicht gefunden' };
     const name = removed[0]!.name;
-    return { code: 'untracked', text: `nicht mehr getrackt: ${name}`, player: { id: playerId, name } };
+    return {
+      code: 'untracked',
+      text: `nicht mehr getrackt: ${name}${skippedNote(skipped)}`,
+      player: { id: playerId, name },
+      ...(skipped && { skipped }),
+    };
   }
 
   function regroupRows(scope: BmScope | undefined, playerId: string, group: string): BmTrackOutcome {
     if (!bm) return { code: 'off', text: NOT_CONFIGURED };
-    const ids = new Set(
-      entries(scope)
-        .filter((r) => r.bmPlayerId === playerId)
-        .flatMap((r) => r.rows),
-    );
+    const all = entries(scope)
+      .filter((r) => r.bmPlayerId === playerId)
+      .flatMap((r) => r.rows);
+    if (all.length === 0 || !scope) return { code: 'not_found', text: 'nicht gefunden' };
+    const split = splitWritable(scope, all);
+    if (split.ids.length === 0) return staleTeam(split.skipped!);
+    const skipped = split.skipped;
+    const ids = new Set(split.ids);
     const own = db
       .select()
       .from(bmTracked)
@@ -973,8 +1076,9 @@ export function createBm(opts: {
     });
     return {
       code: 'regrouped',
-      text: `Gruppe von ${keep.name}: ${groupName}`,
+      text: `Gruppe von ${keep.name}: ${groupName}${skippedNote(skipped)}`,
       player: { id: playerId, name: keep.name, group: groupName },
+      ...(skipped && { skipped }),
     };
   }
 
@@ -982,6 +1086,8 @@ export function createBm(opts: {
     const s = view.relayId === undefined ? undefined : data(view.relayId);
     const online = new Map(s?.players.map((p) => [p.id, p]));
     const rows = entries(view.scope);
+    const since = new Map<string, number>();
+    for (const r of rows) since.set(r.bmPlayerId, Math.min(since.get(r.bmPlayerId) ?? Infinity, r.createdAt));
     const groups = [...new Set(rows.map((r) => r.groupKey))].map((key) => {
       const members = rows.filter((r) => r.groupKey === key);
       return {
@@ -998,6 +1104,7 @@ export function createBm(opts: {
             lastSeen: r.lastSeen,
             owners: r.owners,
             origin: r.origin,
+            trackedSince: since.get(r.bmPlayerId)!,
           };
         }),
       };
@@ -1026,7 +1133,11 @@ export function createBm(opts: {
         if (!wanted) return { code: 'not_found', text: 'Name fehlt' };
         const target = wanted.toLowerCase();
         const groupName = target === key ? wanted : groupFor(scope, wanted).groupName;
-        const ids = rows.flatMap((r) => r.rows);
+        const { ids, skipped } = splitWritable(
+          scope,
+          rows.flatMap((r) => r.rows),
+        );
+        if (ids.length === 0) return staleTeam(skipped!);
         db.transaction((tx) => {
           for (const r of tx.select().from(bmTracked).where(inArray(bmTracked.id, ids)).all()) {
             const clash = tx
@@ -1045,36 +1156,39 @@ export function createBm(opts: {
             if (clash) tx.delete(bmTracked).where(eq(bmTracked.id, r.id)).run();
             else tx.update(bmTracked).set({ groupKey: target, groupName }).where(eq(bmTracked.id, r.id)).run();
           }
-          // gleiche Schreibweise in der ganzen Zielgruppe der Sicht
-          const visible = entries(scope)
-            .filter((r) => r.groupKey === target)
-            .flatMap((r) => r.rows);
+          // gleiche Schreibweise in der ganzen Zielgruppe der Sicht (soweit änderbar)
+          const visible = splitWritable(
+            scope,
+            entries(scope)
+              .filter((r) => r.groupKey === target)
+              .flatMap((r) => r.rows),
+          ).ids;
           if (visible.length > 0) tx.update(bmTracked).set({ groupName }).where(inArray(bmTracked.id, visible)).run();
         });
         const players = new Set(rows.map((r) => r.bmPlayerId)).size;
         return {
           code: 'renamed',
-          text: `Gruppe ${rows[0]!.groupName} heißt jetzt ${groupName}`,
+          text: `Gruppe ${rows[0]!.groupName} heißt jetzt ${groupName}${skippedNote(skipped)}`,
           group: { key: target, name: groupName, players },
+          ...(skipped && { skipped }),
         };
       },
       removeGroup(key) {
         if (!bm) return { code: 'off', text: NOT_CONFIGURED };
         const rows = entries(scope).filter((r) => r.groupKey === key);
         if (rows.length === 0) return { code: 'not_found', text: 'Gruppe nicht gefunden' };
-        db.delete(bmTracked)
-          .where(
-            inArray(
-              bmTracked.id,
-              rows.flatMap((r) => r.rows),
-            ),
-          )
-          .run();
-        const players = new Set(rows.map((r) => r.bmPlayerId)).size;
+        const { ids, skipped } = splitWritable(
+          scope,
+          rows.flatMap((r) => r.rows),
+        );
+        if (ids.length === 0) return staleTeam(skipped!);
+        const gone = db.delete(bmTracked).where(inArray(bmTracked.id, ids)).returning().all();
+        const players = new Set(gone.map((r) => r.bmPlayerId)).size;
         return {
           code: 'removed',
-          text: `Gruppe ${rows[0]!.groupName} entfernt (${players} Spieler)`,
+          text: `Gruppe ${rows[0]!.groupName} entfernt (${players} Spieler)${skippedNote(skipped)}`,
           group: { key, name: rows[0]!.groupName, players },
+          ...(skipped && { skipped }),
         };
       },
       async candidates(name) {
@@ -1152,6 +1266,22 @@ export function createBm(opts: {
         players: s.players.map((p) => ({ id: p.id, name: p.name, since: p.since, known: p.known })),
       };
     },
+    async fetch(relayId) {
+      const mapping = mappingOf(relayId);
+      if (!bm || !mapping) return undefined;
+      const t = now();
+      if (t < pausedUntil || (broken.get(mapping.bmId) ?? 0) > t) return undefined;
+      await serialized(() => fetchServer(mapping.bmId));
+      const s = snaps.get(mapping.bmId);
+      return s && s.at >= t ? servers.last(relayId) : undefined;
+    },
+    owners: (relayId) =>
+      db
+        .selectDistinct({ ownerId: bmTracked.ownerId })
+        .from(bmTracked)
+        .where(eq(bmTracked.relayId, relayId))
+        .all()
+        .map((r) => r.ownerId),
     reason: (relayId) => (bm ? reason(relayId) : NOT_CONFIGURED),
     observed,
   };

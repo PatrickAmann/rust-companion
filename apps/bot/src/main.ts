@@ -18,6 +18,15 @@ if (process.argv[2] === 'token') {
     (line) => process.stdout.write(`${line}\n`),
     (line) => process.stderr.write(`${line}\n`),
   );
+} else if (process.argv[2] === 'bm') {
+  // Nacharbeit RCP-0053: Battlemetrics-Zuordnung je Rust-Server auflisten und setzen
+  const { bmCommand } = await import('./bmcli.js');
+  process.exitCode = await bmCommand(
+    process.argv.slice(3),
+    process.env,
+    (line) => process.stdout.write(`${line}\n`),
+    (line) => process.stderr.write(`${line}\n`),
+  );
 } else {
   await import('./service.js');
 }

@@ -1014,6 +1014,10 @@ export function createCompanion(opts: {
         return bad(`${NO_REPORT_TEXT} Die App meldet dein Team, sobald sie mit Rust+ verbunden ist.`);
       }
       if (refusedAs(e, 'no_steam_key')) return bad(NO_STEAM_KEY);
+      // Nacharbeit RCP-0053: fremde Einträge ohne frische Team-Beziehung bleiben unberührt; der Text nennt den Besitzer
+      if (refusedAs(e, 'stale_team') && e instanceof CompanionError && e.detail.text) {
+        return bad(`${upper(e.detail.text)}.`);
+      }
       if (e instanceof CompanionError && e.kind === 'refused') {
         void tick(true);
         return bad(e.detail.code === 'not_found' && notFound ? notFound : problemText(e));
@@ -1257,6 +1261,17 @@ export function createCompanion(opts: {
       } finally {
         checking = false;
       }
+      // Nacharbeit RCP-0053: ein Token einer Steam-Anmeldung braucht `relay` und die Team-Meldung der Anmeldung per
+      // Steam; von Hand eingetragen ginge beides nicht. Statt es halb zu unterstützen: klar ablehnen.
+      const account = make(parsed.address, token) as CompanionApi & Partial<CompanionAccountApi>;
+      if (account.me) {
+        const me = await account.me().catch(() => undefined);
+        if (me?.steamId) {
+          return bad(
+            'Dieses Token gehört zu einer Anmeldung per Steam. Bitte „Mit Steam anmelden“ nutzen; von Hand eingetragen gehen nur Token der Kommandozeile („token add“). Nichts gespeichert.',
+          );
+        }
+      }
       if (stopped) return bad('Die App wird beendet.');
       if (generation !== before) return bad('Der Server wurde inzwischen geändert und deshalb nicht gespeichert.');
       generation++;
@@ -1432,6 +1447,8 @@ export function createCompanion(opts: {
                   running: adopting !== undefined,
                   done: adopting?.done ?? 0,
                   result: adoptResult,
+                  // Nacharbeit RCP-0053: Zielserver der Übernahme (aktiver Rust-Server der App)
+                  target: opts.active()?.name ?? null,
                 }
               : null,
         },

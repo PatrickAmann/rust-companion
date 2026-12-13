@@ -13,13 +13,15 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { and, eq, isNull, ne } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
 import { apiTeamReports, apiUsers } from '@rust-companion/core/db/schema.js';
 
 const DAY = 24 * 3_600_000;
 /** Meldungen gelten so lange */
 export const TEAM_VALID_MS = 30 * DAY;
+/** Stufe „frisch“ (Nacharbeit RCP-0053): Ändern und Entfernen fremder Daten nur, wenn beide Meldungen so jung sind */
+export const TEAM_FRESH_MS = DAY;
 /** Stand des Bots gilt so lange (Takt 15 s; überbrückt einen Verbindungsabbruch samt Wiederverbinden nach 60 s) */
 export const BOT_STAND_MAX_MS = 2 * 60_000;
 export const TEAM_MEMBERS_MAX = 64;
@@ -80,11 +82,14 @@ export interface Teams {
   ownAll(userId: number): OwnReport[];
   /**
    * Teilnehmer, mit denen der Nutzer auf dem Rust-Server gerade in einer Team-Beziehung steht (ohne ihn selbst; ein
-   * gesperrter Nutzer hat keine und ist keiner). Schnittstelle für RCP-0053 bis RCP-0055.
+   * gesperrter Nutzer hat keine und ist keiner). Schnittstelle für RCP-0053 bis RCP-0055. Nacharbeit RCP-0053: Veto
+   * durch Dritte (siehe `vetoed`); `fresh`: beide Meldungen höchstens 24 h alt (Stufe für das Ändern fremder Daten).
    */
-  teammates(userId: number, relayId: string): Teammate[];
+  teammates(userId: number, relayId: string, opts?: { fresh?: boolean }): Teammate[];
   /** Steht der Nutzer auf dem aktiven Server des Bots in einer Team-Beziehung mit dessen Haupt-Account (oder ist er es)? */
   withBot(userId: number): boolean;
+  /** Nutzer besteht und ist nicht gesperrt (Nacharbeit RCP-0053) */
+  active(userId: number): boolean;
   /** Stand des Bots, wenn er höchstens 2 min alt ist */
   botStand(): BotStand | undefined;
 }
@@ -158,6 +163,82 @@ export function createTeams(opts: {
     return mine !== undefined && fresh(mine.reportedAt) && mine.members.includes(hash(stand.steamId));
   }
 
+  /** Meldung eines Teilnehmers auf einem Rust-Server (Nutzer oder Team-Stand des Bots) */
+  interface Party {
+    steamId: string;
+    userId: number | null;
+    at: number;
+    members: Set<string>;
+    leader: string | null;
+    name: string;
+    lastSeen: number;
+    bot: boolean;
+  }
+
+  /**
+   * Alle gültigen Meldungen für den Server (nicht gesperrte Nutzer, jünger als 30 Tage) samt Team-Stand des Bots; für
+   * den Haupt-Account gilt der Stand des Bots (frischer als jede Meldung der App)
+   */
+  function participants(relayId: string): Map<string, Party> {
+    const out = new Map<string, Party>();
+    const rows = db
+      .select({ report: apiTeamReports, user: apiUsers })
+      .from(apiTeamReports)
+      .innerJoin(apiUsers, eq(apiUsers.id, apiTeamReports.userId))
+      .where(and(eq(apiTeamReports.relayId, relayId), isNull(apiUsers.blockedAt)))
+      .all();
+    for (const { report, user } of rows) {
+      if (!fresh(report.reportedAt)) continue;
+      out.set(user.steamId, {
+        steamId: user.steamId,
+        userId: user.id,
+        at: report.reportedAt,
+        members: new Set(report.members),
+        leader: report.leader,
+        name: report.selfName,
+        lastSeen: Math.max(user.lastSeen ?? 0, report.reportedAt),
+        bot: false,
+      });
+    }
+    const stand = botStand();
+    if (stand && stand.relayId === relayId) {
+      const botUser = db.select().from(apiUsers).where(eq(apiUsers.steamId, stand.steamId)).get();
+      if (!botUser || botUser.blockedAt === null) {
+        out.set(stand.steamId, {
+          steamId: stand.steamId,
+          userId: botUser?.id ?? null,
+          at: stand.at,
+          members: new Set(stand.members.map((m) => hash(m.steamId))),
+          leader: stand.leader ? hash(stand.leader) : null,
+          name: stand.members.find((m) => m.steamId === stand.steamId)?.name ?? '',
+          lastSeen: stand.at,
+          bot: true,
+        });
+      }
+    }
+    return out;
+  }
+
+  const mutual = (a: Party, b: Party) => a.members.has(hash(b.steamId)) && b.members.has(hash(a.steamId));
+  /**
+   * Veto durch Dritte (Nacharbeit RCP-0053): W steht mit A in gegenseitiger Beziehung, hat jünger gemeldet als A und
+   * meldet B nicht mehr (etwa nach einem Kick, den A noch nicht gemeldet hat)
+   */
+  const vetoed = (all: Map<string, Party>, a: Party, b: Party) =>
+    [...all.values()].some(
+      (w) =>
+        w.steamId !== a.steamId &&
+        w.steamId !== b.steamId &&
+        w.at > a.at &&
+        mutual(a, w) &&
+        !w.members.has(hash(b.steamId)),
+    );
+  /** Beziehung A–B: gegenseitig, ohne Veto von einer der beiden Seiten; `freshOnly`: beide höchstens 24 h alt */
+  function related(all: Map<string, Party>, a: Party, b: Party, freshOnly: boolean): boolean {
+    if (!mutual(a, b) || vetoed(all, a, b) || vetoed(all, b, a)) return false;
+    return !freshOnly || (now() - a.at <= TEAM_FRESH_MS && now() - b.at <= TEAM_FRESH_MS);
+  }
+
   return {
     report(userId, steamId, input) {
       if (!input.members.some((m) => m.steamId === steamId)) return 'wrong_account';
@@ -199,57 +280,23 @@ export function createTeams(opts: {
         .map(own);
     },
 
-    teammates(userId, relayId) {
+    teammates(userId, relayId, o = {}) {
       const me = activeUser(userId);
       if (!me) return [];
-      const stand = botStand();
-      const mine = reportOf(userId, relayId);
-      const mineValid = mine !== undefined && fresh(mine.reportedAt);
-      // RCP-0053: der Haupt-Account selbst; ohne eigene gültige Meldung gilt der Team-Stand des Bots
-      const asBot = stand !== undefined && stand.steamId === me.steamId && stand.relayId === relayId && !mineValid;
-      if (!mineValid && !asBot) return [];
-      const inMine = (steamId: string) =>
-        asBot ? stand.members.some((m) => m.steamId === steamId) : mine!.members.includes(hash(steamId));
-      const isLeader = (steamId: string) => (asBot ? stand.leader === steamId : mine!.leader === hash(steamId));
-      const myHash = hash(me.steamId);
+      const all = participants(relayId);
+      const mine = all.get(me.steamId);
+      if (!mine) return [];
       const result: Teammate[] = [];
-      const others = db
-        .select({ report: apiTeamReports, user: apiUsers })
-        .from(apiTeamReports)
-        .innerJoin(apiUsers, eq(apiUsers.id, apiTeamReports.userId))
-        .where(and(eq(apiTeamReports.relayId, relayId), ne(apiTeamReports.userId, userId), isNull(apiUsers.blockedAt)))
-        .all();
-      for (const { report, user } of others) {
-        if (!fresh(report.reportedAt)) continue;
-        if (!inMine(user.steamId) || !report.members.includes(myHash)) continue;
+      for (const other of all.values()) {
+        if (other.steamId === me.steamId || !related(all, mine, other, o.fresh === true)) continue;
         result.push({
-          userId: user.id,
-          steamId: user.steamId,
-          name: report.selfName,
-          lastSeen: Math.max(user.lastSeen ?? 0, report.reportedAt),
-          bot: false,
-          leader: isLeader(user.steamId),
+          userId: other.userId,
+          steamId: other.steamId,
+          name: other.name,
+          lastSeen: other.lastSeen,
+          bot: other.bot,
+          leader: mine.leader === hash(other.steamId),
         });
-      }
-      if (!asBot && stand && stand.steamId !== me.steamId && botMutual(me, relayId, stand)) {
-        const known = result.find((t) => t.steamId === stand.steamId);
-        if (known) known.bot = true;
-        else {
-          // RCP-0053: der Haupt-Account hat eine Nutzer-Zeile (seine Einträge), sofern er nicht gesperrt ist
-          const botUser = db
-            .select()
-            .from(apiUsers)
-            .where(and(eq(apiUsers.steamId, stand.steamId), isNull(apiUsers.blockedAt)))
-            .get();
-          result.push({
-            userId: botUser?.id ?? null,
-            steamId: stand.steamId,
-            name: stand.members.find((m) => m.steamId === stand.steamId)?.name ?? '',
-            lastSeen: stand.at,
-            bot: true,
-            leader: mine!.leader === hash(stand.steamId),
-          });
-        }
       }
       return result.sort((a, b) => a.name.localeCompare(b.name) || a.steamId.localeCompare(b.steamId));
     },
@@ -261,6 +308,8 @@ export function createTeams(opts: {
       if (me.steamId === stand.steamId) return true;
       return botMutual(me, stand.relayId, stand);
     },
+
+    active: (userId) => activeUser(userId) !== undefined,
 
     botStand,
   };

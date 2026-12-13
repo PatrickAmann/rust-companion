@@ -61,13 +61,14 @@ function pickOf(db: Db, now: number, relayId: string): (Target & { steamId: stri
  * Wie die Verbindung: gesetzter, sonst der am frühesten gekoppelte Account mit gültiger Kopplung und Spieler-Token.
  * Ist keine Kopplung gültig, gilt derselbe Vorrang unter allen Accounts mit Spieler-Token für den Server (auch
  * abgelaufene): die Trackerliste verschwindet nicht, nur weil eine Kopplung abläuft. `undefined` ohne aktiven Server
- * oder ohne Account mit Spieler-Token.
+ * oder ohne Account mit Spieler-Token. `valid`: gültige Kopplung (Nacharbeit RCP-0053: nur dann Zulassung und
+ * Übernahme der alten Liste).
  */
-export function mainSteamId(db: Db, now: number): { relayId: string; steamId: string } | undefined {
+export function mainSteamId(db: Db, now: number): { relayId: string; steamId: string; valid: boolean } | undefined {
   const relayId = db.select().from(rustState).where(eq(rustState.key, 'activeServer')).get()?.value;
   if (!relayId || !db.select().from(servers).where(eq(servers.relayId, relayId)).get()) return undefined;
   const pick = pickOf(db, now, relayId);
-  if (pick) return { relayId, steamId: pick.steamId };
+  if (pick) return { relayId, steamId: pick.steamId, valid: true };
   const all = db
     .select({ fingerprint: accounts.fingerprint, steamId: accounts.steamId })
     .from(serverPlayers)
@@ -77,7 +78,7 @@ export function mainSteamId(db: Db, now: number): { relayId: string; steamId: st
     .all();
   const main = db.select().from(rustState).where(eq(rustState.key, 'mainAccount')).get()?.value;
   const found = all.find((a) => a.fingerprint === main) ?? all[0];
-  return found && { relayId, steamId: found.steamId };
+  return found && { relayId, steamId: found.steamId, valid: false };
 }
 
 export interface ServerLink {

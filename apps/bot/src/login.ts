@@ -360,7 +360,8 @@ export function createLogin(opts: {
         };
       }
       let admitted = false;
-      if (!user) {
+      // Nacharbeit RCP-0053: ein früherer Haupt-Account ohne Beitrittscode braucht ihn jetzt
+      if (!user || user.admittedBy === 'revoked') {
         const mine = accountFails.get(steamId);
         if (mine && mine.lockedUntil > now()) {
           failed('beitrittscode_account');

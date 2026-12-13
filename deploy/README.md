@@ -164,6 +164,17 @@ There is one tracker list, kept by the companion server. Every entry belongs to 
 
 **What changes in Piscord:** Piscord only displays. `!rust track`, `!rust untrack` and `!rust bm` now answer with a fixed sentence that this happens in the app. `!rust tracked`, `!rust players`, login/logout messages in the `events` channel, the "Spieler online" card and the raid alarm lines show what the Steam account of the main Rust+ account sees on the active server: its own entries and those of its team members (marked `von <name>`). Without `RC_API_LISTEN` nothing can be tracked any more; `!rust tracked` says so when there are no entries. Device tokens from `token add` act as the main account on the active server. The main account counts as an admitted member without the join code.
 
+**Access rules (review follow-up):** a member's history, "last login" and "this week" start at their own (or a visible team member's) earliest entry for that player. Only Rust servers where an owner of entries has a valid team report are polled; each member may have entries on at most 3 Rust servers. Changing or removing entries of team members needs both team reports to be at most 24 hours old (otherwise those entries stay untouched and the answer says so); a team member who was kicked and whose removal another member already reported loses access. An existing Battlemetrics mapping can only be changed by a member who is in a team with every owner of entries on that server; otherwise you set it:
+
+```sh
+sudo -u rust-companion env RC_DATA_DIR=/var/lib/rust-companion/<instance> RC_BM_TOKEN=<token> \
+  /usr/local/bin/node /opt/rust-companion/dist/main.js bm list
+sudo -u rust-companion env RC_DATA_DIR=/var/lib/rust-companion/<instance> RC_BM_TOKEN=<token> \
+  /usr/local/bin/node /opt/rust-companion/dist/main.js bm set <relay ID|aktiv> <BM server ID>
+```
+
+`user list` shows per member the Rust servers with entries (column `Tracker`) and whether the account was admitted as main account; `user block` frees the member's servers. Only a validly linked main account is admitted without the join code; when another account becomes main, the former one loses that admission (its devices are revoked, the next sign-in needs the join code). Battlemetrics requests per member: 20 per minute (tracking by ID, mapping, own online list); Steam resolves: 200 per member and day.
+
 **Upgrade note:** the existing tracker list (from before this version) is taken over by the main Rust+ account and the active server as soon as both are known (log line `bm: <n> Einträge der bisherigen Liste übernommen …`). Until then the entries are invisible but kept. Make sure the main account (`!rust main`) and the active server (`!rust server use`) are the ones the list belongs to before updating.
 
 Endpoints added by RCP-0053 (shapes in `docs/specs/RCP-0053-companion-server-tracker-je-team.md`): `relay` on all tracker endpoints, `PATCH`/`DELETE /tracker/groups/<key>`, `POST /tracker/resolve`, `GET`/`PUT /servers/<relay>/bm`, `GET /servers/<relay>/bm/search`, `GET /servers/<relay>/players`. New network target with `RC_STEAM_KEY`: `api.steampowered.com` (one or two requests per resolve, no redirects).

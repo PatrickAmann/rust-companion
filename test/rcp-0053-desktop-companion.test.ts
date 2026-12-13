@@ -274,6 +274,8 @@ describe('RCP-0053 G: Liste des aktiven Rust-Servers in der App (unechter Server
       running: false,
       done: 0,
       result: null,
+      // Nacharbeit RCP-0053: der Dialog nennt den Zielserver
+      target: s.active.current?.name ?? null,
     });
     // der erste Versuch stößt an die Grenze des Servers: warten (Retry-After), dann weiter
     let limited = true;
@@ -525,6 +527,9 @@ describe('RCP-0053 G: App gegen den echten Companion-Server (127.0.0.1)', () => 
 
     // Zuordnung: suchen und setzen
     expect(await companion.searchBm('Zweiter')).toMatchObject({ ok: true, servers: [{ id: '555' }] });
+    // Nacharbeit RCP-0053: Carl (anderes Team) hat Einträge auf diesem Server, die Zuordnung ist gesperrt
+    expect(await companion.assignBm('555')).toMatchObject({ ok: false, text: /mit allen anderen Trackern/ });
+    await h.call('DELETE', `/api/v1/tracker/1005?relay=${encodeURIComponent(SPECIAL)}`, { auth: `Bearer ${carl}` });
     expect(await companion.assignBm('555')).toMatchObject({ ok: true, text: /^Zugeordnet: Zweiter Server/ });
     await settle();
     expect(companion.trackerState(local, false).mapping).toEqual({ bmId: '555', name: 'Zweiter Server' });

@@ -1187,8 +1187,10 @@ function Adopt(props: { remote: TrackerRemoteState; run: Run }) {
         <>
           <div className="k">
             Die App hat eine eigene Trackerliste ({adopt.entries} {adopt.entries === 1 ? 'Eintrag' : 'Einträge'}).
-            Sollen diese Spieler samt Gruppen am Companion-Server angelegt werden? Übernommen werden nur
-            Battlemetrics-Spieler-IDs und Gruppennamen; die eigene Liste und ihr Verlauf bleiben in der App.
+            Sollen diese Spieler samt Gruppen am Companion-Server angelegt werden, und zwar für den Rust-Server{' '}
+            <strong data-testid="adopt-target">{adopt.target ?? '(kein aktiver Server)'}</strong>? Die Einträge gelten
+            dann nur dort. Übernommen werden nur Battlemetrics-Spieler-IDs und Gruppennamen; die eigene Liste und ihr
+            Verlauf bleiben in der App.
           </div>
           <div className="acts">
             <button

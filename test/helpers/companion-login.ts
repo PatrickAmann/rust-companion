@@ -155,11 +155,13 @@ export async function harness(
     now,
     log: (l: string) => logs.push(l),
     // RCP-0053: Teammitglieder aus den Team-Meldungen (wie `service.ts`)
-    teammates: (userId: number, relayId: string) =>
-      (ref.teams?.teammates(userId, relayId) ?? []).flatMap((m) =>
+    teammates: (userId: number, relayId: string, f?: { fresh?: boolean }) =>
+      (ref.teams?.teammates(userId, relayId, f) ?? []).flatMap((m) =>
         m.userId === null ? [] : [{ userId: m.userId, name: m.name }],
       ),
     trackerApi: true,
+    ownerValid: (userId: number, relayId: string) =>
+      ref.teams ? ref.teams.own(userId, relayId)?.valid === true && ref.teams.active(userId) : true,
     ...(o.timeZone && { timeZone: o.timeZone }),
   } as never) as App;
   const steam = new FakeSteam();

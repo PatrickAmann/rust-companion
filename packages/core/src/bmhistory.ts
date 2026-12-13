@@ -80,7 +80,7 @@ export interface BmHistory {
   /** Schreibt den Stand aller getrackten Spieler aus einem erfolgreichen Abruf als Abschnitte fort */
   record(s: BmSnapshot): void;
   /** Letzter Login und Online-Zeit ab `from` je Spieler auf einem Battlemetrics-Server (RCP-0053) */
-  summary(ids: string[], bmId: string, from: number): Map<string, BmSummary>;
+  summary(ids: string[], bmId: string, from: number, floors?: Map<string, number>): Map<string, BmSummary>;
   /** Ist `t` eine glaubwürdige Zeit? Rückt die bekannte Zeit dann vor. */
   plausible(t: number): boolean;
   /** Löscht Abschnitte älter als `KEEP_DAYS`, höchstens einmal am Tag und nur bei glaubwürdiger Zeit; `true`, wenn gelaufen */
@@ -190,33 +190,34 @@ export function createBmHistory(opts: {
       confirm(s.at);
     },
 
-    summary(ids, bmId, from) {
+    summary(ids, bmId, from, floors) {
       const out = new Map<string, BmSummary>();
       if (ids.length === 0) return out;
       const t = now();
+      const floor = (id: string) => floors?.get(id) ?? 0;
       for (const id of ids) out.set(id, { lastLogin: null, onlineMs: 0 });
-      const last = db
-        .select({ id: bmObserved.bmPlayerId, start: sql<number>`max(${bmObserved.start})` })
-        .from(bmObserved)
-        .where(and(eq(bmObserved.bmId, bmId), eq(bmObserved.online, true), inArray(bmObserved.bmPlayerId, ids)))
-        .groupBy(bmObserved.bmPlayerId)
-        .all();
-      for (const r of last) out.get(r.id)!.lastLogin = r.start;
-      const week = db
+      const lowest = Math.min(...ids.map(floor));
+      // Nacharbeit RCP-0053: nur Abschnitte ab dem frühesten sichtbaren Eintrag je Spieler, Beginn dorthin gekappt
+      const rows = db
         .select({ id: bmObserved.bmPlayerId, start: bmObserved.start, end: bmObserved.end })
         .from(bmObserved)
         .where(
           and(
             eq(bmObserved.bmId, bmId),
             eq(bmObserved.online, true),
-            gt(bmObserved.end, from),
+            gt(bmObserved.end, lowest),
             inArray(bmObserved.bmPlayerId, ids),
           ),
         )
         .all();
-      for (const r of week) {
-        const ms = Math.min(r.end, t) - Math.max(r.start, from);
-        if (ms > 0) out.get(r.id)!.onlineMs += ms;
+      for (const r of rows) {
+        const f = floor(r.id);
+        if (r.end <= f) continue;
+        const o = out.get(r.id)!;
+        const start = Math.max(r.start, f);
+        if (o.lastLogin === null || start > o.lastLogin) o.lastLogin = start;
+        const ms = Math.min(r.end, t) - Math.max(start, from);
+        if (ms > 0) o.onlineMs += ms;
       }
       return out;
     },
