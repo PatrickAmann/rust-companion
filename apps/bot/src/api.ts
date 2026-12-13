@@ -163,10 +163,6 @@ const AUTH_HEADERS: Record<string, string> = {
 /** Relay-ID eines Rust-Servers, wie die App sie meldet: druckbares ASCII ohne Leerzeichen */
 const RELAY_RE = /^[\x21-\x7e]{1,128}$/;
 const NO_USER = { error: 'no_user', text: 'Token von der Kommandozeile gehört keinem Steam-Account' };
-const NO_TEAM = {
-  error: 'no_team',
-  text: 'Kein gemeinsames Team mit dem Rust+-Account des Servers auf dessen aktivem Rust-Server',
-};
 const NO_REPORT = {
   error: 'no_report',
   text: 'Keine gültige Team-Meldung für diesen Rust-Server: die App meldet das Team, sobald sie verbunden ist',
@@ -499,9 +495,9 @@ export function createApiServer(opts: {
 
   /**
    * Sicht des Geräts auf einen Rust-Server (RCP-0053). Token der Kommandozeile: Haupt-Account auf dem aktiven Server
-   * (`relay` nur gleich diesem). Nutzer: nur mit gültiger eigener Team-Meldung für `relay` (sonst 403 `no_report`);
-   * ohne `relay` übergangsweise wie RCP-0052 (Team-Beziehung zum Bot, dessen aktiver Server), bis die App `relay`
-   * sendet. `undefined`: Token der Kommandozeile ohne Haupt-Account oder aktiven Server.
+   * (`relay` nur gleich diesem). Nutzer: `relay` ist Pflicht (sonst 400, RCP-0056: der Übergang über die
+   * Team-Beziehung zum Bot ist entfallen), nur mit gültiger eigener Team-Meldung dafür (sonst 403 `no_report`).
+   * `undefined`: Token der Kommandozeile ohne Haupt-Account oder aktiven Server.
    */
   function scopeFor(who: Who, relay: string | null): BmScope | undefined {
     if (relay !== null && !RELAY_RE.test(relay)) throw new HttpError(400, 'bad_request', '„relay“: 1 bis 128 Zeichen');
@@ -511,20 +507,10 @@ export function createApiServer(opts: {
       return scope;
     }
     const user = userOf(who);
-    let relayId = relay;
-    if (relayId === null) {
-      if (!account!.teams.withBot(user.id)) throw new HttpError(403, NO_TEAM.error, NO_TEAM.text);
-      const active = tracker.active();
-      if (!active) throw new HttpError(403, NO_TEAM.error, NO_TEAM.text);
-      relayId = active.relayId;
-      // der Haupt-Account selbst braucht dafür keine eigene Meldung
-      if (tracker.mainUser() === user.id || account!.teams.botStand()?.steamId === user.steamId) {
-        return tracker.scope(user.id, relayId, { origin: 'app', serverName: active.name });
-      }
-    }
-    const own = account!.teams.own(user.id, relayId);
+    if (relay === null) throw new HttpError(400, 'bad_request', '„relay“ fehlt (Relay-ID des Rust-Servers)');
+    const own = account!.teams.own(user.id, relay);
     if (!own?.valid) throw new HttpError(403, NO_REPORT.error, NO_REPORT.text);
-    return tracker.scope(user.id, relayId, { origin: 'app', serverName: own.serverName });
+    return tracker.scope(user.id, relay, { origin: 'app', serverName: own.serverName });
   }
 
   /**
@@ -687,6 +673,7 @@ export function createApiServer(opts: {
         members: r.members,
         teammates: account!.teams.teammates(user.id, r.relayId).length,
       })),
+      // RCP-0056: ohne Bedeutung mehr für die Trackerliste; bleibt, weil die App das Feld streng prüft
       tracker: { allowed: account!.teams.withBot(user.id) },
     };
   }

@@ -102,7 +102,7 @@ function Notifications(props: { fake: boolean }) {
             <Switch
               name="teamChat"
               label="Befehle im Teamchat beantworten"
-              hint="„!time“, „!timer <Name> <Minuten>“ und „!timer“; abgelaufene Timer werden dort angesagt. Nur einschalten, wenn kein Bot und keine zweite App im selben Team antwortet, sonst kommen die Antworten doppelt."
+              hint="Die App schreibt dann im Namen deines Accounts in den Teamchat, und zwar nur als Antwort auf „!time“, „!timer <Name> <Minuten>“ und „!timer“ (dazu die Ansage, wenn ein so angelegter Timer abläuft). Nutzen mehrere im Team die App, antwortet nur eine: jede wartet kurz und schweigt, wenn schon eine Antwort im Chat steht."
               on={settings.teamChat}
               onChange={(on) => change('teamChat', on)}
             />

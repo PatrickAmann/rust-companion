@@ -442,12 +442,10 @@ describe('RCP-0053 F Token der Kommandozeile und Haupt-Account', () => {
     expect((await list(h, h.cli, OTHER_RELAY)).json!.error).toBe('no_report');
   });
 
-  it('[AK D, Übergang] Nutzer ohne `relay`: wie RCP-0052 nur mit Team-Beziehung zum Bot, dann dessen aktiver Server', async () => {
+  // RCP-0056: Der Übergang ohne `relay` (Team-Beziehung zum Bot, dessen aktiver Server) ist entfallen
+  it('[RCP-0056] Nutzer ohne `relay`: 400 bad_request, auch mit Team-Beziehung zum Bot', async () => {
     const { h } = await setup();
     const alice = await signIn(h, ALICE);
-    await report(h, alice, [[ALICE, 'Alice']]);
-    const denied = await h.call('GET', '/api/v1/tracker', { auth: bearer(alice) });
-    expect([denied.status, denied.json!.error]).toEqual([403, 'no_team']);
     h.bot.stand = {
       relayId: RELAY,
       serverName: 'S',
@@ -463,7 +461,10 @@ describe('RCP-0053 F Token der Kommandozeile und Haupt-Account', () => {
       [ALICE, 'Alice'],
       [MAIN, 'Haupt'],
     ]);
-    expect((await h.call('GET', '/api/v1/tracker', { auth: bearer(alice) })).status).toBe(200);
+    const denied = await h.call('GET', '/api/v1/tracker', { auth: bearer(alice) });
+    expect([denied.status, denied.json!.error]).toEqual([400, 'bad_request']);
+    expect(String(denied.json!.text)).toContain('relay');
+    expect((await h.call('GET', `/api/v1/tracker?relay=${RELAY}`, { auth: bearer(alice) })).status).toBe(200);
   });
 });
 

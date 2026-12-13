@@ -423,8 +423,6 @@ export function createAutomation(opts: {
   notify: (n: Notice) => void;
   /** Einstellung „Benachrichtigungen ohne Ton“ */
   silent: () => boolean;
-  /** Ansage im Teamchat (nur mit der Einstellung aus RCP-0032) */
-  say: (text: string) => void;
   /** Legt einen Timer für den aktiven Server an */
   startTimer: (name: string, ms: number) => ActionResult;
   /** Laufende Timer */
@@ -1083,8 +1081,8 @@ export function createAutomation(opts: {
         if (left <= w * 60_000 - WARN_LATE_MS) continue;
         const text = `${OIL_RIG_NAMES[r.kind]}: Kiste in ${w} min offen`;
         record(r.relayId, 'timer', text, { type: 'oilrig', minutes: w });
+        // nie im Teamchat: die App schreibt dort nur als Antwort auf einen Befehl (RCP-0056)
         notify(text, '', opts.silent());
-        if (opts.active()?.relayId === r.relayId) opts.say(text);
       }
     }
     if (!dirty) return;

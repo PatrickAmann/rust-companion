@@ -1187,7 +1187,6 @@ describe('RCP-0045 Start, Beenden, Fehler einzelner Module', () => {
         record: () => {},
         notify: () => {},
         silent: () => false,
-        say: () => {},
         startTimer: () => ({ ok: true }),
         timers: () => [],
         sleep: async () => {},

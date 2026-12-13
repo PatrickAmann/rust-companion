@@ -448,6 +448,9 @@ describe('RCP-0031 Server und Verbindung', () => {
 
   it('[AK Neuverbindung] eine neue Verbindung fragt jedes Gerät sofort wieder ab (auch vor Ablauf der 60 s)', async () => {
     const s = await setup();
+    // RCP-0056: Teamchat-Befehle sind standardmäßig an; ihre Anmeldung (`getTeamChat` je Verbindung) kostet Vorrat der
+    // Drossel, der bei stehender Uhr des Tests nicht nachwächst. Hier geht es nur um die Geräterunde.
+    s.core.activity.setSettings({ teamChat: false });
     await s.settled();
     s.relay.entities.get('relay-1:1')!.value = false;
     // Wechsel hin und zurück erzwingt eine neue Verbindung

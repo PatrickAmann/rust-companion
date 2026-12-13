@@ -193,11 +193,13 @@ export const TRACK_IN_APP =
 /** RCP-0053: `!rust tracked` ohne Einträge, wenn die API des Companion-Servers nicht läuft */
 export const TRACK_NEEDS_API =
   'keine Spieler getrackt. Tracken geschieht in der App und braucht die API des Companion-Servers (RC_API_LISTEN).';
+/** RCP-0056: Antwort auf `!rust geraet …` und auf Buttons alter Geräte-Karten */
+export const DEVICES_IN_APP =
+  'Geräte schalten, umbenennen und entfernen geschieht jetzt in der App (Geräte & Kameras); Piscord zeigt sie nur an.';
 const MAP_COMMAND = /^!rust karte(?!\S)/i;
 const TIME_COMMAND = /^!time$/i;
 const DEVICES_COMMAND = /^!rust geraete(?!\S)/i;
 const DEVICE_COMMAND = /^!rust geraet(?!\S)/i;
-const DEVICE_ARGS = /^!rust geraet\s+(\d+)\s+(name|entfernen)(?!\S)\s*([\s\S]*)$/i;
 const INVALID_CODE_TEXT = 'Code ungültig, abgelaufen oder schon benutzt. Hole mit `!rust link` einen neuen Link.';
 const PUSH_ID_LIMIT = 200;
 const STOP_WAIT_MS = 5_000;
@@ -410,8 +412,6 @@ export function createApp(opts: AppOptions): App {
     chat,
     servers,
     channelFor: () => channelFor('team'),
-    commands: { time: gameTime.command },
-    now,
     log,
   });
   const teamTick = () => (closing ? Promise.resolve() : team.tick());
@@ -433,7 +433,6 @@ export function createApp(opts: AppOptions): App {
     now,
     timeZone: opts.timeZone ?? 'Europe/Berlin',
     log,
-    isStaff: (fingerprint) => isStaff(fingerprint),
   });
   const devicesTick = () => (closing ? Promise.resolve() : devices.tick());
   const mapModule = opts.renderMap
@@ -722,29 +721,6 @@ export function createApp(opts: AppOptions): App {
     await reply(m.channelId, list.length === 0 ? 'Keine Geräte gekoppelt.' : list.map(deviceLine).join('\n'));
   }
 
-  async function handleDevice(m: ChatMessage): Promise<void> {
-    if (!isStaff(m.author)) {
-      return reply(m.channelId, 'Geräte umbenennen und entfernen dürfen nur Admins und Moderatoren.');
-    }
-    const args = DEVICE_ARGS.exec(m.content.trim());
-    if (!args)
-      return reply(m.channelId, 'Aufruf: `!rust geraet <Nummer> name <Name>` oder `!rust geraet <Nummer> entfernen`');
-    const n = Number(args[1]);
-    const unknown = 'Gerät unbekannt. Die Nummern stehen in `!rust geraete`.';
-    if (args[2]!.toLowerCase() === 'entfernen') {
-      const removed = await devices.remove(n);
-      if (!removed) return reply(m.channelId, unknown);
-      log('app', `Gerät ${n} entfernt`);
-      return reply(m.channelId, `Gerät ${n} (${removed.name}) entfernt`);
-    }
-    const alias = printable(args[3]!, 50);
-    if (!devices.list()[n - 1]) return reply(m.channelId, unknown);
-    if (!alias) return reply(m.channelId, 'Name fehlt.');
-    const renamed = await devices.rename(n, alias);
-    if (!renamed) return reply(m.channelId, unknown);
-    await reply(m.channelId, `Gerät ${n} heißt jetzt ${renamed.name}`);
-  }
-
   async function handleMain(m: ChatMessage): Promise<void> {
     if (!isStaff(m.author)) return reply(m.channelId, 'Den Haupt-Account setzen dürfen nur Admins und Moderatoren.');
     const target = /<@([^>\s]+)>/.exec(m.content)?.[1];
@@ -907,7 +883,8 @@ export function createApp(opts: AppOptions): App {
     if (MAIN_COMMAND.test(text)) return { ownChain: false, task: () => handleMain(m) };
     if (ALARM_COMMAND.test(text)) return { ownChain: false, task: () => handleAlarm(m) };
     if (DEVICES_COMMAND.test(text)) return { ownChain: false, task: () => handleDevices(m) };
-    if (DEVICE_COMMAND.test(text)) return { ownChain: false, task: () => handleDevice(m) };
+    // RCP-0056: Geräte verwalten geschieht in der App
+    if (DEVICE_COMMAND.test(text)) return { ownChain: false, task: () => reply(m.channelId, DEVICES_IN_APP) };
     // RCP-0053: Piscord zeigt nur an; Tracken und Zuordnen geschehen in der App
     if (BM_COMMAND.test(text) || TRACK_COMMAND.test(text) || UNTRACK_COMMAND.test(text)) {
       return { ownChain: false, task: () => reply(m.channelId, TRACK_IN_APP) };
@@ -945,7 +922,6 @@ export function createApp(opts: AppOptions): App {
 
   chat.onMessage((m) => {
     if (closing) return;
-    teamchat.message(m);
     const command = dispatch(m);
     if (!command) return;
     if (command.ownChain) inMemberChain(m.author, command.task);
@@ -953,7 +929,7 @@ export function createApp(opts: AppOptions): App {
   });
 
   chat.onInteraction?.((i) => {
-    if (!closing) void devices.press(i).catch(failed('Button'));
+    if (!closing) void devices.press(i, DEVICES_IN_APP).catch(failed('Button'));
   });
 
   chat.onChannels(() => {

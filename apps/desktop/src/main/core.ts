@@ -412,7 +412,6 @@ export function createDesktopCore(opts: {
     record: (e) => activity.note(e),
     notify: (n) => (opts.notifier ?? { show: () => {} }).show(n),
     silent: () => activity.api.settings().silent,
-    say: (text) => activity.say(text),
     startTimer: (name, ms) => activity.startTimer(name, ms, null),
     timers: () => activity.timers(),
     hotkeys: opts.hotkeys,

@@ -212,7 +212,8 @@ describe('RCP-0052 C: der Bot als Teilnehmer und die Trackerliste', () => {
     ...o,
   });
 
-  it('[AK C] Steam-Geräte nur mit Team-Beziehung zum Haupt-Account auf dem aktiven Server; sonst 403 no_team; CLI wie bisher', async () => {
+  // RCP-0056 (aus RCP-0053): Der Übergang über die Team-Beziehung zum Bot ist entfallen; Steam-Geräte brauchen `relay`.
+  it('[AK C, RCP-0056] Steam-Geräte ohne `relay` 400 an allen Tracker-Wegen; mit `relay` gilt die eigene Meldung; CLI wie bisher', async () => {
     const h = await setup();
     const alice = await signIn(h, ALICE);
     const paths: [string, string, unknown?][] = [
@@ -222,45 +223,37 @@ describe('RCP-0052 C: der Bot als Teilnehmer und die Trackerliste', () => {
       ['PATCH', '/api/v1/tracker/1001', { group: 'x' }],
       ['DELETE', '/api/v1/tracker/1001'],
     ];
-    const statuses = async (token: string) => {
-      const out: number[] = [];
-      for (const [m, p, b] of paths) out.push((await h.call(m, p, { auth: bearer(token), body: b })).status);
+    const answers = async (token: string) => {
+      const out: string[] = [];
+      for (const [m, p, b] of paths) {
+        const r = await h.call(m, p, { auth: bearer(token), body: b });
+        out.push(`${r.status} ${String(r.json!.error)} ${String(r.json!.text).includes('relay')}`);
+      }
       return out;
     };
-    // ohne Rust+-Account des Bots
-    const denied = await h.call('GET', '/api/v1/tracker', { auth: bearer(alice) });
-    expect([denied.status, denied.json!.error]).toEqual([403, 'no_team']);
-    expect(new Set(await statuses(alice))).toEqual(new Set([403]));
+    expect(new Set(await answers(alice))).toEqual(new Set(['400 bad_request true']));
     expect((await h.call('GET', '/api/v1/info', { auth: bearer(alice) })).status).toBe(200);
-    // Token der Kommandozeile: wie RCP-0051
+    // Token der Kommandozeile: wie RCP-0051, ohne `relay`
     expect((await h.call('GET', '/api/v1/tracker', { auth: bearer(h.cli) })).status).toBe(200);
+    // mit `relay`: nur mit eigener Meldung für diesen Server
+    const withRelay = () => h.call('GET', `/api/v1/tracker?relay=${RELAY}`, { auth: bearer(alice) });
+    expect([(await withRelay()).status, (await withRelay()).json!.error]).toEqual([403, 'no_report']);
     // Bot hat Alice im Team, Alice hat den Bot (Dora) nicht gemeldet: einseitig
     h.bot.stand = stand([DORA, ALICE], h.time.t);
-    expect((await h.call('GET', '/api/v1/tracker', { auth: bearer(alice) })).status).toBe(403);
+    expect((await h.call('GET', '/api/v1/me', { auth: bearer(alice) })).json!.tracker).toEqual({ allowed: false });
     await report(h, alice, [ALICE, DORA]);
-    const allowed = await statuses(alice);
-    expect(allowed[0]).toBe(200);
-    expect(allowed).not.toContain(403);
+    expect((await withRelay()).status).toBe(200);
+    // ohne `relay` bleibt es bei 400, auch mit Team-Beziehung zum Bot
+    expect(new Set(await answers(alice))).toEqual(new Set(['400 bad_request true']));
+    // `me().tracker.allowed` bleibt in der Antwort (die App prüft das Feld streng)
     expect((await h.call('GET', '/api/v1/me', { auth: bearer(alice) })).json!.tracker).toEqual({ allowed: true });
     // GET /api/v1/team zeigt den Bot
     expect((await h.call('GET', `/api/v1/team?relay=${RELAY}`, { auth: bearer(alice) })).json!.teammates).toEqual([
       { steamId: DORA, name: 'Dora', lastSeen: h.time.t, bot: true, leader: false },
     ]);
-    // Alice meldet den Bot auf einem anderen Server: zählt nicht für dessen aktiven Server
-    await report(h, alice, [ALICE], { relay: RELAY });
-    await report(h, alice, [ALICE, DORA], { relay: OTHER_RELAY });
-    expect((await h.call('GET', '/api/v1/tracker', { auth: bearer(alice) })).status).toBe(403);
-    await report(h, alice, [ALICE, DORA]);
-    // Stand des Bots älter als 2 min (keine Verbindung): Beziehung endet
-    h.time.t += BOT_STAND_MAX_MS + 1;
-    expect((await h.call('GET', '/api/v1/tracker', { auth: bearer(alice) })).status).toBe(403);
-    // frischer Stand ohne Alice (aus dem Team entfernt): endet sofort
-    h.bot.stand = stand([DORA], h.time.t);
-    expect((await h.call('GET', '/api/v1/tracker', { auth: bearer(alice) })).status).toBe(403);
-    // der Haupt-Account selbst, per Steam angemeldet, darf immer
+    // der Haupt-Account selbst, per Steam angemeldet: ebenfalls nur mit `relay`
     const dora = await signIn(h, DORA);
-    expect((await h.call('GET', '/api/v1/tracker', { auth: bearer(dora) })).status).toBe(200);
-    expect((await h.call('GET', `/api/v1/team?relay=${RELAY}`, { auth: bearer(dora) })).json!.teammates).toEqual([]);
+    expect((await h.call('GET', '/api/v1/tracker', { auth: bearer(dora) })).status).toBe(400);
   });
 
   it('[AK C] Bot-Teilnehmer und angemeldeter Nutzer mit derselben SteamID erscheinen einmal', async () => {

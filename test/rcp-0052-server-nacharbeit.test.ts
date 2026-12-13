@@ -361,9 +361,10 @@ describe('Zusätzliche Tests aus dem Review', () => {
         ],
       },
     });
-    expect((await h.call('GET', '/api/v1/tracker', { auth: bearer(alice) })).status).toBe(200);
+    // RCP-0056: Steam-Geräte nur mit `relay`
+    expect((await h.call('GET', `/api/v1/tracker?relay=${RELAY}`, { auth: bearer(alice) })).status).toBe(200);
     h.users.block(ALICE);
-    expect((await h.call('GET', '/api/v1/tracker', { auth: bearer(alice) })).status).toBe(401);
+    expect((await h.call('GET', `/api/v1/tracker?relay=${RELAY}`, { auth: bearer(alice) })).status).toBe(401);
     expect(h.teams.withBot(1)).toBe(false);
   });
 

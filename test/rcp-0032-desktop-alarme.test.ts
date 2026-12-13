@@ -9,7 +9,7 @@ import {
   createActivity,
 } from '../apps/desktop/src/main/activity.js';
 import { registerBridge } from '../apps/desktop/src/main/bridge.js';
-import { COMMAND_COOLDOWN_MS, parseTimerCommand } from '../apps/desktop/src/main/chatcommands.js';
+import { COMMAND_COOLDOWN_MS, isAnswer, parseTimerCommand } from '../apps/desktop/src/main/chatcommands.js';
 import { createDesktopCore } from '../apps/desktop/src/main/core.js';
 import { DEVICE_MS } from '../apps/desktop/src/main/devices.js';
 import { createFakePorts } from '../apps/desktop/src/main/fake.js';
@@ -162,16 +162,60 @@ describe('RCP-0032 Einstellungen', () => {
     const db = openDb(':memory:');
     const settings = createSettings(createStore(db));
     expect(settings.get()).toEqual(DEFAULT_SETTINGS);
-    expect(DEFAULT_SETTINGS).toMatchObject({ speech: false, silent: false, teamChat: false, death: true });
+    // RCP-0056: Befehle im Teamchat standardmäßig an
+    expect(DEFAULT_SETTINGS).toMatchObject({ speech: false, silent: false, teamChat: true, death: true });
     expect(settings.set({ speech: true, silent: 'ja', fremd: true, teamChat: 1 })).toEqual({
       ...DEFAULT_SETTINGS,
       speech: true,
     });
     expect(settings.set(null)).toMatchObject({ speech: true });
-    expect(createSettings(createStore(db)).get()).toMatchObject({ speech: true, teamChat: false });
+    expect(createSettings(createStore(db)).get()).toMatchObject({ speech: true, teamChat: true });
     // kaputter Eintrag: Standardwerte statt Absturz
     db.update(rustState).set({ value: '{kaputt' }).where(eq(rustState.key, 'desktopSettings')).run();
     expect(settings.get()).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+describe('RCP-0056 Einstellung „Befehle im Teamchat beantworten“', () => {
+  const stored = (db: ReturnType<typeof openDb>) =>
+    JSON.parse(db.select().from(rustState).where(eq(rustState.key, 'desktopSettings')).get()!.value) as unknown;
+  const legacy = (db: ReturnType<typeof openDb>, value: Record<string, unknown>) =>
+    db
+      .insert(rustState)
+      .values({ key: 'desktopSettings', value: JSON.stringify(value) })
+      .run();
+  const OLD_FULL = { ...DEFAULT_SETTINGS, teamChat: false };
+
+  it('[AK B] nie gesetzt: an; ein anderer Schalter schreibt teamChat nicht mit', () => {
+    const db = openDb(':memory:');
+    const settings = createSettings(createStore(db));
+    expect(settings.get().teamChat).toBe(true);
+    settings.set({ speech: true });
+    expect(stored(db)).toEqual({ speech: true, v: 2 });
+    expect(createSettings(createStore(db)).get().teamChat).toBe(true);
+  });
+
+  it('[AK B] von Hand aus gesetzt: bleibt aus, auch nach weiteren Änderungen und Neustart', () => {
+    const db = openDb(':memory:');
+    createSettings(createStore(db)).set({ teamChat: false });
+    const again = createSettings(createStore(db));
+    again.set({ speech: true });
+    expect(createSettings(createStore(db)).get()).toMatchObject({ teamChat: false, speech: true });
+    expect(stored(db)).toEqual({ teamChat: false, speech: true, v: 2 });
+  });
+
+  it('[AK B] Eintrag einer früheren Fassung: teamChat true bleibt an, false (nicht unterscheidbar) wird an', () => {
+    const on = openDb(':memory:');
+    legacy(on, { ...OLD_FULL, teamChat: true, speech: true });
+    expect(createSettings(createStore(on)).get()).toMatchObject({ teamChat: true, speech: true });
+    const off = openDb(':memory:');
+    legacy(off, { ...OLD_FULL, death: false });
+    const settings = createSettings(createStore(off));
+    expect(settings.get()).toMatchObject({ teamChat: true, death: false });
+    // die nächste Änderung schreibt die neue Fassung; teamChat bleibt dabei „nie gesetzt“
+    settings.set({ silent: true });
+    expect(stored(off)).toMatchObject({ v: 2, death: false, silent: true });
+    expect((stored(off) as Record<string, unknown>).teamChat).toBeUndefined();
   });
 });
 
@@ -386,6 +430,8 @@ function activitySetup(db = openDb(':memory:')) {
   const spoken: string[] = [];
   const logs: string[] = [];
   const cached = { team: undefined as TeamMemberSummary[] | undefined };
+  /** Wartezeit vor Antworten im Teamchat (RCP-0056); in den meisten Tests 0 */
+  const delay = { ms: 0 };
   let changes = 0;
   const activity = createActivity({
     db,
@@ -397,6 +443,7 @@ function activitySetup(db = openDb(':memory:')) {
     speak: (t) => spoken.push(t),
     time: async () => '14:22 – 31 Minuten bis Nacht',
     lastTeam: (relayId) => (relayId === 'r1' ? cached.team : undefined),
+    answerDelay: () => delay.ms,
   });
   const events = (q: Record<string, unknown> = {}) => activity.api.events({ limit: 200, ...q }).events;
   const texts = (q: Record<string, unknown> = {}) => events(q).map((e) => e.text);
@@ -421,6 +468,7 @@ function activitySetup(db = openDb(':memory:')) {
     sent,
     chat,
     flush,
+    delay,
     changes: () => changes,
   };
 }
@@ -839,8 +887,9 @@ describe('RCP-0032 Timer und Teamchat', () => {
     expect(s.api.events({})).toEqual({ relayId: null, events: [], more: false });
   });
 
-  it('[AK Teamchat] ausgeschaltet (Standard): keine Antwort, kein Timer, keine Anmeldung am Teamchat', async () => {
+  it('[AK Teamchat] ausgeschaltet: keine Antwort, kein Timer, keine Anmeldung am Teamchat', async () => {
     const s = activitySetup();
+    s.api.setSettings({ teamChat: false });
     s.activity.connected();
     s.chat('!timer Recycler 10');
     s.chat('!time');
@@ -899,27 +948,46 @@ describe('RCP-0032 Timer und Teamchat', () => {
     s.activity.stop();
   });
 
-  it('[AK Teamchat] Ansage bei Ablauf nur eingeschaltet, für den aktiven Server und nicht verspätet', async () => {
+  // RCP-0056: angesagt werden nur Timer aus `!timer`, deren Anlegen diese App bestätigt hat (späte Antwort)
+  it('[AK Teamchat] Ansage bei Ablauf nur für bestätigte Chat-Timer, für den aktiven Server und nicht verspätet', async () => {
     const s = activitySetup();
     s.api.setSettings({ teamChat: true });
     s.activity.connected();
     s.activity.start();
-    s.api.createTimer('Ofen', 1);
+    s.chat('!timer Ofen 1');
+    await s.flush();
+    expect(s.sent()).toEqual(['Timer „Ofen“ läuft: 1 min']);
+    // in der App angelegt: nie im Teamchat
+    s.api.createTimer('Eigener', 1);
     s.time.t += 60_000;
     s.activity.watch();
     await s.flush();
-    expect(s.sent()).toEqual(['Timer „Ofen“ ist abgelaufen']);
+    expect(s.sent()).toEqual(['Timer „Ofen“ läuft: 1 min', 'Timer „Ofen“ ist abgelaufen']);
+    expect(s.texts().slice(0, 2).sort()).toEqual(['Timer „Eigener“ ist abgelaufen', 'Timer „Ofen“ ist abgelaufen']);
     // anderer Server aktiv: keine Ansage dort
-    s.api.createTimer('Recycler', 1);
+    s.time.t += COMMAND_COOLDOWN_MS;
+    s.chat('!timer Recycler 1');
+    await s.flush();
     s.link.active = { relayId: 'r2', name: 'Server Zwei' };
     s.time.t += 60_000;
     s.activity.watch();
     await s.flush();
-    expect(s.sent()).toHaveLength(1);
+    expect(s.sent()).toHaveLength(3);
     expect(s.events({ scope: 'all', kinds: ['timer'] })[0]).toMatchObject({ relayId: 'r1', type: 'expired' });
-    // abgelaufen, während die App aus war: Ereignis und Benachrichtigung, aber keine Ansage
+    // abgebrochen: keine Ansage
     s.link.active = { relayId: 'r1', name: 'Server Eins' };
-    s.api.createTimer('Spät', 1);
+    s.time.t += COMMAND_COOLDOWN_MS;
+    s.chat('!timer Weg 1');
+    await s.flush();
+    s.api.cancelTimer(s.api.state().timers[0]!.id);
+    s.time.t += 60_000;
+    s.activity.watch();
+    await s.flush();
+    expect(s.sent()).toHaveLength(4);
+    // abgelaufen, während die App aus war: Ereignis und Benachrichtigung, aber keine Ansage
+    s.time.t += COMMAND_COOLDOWN_MS;
+    s.chat('!timer Spät 1');
+    await s.flush();
     s.activity.stop();
     const b = activitySetup(s.db);
     b.activity.connected();
@@ -930,6 +998,75 @@ describe('RCP-0032 Timer und Teamchat', () => {
     expect(b.shown).toHaveLength(1);
     expect(b.sent()).toEqual([]);
     b.activity.stop();
+  });
+
+  it('[RCP-0056] steht in der Wartezeit schon eine Antwort im Chat, schweigt die App; der Timer entsteht trotzdem', async () => {
+    const s = activitySetup();
+    s.activity.connected();
+    s.activity.start();
+    s.delay.ms = 80;
+    // Frage und Antwort einer anderen App (anderer Absender) innerhalb der Wartezeit
+    s.chat('!time', 'Bob');
+    s.chat('09:15 – 3 Minuten bis Tag', 'Carla');
+    s.chat('!timer Ofen 5', 'Bob');
+    s.chat('Timer „Ofen“ läuft: 5 min', 'Carla');
+    await sleep(200);
+    expect(s.sent()).toEqual([]);
+    expect(s.link.requests.filter((r) => 'getTime' in r)).toEqual([]);
+    expect(s.api.state().timers).toMatchObject([{ name: 'Ofen', by: 'Bob' }]);
+    expect(s.logs).toContain('teamchat: !time schon von einer anderen App beantwortet');
+    // eine Antwort, die nicht passt, hält die eigene nicht auf
+    s.time.t += COMMAND_COOLDOWN_MS;
+    s.chat('!time', 'Bob');
+    s.chat('14:22 Uhr ist es', 'Carla');
+    s.chat('!timer', 'Bob');
+    s.chat('Timer abgelaufen', 'Carla');
+    await sleep(200);
+    expect(s.sent()).toEqual(['14:22 – 31 Minuten bis Nacht', 'Timer: Ofen 4:57']);
+    // die Ansage beim Ablauf macht nur, wer bestätigt hat: hier niemand von dieser App
+    s.time.t += 5 * 60_000;
+    s.activity.watch();
+    await sleep(50);
+    expect(s.sent()).toHaveLength(2);
+    s.activity.stop();
+  });
+
+  it('[RCP-0056] die Wartezeit liegt zwischen 0,3 und 1,5 s; ausgeschaltet während der Wartezeit: keine Antwort', async () => {
+    const { ANSWER_DELAY_MIN_MS, ANSWER_DELAY_MAX_MS } = await import('../apps/desktop/src/main/chatcommands.js');
+    expect([ANSWER_DELAY_MIN_MS, ANSWER_DELAY_MAX_MS]).toEqual([300, 1_500]);
+    const s = activitySetup();
+    s.activity.connected();
+    s.delay.ms = 60;
+    s.chat('!time');
+    s.api.setSettings({ teamChat: false });
+    await sleep(150);
+    expect(s.sent()).toEqual([]);
+  });
+
+  it('[RCP-0056] Form der Antworten: `!time` wie beim Bot, `!timer` wie die App sie schreibt, unabhängig vom Absender', () => {
+    for (const t of [
+      '14:22 – 31 Minuten bis Nacht',
+      '06:01 – 1 Minute bis Tag',
+      '23:59 (Tag-/Nacht-Länge wird noch gemessen)',
+    ]) {
+      expect(isAnswer('time', t), t).toBe(true);
+    }
+    for (const t of ['14:22', 'Keine Zeit: Server antwortet nicht', '!time', 'es ist 14:22 – 31 Minuten bis Nacht']) {
+      expect(isAnswer('time', t), t).toBe(false);
+    }
+    for (const t of [
+      'Timer „Ofen“ läuft: 3 min',
+      'Timer: Ofen 2:59, Recycler 1:02:00',
+      'Timer: 1 bis 1440 Minuten',
+      'Timer: Höchstens 5 Timer aus dem Teamchat gleichzeitig.',
+      'Keine Timer. Anlegen: !timer <Name> <Minuten>',
+      'Aufruf: !timer <Name> <Minuten> oder !timer für die Liste',
+    ]) {
+      expect(isAnswer('timer', t), t).toBe(true);
+    }
+    for (const t of ['Timer „Ofen“ ist abgelaufen', '!timer Ofen 3', '14:22 – 31 Minuten bis Nacht']) {
+      expect(isAnswer('timer', t), t).toBe(false);
+    }
   });
 
   it('[AK Teamchat] lange Antworten sind auf 128 Zeichen gekürzt; ohne Verbindung nur ein Eintrag im Log', async () => {
@@ -1529,16 +1666,17 @@ describe('RCP-0032 Verdrahtung im Kern der App', () => {
     await s.core.stop();
   });
 
-  it('[AK Teamchat] `!time` und `!timer` über die Verbindung, nur eingeschaltet', async () => {
+  it('[AK Teamchat] `!time` und `!timer` über die Verbindung, nur eingeschaltet', { timeout: 15_000 }, async () => {
     const s = await coreSetup();
     const say = (message: string) =>
       s.relay.broadcast({ teamMessage: { message: { steamId: '2', name: 'Bob', message } } });
-    say('!time');
-    await sleep(20);
-    expect(s.relay.sent).toEqual([]);
-    expect(s.relay.count('getTeamChat')).toBe(0);
-    s.core.activity.setSettings({ teamChat: true });
+    // RCP-0056: standardmäßig an (Anmeldung am Teamchat nach der Verbindung); ausgeschaltet keine Antwort
     await until(() => s.relay.count('getTeamChat') === 1, 'Teamchat angemeldet');
+    s.core.activity.setSettings({ teamChat: false });
+    say('!time');
+    await sleep(1_700);
+    expect(s.relay.sent).toEqual([]);
+    s.core.activity.setSettings({ teamChat: true });
     say('!time');
     await until(() => s.relay.sent.length === 1, 'Antwort auf !time');
     expect(s.relay.sent[0]).toMatch(/^14:22/);

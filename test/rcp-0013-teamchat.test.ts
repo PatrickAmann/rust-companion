@@ -367,174 +367,29 @@ describe('RCP-0013-chat getTeamChat', () => {
   });
 });
 
-describe('RCP-0013-chat Piscord → Spiel', () => {
-  it('[AK2] Nachricht im Kanal team geht als "[<Piscord-Name>] <Text>" ins Spiel', async () => {
+// RCP-0056: Die Richtung Piscord → Spiel samt Antworten („Nicht ins Spiel gesendet …“) und Echo-Schutz ist entfallen.
+describe('RCP-0056 Piscord → Spiel entfällt', () => {
+  it('[RCP-0056] Nachrichten im Kanal team gehen nicht ins Spiel und bekommen keine Antwort', async () => {
     const env = await ready();
+    const before = env.chat.to(TEAM).length;
     env.chat.say('Moin Team', { author: BOB });
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toEqual(['[Bob] Moin Team']));
-    expect(env.relay.all('sendTeamMessage')[0]).toEqual({ sendTeamMessage: { message: '[Bob] Moin Team' } });
-  });
-
-  it('[AK2] ohne Piscord-Namen die ersten 8 Zeichen des Fingerprints', async () => {
-    const env = await ready();
-    env.chat.say('anonym', { author: NONAME });
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toEqual([`[${NONAME.slice(0, 8)}] anonym`]));
-  });
-
-  it('[AK2] mehrzeiliger Text wird zu einer Zeile, Steuerzeichen entfernt', async () => {
-    const env = await ready();
-    env.chat.say('eins\nzwei\r\n\tdrei\u0007vier');
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
-    const t = env.relay.sentTexts()[0]!;
-    expect(t.startsWith('[Alice] eins zwei drei')).toBe(true);
-    expect(t).not.toMatch(/[\n\r\t\u0007]/);
-  });
-
-  it('[AK2] Text länger als 128 Zeichen: auf 127 gekürzt plus "…"', async () => {
-    const env = await ready();
-    env.chat.say('a'.repeat(300), { author: BOB });
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
-    expect(env.relay.sentTexts()[0]).toBe(`[Bob] ${'a'.repeat(127 - 6)}…`);
-  });
-
-  it('[AK2] genau 128 Zeichen bleiben unverändert (Grenzfall)', async () => {
-    const env = await ready();
-    const text = 'b'.repeat(128 - '[Bob] '.length);
-    env.chat.say(text, { author: BOB });
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toEqual([`[Bob] ${text}`]));
-  });
-
-  it('[AK2] Kürzung zählt Unicode-Codepunkte, nicht UTF-16-Einheiten', async () => {
-    const env = await ready();
-    env.chat.say('😀'.repeat(200), { author: BOB });
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
-    const t = env.relay.sentTexts()[0]!;
-    expect([...t]).toHaveLength(128);
-    expect(t).toBe(`[Bob] ${'😀'.repeat(121)}…`);
-  });
-
-  it('[AK2 Ausnahmen] Befehle mit ! gehen nicht ins Spiel', async () => {
-    const env = await ready();
-    env.chat.say('!rust status');
-    env.chat.say('!pop');
-    env.chat.say('  !rust status');
+    env.chat.say('noch eine Zeile');
     await settle();
     expect(env.relay.all('sendTeamMessage')).toHaveLength(0);
+    expect(notSent(env)).toEqual([]);
+    expect(env.chat.to(TEAM).slice(before)).toEqual([]);
   });
 
-  it('[AK2 Ausnahmen] Nachrichten von Bots gehen nicht ins Spiel', async () => {
-    const env = await ready();
-    env.chat.say('Ich bin ein Bot', { author: BOT, bot: true });
-    await settle();
-    expect(env.relay.all('sendTeamMessage')).toHaveLength(0);
-  });
-
-  it('[AK2 Ausnahmen] DMs, andere Kanäle und leere Texte gehen nicht ins Spiel', async () => {
-    const env = await ready();
-    env.chat.say('privat', { dm: true });
-    env.chat.say('anderer Kanal', { channelId: OTHER });
-    env.chat.say('allgemein', { channelId: CH });
-    env.chat.say('');
-    env.chat.say('   \n\t ');
-    await settle();
-    expect(env.relay.all('sendTeamMessage')).toHaveLength(0);
-  });
-
-  it('[AK2 Reihenfolge] mehrere Nachrichten gehen in der Reihenfolge des Eintreffens ins Spiel', async () => {
-    const env = await ready();
-    env.relay.sendDelays = [60, 0, 0];
-    env.chat.say('eins');
-    env.chat.say('zwei', { author: BOB });
-    env.chat.say('drei');
-    await vi.waitFor(() => expect(env.relay.order).toHaveLength(3), { timeout: 2000 });
-    expect(env.relay.order).toEqual(['[Alice] eins', '[Bob] zwei', '[Alice] drei']);
-  });
-});
-
-describe('RCP-0013-chat Fehler beim Senden', () => {
-  it('[AK2 ohne Verbindung] Server nicht verbunden: Antwort mit Grund, keine Anfrage', async () => {
-    const env = await boot({ noAutoConnect: true });
-    await pairing(env);
-    env.chat.say('hört mich wer?');
-    await vi.waitFor(() => expect(notSent(env)).toHaveLength(1));
-    expect(notSent(env)[0]).toMatch(/^Nicht ins Spiel gesendet: nicht verbunden/);
-    expect(env.relay.all('sendTeamMessage')).toHaveLength(0);
-  });
-
-  it('[AK2 ohne Verbindung] ohne gekoppelten Server nennt die Antwort den Grund aus der Rust+-Zeile', async () => {
+  it('[RCP-0056] ohne Verbindung ebenfalls keine Antwort im Kanal team', async () => {
     const env = await boot();
-    env.chat.say('hallo');
-    await vi.waitFor(() => expect(notSent(env)).toEqual(['Nicht ins Spiel gesendet: kein Server gekoppelt']));
-    expect(env.relay.conns).toHaveLength(0);
-  });
-
-  it('[Schnittstelle] wirft request: Antwort "Server antwortet nicht" und Protokoll teamchat', async () => {
-    const logs: string[] = [];
-    const env = await ready({ logs });
-    env.relay.failSend = new RustPlusError('UNAVAILABLE', 'timeout');
-    env.chat.say('hallo?');
-    await vi.waitFor(() => expect(notSent(env)).toEqual(['Nicht ins Spiel gesendet: Server antwortet nicht']));
-    expect(logs.some((l) => l.includes('teamchat'))).toBe(true);
-  });
-});
-
-describe('RCP-0013-chat Echo', () => {
-  it('[AK3] eigene gesendete Nachricht kommt nicht als Echo in den Kanal zurück', async () => {
-    const env = await ready();
-    env.chat.say('Moin', { author: BOB });
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toEqual(['[Bob] Moin']));
-    env.relay.game('[Bob] Moin', { steamId: ME, name: 'SteamAlice' });
+    env.chat.say('Moin Team', { author: BOB });
     await settle();
-    expect(chatLines(env, 'SteamAlice')).toEqual([]);
+    expect(env.chat.to(TEAM)).toEqual([]);
   });
 
-  it('[AK3] gleicher Text zweimal gesendet: zwei Echos unterdrückt, das dritte nicht', async () => {
+  it('[RCP-0056] gleicher Text von der SteamID des Haupt-Accounts kommt in den Kanal (kein Echo-Schutz mehr)', async () => {
     const env = await ready();
-    env.chat.say('ping', { author: BOB });
-    env.chat.say('ping', { author: BOB });
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(2));
-    for (let i = 0; i < 3; i++) env.relay.game('[Bob] ping', { steamId: ME, name: 'SteamAlice' });
-    await vi.waitFor(() => expect(chatLines(env, 'SteamAlice')).toHaveLength(1));
-    await settle();
-    expect(chatLines(env, 'SteamAlice')).toEqual(['SteamAlice: [Bob] ping']);
-  });
-
-  it('[AK3] nach 60 s wird der Eintrag nicht mehr unterdrückt', async () => {
-    const env = await ready();
-    env.chat.say('spät', { author: BOB });
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
-    env.time.t += 61 * SEC;
-    env.relay.game('[Bob] spät', { steamId: ME, name: 'SteamAlice' });
-    await vi.waitFor(() => expect(chatLines(env, 'SteamAlice')).toEqual(['SteamAlice: [Bob] spät']));
-  });
-
-  it('[AK3] innerhalb von 60 s (59 s danach) ist das Echo noch unterdrückt', async () => {
-    const env = await ready();
-    env.chat.say('knapp', { author: BOB });
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
-    env.time.t += 59 * SEC;
-    env.relay.game('[Bob] knapp', { steamId: ME, name: 'SteamAlice' });
-    await settle();
-    expect(chatLines(env, 'SteamAlice')).toEqual([]);
-  });
-
-  it('[AK3] eigene Nachricht desselben Spielers im Spiel (anderer Text) kommt durch', async () => {
-    const env = await ready();
-    env.chat.say('Moin', { author: BOB });
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
-    env.relay.game('ich tippe selbst', { steamId: ME, name: 'SteamAlice' });
-    await vi.waitFor(() => expect(chatLines(env, 'SteamAlice')).toEqual(['SteamAlice: ich tippe selbst']));
-    // der gemerkte Eintrag bleibt für das echte Echo erhalten
-    env.relay.game('[Bob] Moin', { steamId: ME, name: 'SteamAlice' });
-    await settle();
-    expect(chatLines(env, 'SteamAlice')).toEqual(['SteamAlice: ich tippe selbst']);
-  });
-
-  it('[AK3] gleicher Text von anderer SteamID kommt durch', async () => {
-    const env = await ready();
-    env.chat.say('Moin', { author: BOB });
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
-    env.relay.game('[Bob] Moin', { steamId: OTHER_STEAM, name: 'Carl' });
-    await vi.waitFor(() => expect(chatLines(env, 'Carl')).toEqual(['Carl: [Bob] Moin']));
+    env.relay.game('Hallo', { steamId: ME, name: 'Alice' });
+    await vi.waitFor(() => expect(chatLines(env, 'Alice')).toEqual(['Alice: Hallo']));
   });
 });

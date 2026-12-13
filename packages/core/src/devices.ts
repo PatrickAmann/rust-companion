@@ -1,15 +1,15 @@
-// Geräte-Kanal: je gekoppeltem Gerät des aktiven Servers eine Karte (bzw. Text) im Kanal `geraete`, mit Buttons zum Schalten.
+// Geräte-Kanal: je gekoppeltem Gerät des aktiven Servers eine Karte (bzw. Text) im Kanal `geraete`.
+// Nur Anzeige (RCP-0056): Schalten, Umbenennen und Entfernen geschehen in der App.
 import { and, asc, eq, ne, sql } from 'drizzle-orm';
 import { cardModes, fitCards } from './cards.js';
-import type { Button, Card, CardField, ChatPort, Interaction } from './chat.js';
+import type { Card, CardField, ChatPort, Interaction } from './chat.js';
 import type { Db } from './db/index.js';
 import { devices } from './db/schema.js';
 import type { Log } from './log.js';
-import { clipUnits, neutral, printable } from './rustplus/ports.js';
+import { neutral } from './rustplus/ports.js';
 import type { ServerLink } from './servers.js';
 
-const SWITCH_WAIT_MS = 8_000;
-const POLL_MS = 100;
+/** Buttons alter Karten (bis RCP-0055): werden nur noch beantwortet */
 const BUTTON_ID = /^geraet:(\d+):(an|aus|name|entfernen)$/;
 
 type Row = typeof devices.$inferSelect;
@@ -43,14 +43,10 @@ export interface Devices {
   broadcast(b: Record<string, unknown>): void;
   /** Raid-Alarm-Push: Smart Alarm mit diesem Kopplungsnamen wurde ausgelöst */
   alarmed(relayId: string, name: string, at: number): void;
-  /** Button-Druck; beantwortet ihn immer, ohne auf die Warteschlange zu warten */
-  press(i: Interaction): Promise<void>;
+  /** Druck auf einen Button einer alten Karte: beantwortet ihn mit `text`, schaltet nichts */
+  press(i: Interaction, text: string): Promise<void>;
   /** Geräte des aktiven Servers */
   list(): DeviceInfo[];
-  /** Gibt einem Gerät einen Namen und frischt die Karte auf; `undefined` bei unbekannter Nummer */
-  rename(n: number, alias: string): Promise<DeviceInfo | undefined>;
-  /** Entfernt Gerät und Nachricht; `undefined` bei unbekannter Nummer */
-  remove(n: number): Promise<DeviceInfo | undefined>;
 }
 
 const num = (v: unknown): number => {
@@ -72,9 +68,8 @@ export function createDevices(opts: {
   now: () => number;
   timeZone: string;
   log: Log;
-  isStaff: (fingerprint: string) => boolean;
 }): Devices {
-  const { db, chat, servers, channelFor, formatDuration, now, timeZone, log, isStaff } = opts;
+  const { db, chat, servers, channelFor, formatDuration, now, timeZone, log } = opts;
   const dateParts = new Intl.DateTimeFormat('de-DE', {
     timeZone,
     day: '2-digit',
@@ -169,52 +164,19 @@ export function createDevices(opts: {
           ? 'danger'
           : 'neutral';
 
-    let buttons: Button[][] | undefined;
-    if (modes.buttons) {
-      const id = (action: string) => `geraet:${row.entityId}:${action}`;
-      const row1: Button[] = [];
-      if (row.type === 'Smart Switch') {
-        if (stand?.value !== true) {
-          row1.push({ id: id('an'), label: 'Einschalten', style: 'primary', icon: 'power' });
-        }
-        if (stand?.value !== false) {
-          row1.push({ id: id('aus'), label: 'Ausschalten', style: 'danger', icon: 'power' });
-        }
-      }
-      if (blocked) for (const [k, b] of row1.entries()) row1[k] = { ...b, disabled: true };
-      if (modes.buttonInputs) {
-        row1.push(
-          {
-            id: id('name'),
-            label: 'Umbenennen',
-            icon: 'edit',
-            input: { label: 'Neuer Name', maxLength: 50, value: clipUnits(printable(row.alias ?? row.name, 50), 50) },
-          },
-          {
-            id: id('entfernen'),
-            label: 'Entfernen',
-            style: 'danger',
-            icon: 'trash',
-            confirm: { text: `${title} wirklich entfernen?`, label: 'Entfernen' },
-          },
-        );
-      }
-      buttons = row1.length > 0 ? [row1] : undefined;
-    }
-
-    const display = `${modes.cards ? 'cards' : 'text'}${modes.buttons ? '+buttons' : ''}`;
+    const display = modes.cards ? 'cards' : 'text';
     const content = modes.cards ? '' : [title, ...fields.map((f) => `${f.name}: ${f.value}`), footer].join('\n');
     const cards: Card[] | undefined = modes.cards ? fitCards([{ title, fields, footer, tone }]) : undefined;
-    const extra = { ...(cards && { cards }), ...(buttons && { buttons }) };
-    // leere Reihe im Button-Modus: beim Bearbeiten alte Buttons entfernen
-    const editExtra = { ...extra, ...(modes.buttons && !buttons && { buttons: null }) };
+    const extra = { ...(cards && { cards }) };
+    // im Button-Modus beim Bearbeiten die Buttons alter Karten entfernen
+    const editExtra = { ...extra, ...(modes.buttons && { buttons: null }) };
     return {
       channelId,
       display,
       content,
       extra,
       editExtra,
-      key: JSON.stringify([channelId, display, content, cards, buttons]),
+      key: JSON.stringify([channelId, display, content, cards]),
     };
   }
 
@@ -246,10 +208,18 @@ export function createDevices(opts: {
     const out = render(row, number, channelId);
     /** alte Nachricht, die nach dem Neusenden noch steht (anderer Kanal oder Modus) */
     let stale: number | undefined;
-    if (row.messageId !== null && row.channelId === channelId && row.display === out.display) {
+    // Karten mit Buttons (Anzeige `…+buttons`, bis RCP-0055) werden bearbeitet, nicht neu gesendet
+    const shown = row.display?.replace(/\+buttons$/, '');
+    if (row.messageId !== null && row.channelId === channelId && shown === out.display) {
       if (sent.get(key) === out.key) return;
       try {
         await chat.edit(row.messageId, out.content, out.editExtra);
+        if (row.display !== out.display) {
+          db.update(devices)
+            .set({ display: out.display })
+            .where(and(eq(devices.relayId, row.relayId), eq(devices.entityId, row.entityId)))
+            .run();
+        }
         sent.set(key, out.key);
         return;
       } catch (e) {
@@ -338,33 +308,6 @@ export function createDevices(opts: {
     if (error !== undefined) throw error;
   }
 
-  /** Antwort oder Fehler; nach 8 s (Uhr der App) `Error` */
-  function withDeadline<T>(promise: Promise<T>): Promise<T> {
-    const started = now();
-    let poll: NodeJS.Timeout | undefined;
-    const deadline = new Promise<never>((_, reject) => {
-      poll = setInterval(() => now() - started >= SWITCH_WAIT_MS && reject(new Error('Zeitüberschreitung')), POLL_MS);
-      poll.unref();
-    });
-    return Promise.race([promise, deadline]).finally(() => clearInterval(poll));
-  }
-
-  /** Setzt den Namen des Geräts (Zeile nach relayId + entityId) */
-  function renameEntity(relayId: string, entityId: string, alias: string): void {
-    db.update(devices)
-      .set({ alias })
-      .where(and(eq(devices.relayId, relayId), eq(devices.entityId, entityId)))
-      .run();
-  }
-
-  /** Löscht die Zeile des Geräts samt Stand; die Nachricht löscht der Aufrufer */
-  function removeEntity(relayId: string, entityId: string): void {
-    db.delete(devices)
-      .where(and(eq(devices.relayId, relayId), eq(devices.entityId, entityId)))
-      .run();
-    states.delete(keyOf({ relayId, entityId }));
-  }
-
   async function answer(i: Interaction, text: string): Promise<void> {
     await chat.respond?.(i.id, text).catch(failed('Antwort'));
   }
@@ -405,74 +348,12 @@ export function createDevices(opts: {
         }
       }).catch(failed('Alarm'));
     },
-    async press(i) {
-      const m = BUTTON_ID.exec(i.buttonId);
-      if (!m) return;
-      const [, entityId, action] = m as unknown as [string, string, 'an' | 'aus' | 'name' | 'entfernen'];
-      const relayId = servers.active()?.relayId;
-      const found = relayId === undefined ? undefined : current(relayId, entityId);
-      // nur die aktuelle Karte des Geräts zählt
-      if (!relayId || !found || found.row.messageId !== i.messageId || i.channelId !== channelFor()) {
-        return answer(i, 'Gerät unbekannt.');
-      }
-      if (action === 'name' || action === 'entfernen') {
-        if (!isStaff(i.user)) {
-          return answer(i, 'Geräte umbenennen und entfernen dürfen nur Admins und Moderatoren.');
-        }
-        const n = found.number;
-        if (action === 'entfernen') {
-          removeEntity(relayId, entityId);
-          await deleteMessage(found.row);
-          return answer(i, `Gerät ${n} (${displayName(found.row)}) entfernt`);
-        }
-        const alias = printable(i.value ?? '', 50);
-        if (!alias) return answer(i, 'Name fehlt.');
-        renameEntity(relayId, entityId, alias);
-        await answer(i, `Gerät ${n} heißt jetzt ${neutral(alias, 100)}`);
-        void enqueue(() => syncOne(relayId, entityId)).catch(failed('Karte'));
-        return;
-      }
-      if (!servers.connected()) return answer(i, `Nicht geschaltet: ${reason()}`);
-      const value = action === 'an';
-      try {
-        await withDeadline(servers.request({ entityId: Number(entityId), setEntityValue: { value } }));
-      } catch (e) {
-        const text = String(e instanceof Error ? e.message : e).includes('Relay-Fehler')
-          ? 'Gerät nicht erreichbar'
-          : 'Server antwortet nicht';
-        return answer(i, `Nicht geschaltet: ${text}`);
-      }
-      await answer(i, `${displayName(found.row)} ist ${value ? 'an' : 'aus'}.`);
-      void enqueue(async () => {
-        const again = current(relayId, entityId);
-        if (!again) return;
-        if (servers.connected()) await fetchState(again.row);
-        await syncOne(relayId, entityId);
-      }).catch(failed('Auffrischen'));
+    async press(i, text) {
+      if (BUTTON_ID.test(i.buttonId)) await answer(i, text);
     },
     list() {
       const server = servers.active();
       return server ? rowsOf(server.relayId).map(infoOf) : [];
-    },
-    rename(n, alias) {
-      return enqueue(async () => {
-        const server = servers.active();
-        const row = server && rowsOf(server.relayId)[n - 1];
-        if (!server || !row) return undefined;
-        renameEntity(row.relayId, row.entityId, alias);
-        await syncOne(server.relayId, row.entityId).catch(failed('Karte'));
-        return infoOf({ ...row, alias }, n - 1);
-      });
-    },
-    remove(n) {
-      return enqueue(async () => {
-        const server = servers.active();
-        const row = server && rowsOf(server.relayId)[n - 1];
-        if (!server || !row) return undefined;
-        await deleteMessage(row);
-        removeEntity(row.relayId, row.entityId);
-        return infoOf(row, n - 1);
-      });
     },
   };
   return self;

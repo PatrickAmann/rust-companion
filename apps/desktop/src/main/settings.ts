@@ -12,12 +12,18 @@ export const DEFAULT_SETTINGS: NotifySettings = {
   timer: true,
   speech: false,
   silent: false,
-  // aus: läuft der Bot im selben Team, würden sonst zwei antworten
-  teamChat: false,
+  // an seit RCP-0056: der Bot antwortet nicht mehr, mehrere Apps im Team stimmen sich über die Wartezeit ab
+  teamChat: true,
   tracker: true,
 };
 
 const SETTINGS_KEY = 'desktopSettings';
+/**
+ * Fassung des gespeicherten Eintrags (RCP-0056). Ab Fassung 2 stehen dort nur Schalter, die der Nutzer selbst
+ * gesetzt hat; fehlt einer, gilt der Standard. Ältere Einträge enthalten alle Schalter (auch nie berührte, mit dem
+ * damaligen Standard); dort ist `teamChat: false` nicht von „nie gesetzt“ zu unterscheiden und gilt als nie gesetzt.
+ */
+const SETTINGS_VERSION = 2;
 
 export interface Store {
   /** JSON-Wert unter dem Schlüssel; `fallback` bei fehlendem oder unlesbarem Eintrag */
@@ -93,13 +99,20 @@ export function createSettings(store: Store): Settings {
     }
     return out;
   };
-  const get = (): NotifySettings => ({ ...DEFAULT_SETTINGS, ...clean(store.read<unknown>(SETTINGS_KEY, {})) });
+  /** Vom Nutzer gesetzte Schalter */
+  const own = (): Partial<NotifySettings> => {
+    const raw = store.read<unknown>(SETTINGS_KEY, {});
+    const out = clean(raw);
+    const version = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).v : undefined;
+    if (version !== SETTINGS_VERSION && out.teamChat === false) delete out.teamChat;
+    return out;
+  };
+  const get = (): NotifySettings => ({ ...DEFAULT_SETTINGS, ...own() });
   return {
     get,
     set(patch) {
-      const next = { ...get(), ...clean(patch) };
-      store.write(SETTINGS_KEY, next);
-      return next;
+      store.write(SETTINGS_KEY, { ...own(), ...clean(patch), v: SETTINGS_VERSION });
+      return get();
     },
   };
 }

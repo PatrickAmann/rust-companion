@@ -1,4 +1,4 @@
-// RCP-0025-spielbefehl: Verhaltenstests für !time im Teamchat des Spiels (Aufbau wie rcp-0013-teamchat).
+// RCP-0025-spielbefehl: !time im Teamchat des Spiels; seit RCP-0056 antwortet der Bot dort nicht mehr (Aufbau wie rcp-0013-teamchat).
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -300,182 +300,52 @@ async function piscordTime(env: Env) {
 }
 const gameTimeCalls = (env: Env) => env.relay.all('getTime').length;
 
-describe('RCP-0025-spielbefehl !time im Spiel', () => {
-  it('[AK1] !time im Teamchat: Antwort per sendTeamMessage, gleiche Ausgabe wie in Piscord, ohne Präfix', async () => {
+// RCP-0056: Der Bot beantwortet `!time` im Teamchat nicht mehr (das tut die App); `!time` in Piscord bleibt.
+describe('RCP-0056 !time im Spiel: keine Antwort des Bots', () => {
+  it('[RCP-0056] !time im Teamchat: keine Antwort, keine Zeitabfrage; die Nachricht erscheint im Kanal team', async () => {
     const env = await ready();
-    const expected = await piscordTime(env);
-    expect(expected).toMatch(/^\d\d:\d\d/);
+    const calls = gameTimeCalls(env);
     env.relay.game('!time');
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toEqual([expected]));
-    expect(env.relay.sentTexts()[0]).not.toMatch(/^\[/);
-    expect(env.relay.all('sendTeamMessage')[0]).toEqual({ sendTeamMessage: { message: expected } });
-  });
-
-  it('[AK1] !TIME und " !time " (Groß-/Kleinschreibung, trim) lösen die Antwort aus', async () => {
-    const env = await ready();
-    const expected = await piscordTime(env);
     env.relay.game('!TIME');
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toEqual([expected]));
-    env.relay.game('  !time \n');
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toEqual([expected, expected]));
-  });
-
-  it('[AK1] Nachricht eines anderen Team-Mitglieds (Bob) löst aus', async () => {
-    const env = await ready();
-    const expected = await piscordTime(env);
     env.relay.game('!time', { steamId: STEAM[BOB]!, name: 'SteamBob' });
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toEqual([expected]));
-  });
-
-  it('[AK2] Antwort hält die Längengrenze von 128 Zeichen ein', async () => {
-    const env = await ready();
-    env.relay.game('!time');
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
-    expect([...env.relay.sentTexts()[0]!].length).toBeLessThanOrEqual(128);
-  });
-
-  it('[AK2] Antwort des Bots kommt nicht als Echo in den Kanal team zurück', async () => {
-    const env = await ready();
-    env.relay.game('!time');
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
-    const answer = env.relay.sentTexts()[0]!;
-    env.relay.game(answer, { steamId: ME, name: 'SteamAlice' });
+    await vi.waitFor(() => expect(chatLines(env, 'SteamBob')).toEqual(['SteamBob: !time']));
     await settle();
-    expect(chatLines(env, 'SteamAlice')).toEqual([]);
-    expect(env.chat.to(TEAM).filter((c) => c.includes(answer))).toEqual([]);
-  });
-
-  it('[AK2] Echo der Antwort löst selbst keinen Befehl aus (keine Schleife)', async () => {
-    const env = await ready();
-    env.relay.game('!time');
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
-    env.relay.game(env.relay.sentTexts()[0]!, { steamId: ME, name: 'SteamAlice' });
-    await settle();
-    expect(env.relay.sentTexts()).toHaveLength(1);
-  });
-
-  it('[AK3] ohne Kanal team funktioniert !time im Spiel trotzdem', async () => {
-    const env = await ready({ noTeamChannel: true });
-    env.relay.game('!time');
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
-    expect(env.relay.sentTexts()[0]).toMatch(/^\d\d:\d\d/);
-  });
-
-  it('[AK4] die Nachricht !time erscheint weiter als "<Name>: !time" im Kanal team', async () => {
-    const env = await ready();
-    env.relay.game('!time');
-    await vi.waitFor(() => expect(env.chat.to(TEAM)).toContain('Carl: !time'));
-    await vi.waitFor(() => expect(env.relay.sentTexts()).toHaveLength(1));
-  });
-
-  it('[AK5] andere Texte (!timex, !time jetzt, time, normaler Text) lösen nichts aus', async () => {
-    const env = await ready();
-    const before = gameTimeCalls(env);
-    for (const t of ['!timex', '!time jetzt', 'time', 'wie spät? !time', '!pop', 'hallo']) env.relay.game(t);
-    await settle();
+    expect(chatLines(env, 'Carl')).toEqual(['Carl: !time', 'Carl: !TIME']);
     expect(env.relay.all('sendTeamMessage')).toHaveLength(0);
-    expect(gameTimeCalls(env)).toBe(before);
+    expect(gameTimeCalls(env)).toBe(calls);
   });
 
-  it('[Schnittstelle] Senden scheitert: Protokoll teamchat, nichts im Spiel, Bot läuft weiter', async () => {
-    const logs: string[] = [];
-    const env = await ready({ logs });
-    env.relay.failSend = new RustPlusError('UNAVAILABLE', 'timeout');
-    env.relay.game('!time');
-    await vi.waitFor(() => expect(logs.some((l) => l.includes('!time im Spiel nicht beantwortet'))).toBe(true));
-    expect(env.relay.order).toEqual([]);
-    env.relay.failSend = null;
-    env.relay.game('!time');
-    // order enthält nur erfolgreich gesendete Texte (sentTexts zählt auch den gescheiterten Versuch)
-    await vi.waitFor(() => expect(env.relay.order).toHaveLength(1));
-  });
-
-  it('[Review] mehrere !time kurz hintereinander: nur eine Antwort, solange eine aussteht', async () => {
+  it('[RCP-0056] !time in Piscord (Kanal und DM) antwortet weiter, ohne etwas ins Spiel zu senden', async () => {
     const env = await ready();
-    env.relay.game('!time');
-    env.relay.game('!time');
-    env.relay.game('!TIME');
-    await vi.waitFor(() => expect(env.relay.order).toHaveLength(1));
-    await settle();
-    expect(env.relay.order).toHaveLength(1);
-    // danach wird wieder geantwortet
-    env.relay.game('!time');
-    await vi.waitFor(() => expect(env.relay.order).toHaveLength(2));
-  });
-
-  it('[Schnittstelle] !time aus Piscord (Kanal team) geht weiterhin nicht ins Spiel', async () => {
-    const env = await ready();
+    expect(await piscordTime(env)).toMatch(/^\d\d:\d\d/);
+    env.chat.say('!time', { author: ALICE, dm: true });
+    await vi.waitFor(() => expect(env.chat.to(DM[ALICE]!).at(-1)).toMatch(/^\d\d:\d\d/));
     env.chat.say('!time');
     await settle();
     expect(env.relay.all('sendTeamMessage')).toHaveLength(0);
   });
-});
 
-describe('RCP-0025 createTeamChat direkt', () => {
-  const setup = (time: () => Promise<string>) => {
-    const logs: string[] = [];
+  it('[RCP-0056] createTeamChat kennt keine Befehle mehr: nur Weitergabe in den Kanal', async () => {
     const requests: Record<string, unknown>[] = [];
-    const chat = { send: async () => 1, memberName: () => 'Alice' } as unknown as ChatPort;
+    const sent: string[] = [];
+    const chat = {
+      send: async (_c: number, text: string) => {
+        sent.push(text);
+        return 1;
+      },
+    } as unknown as ChatPort;
     const servers = {
-      connected: () => true,
-      statusLines: () => [],
-      playerId: () => ME,
       request: async (body: Record<string, unknown>) => {
         requests.push(body);
         return {};
       },
     } as unknown as ServerLink;
-    const tc = createTeamChat({
-      chat,
-      servers,
-      channelFor: () => TEAM,
-      commands: { time },
-      now: () => T0,
-      log: (area, text) => logs.push(`${area} ${text}`),
-    });
-    const game = (message: string) =>
-      tc.broadcast({ teamMessage: { message: { steamId: OTHER_STEAM, name: 'Carl', message } } });
-    return { tc, logs, requests, game };
-  };
-
-  it('[Schnittstelle] time() wirft: Protokoll teamchat, nichts im Spiel, danach geht es weiter', async () => {
-    let fail = true;
-    const env = setup(async () => {
-      if (fail) throw new Error('zeit kaputt');
-      return '12:00 – 30 Minuten bis Nacht';
-    });
-    env.game('!time');
-    await vi.waitFor(() =>
-      expect(env.logs.some((l) => l.startsWith('teamchat') && l.includes('zeit kaputt'))).toBe(true),
-    );
-    expect(env.requests).toEqual([]);
-    fail = false;
-    env.game('!time');
-    await vi.waitFor(() =>
-      expect(env.requests).toEqual([{ sendTeamMessage: { message: '12:00 – 30 Minuten bis Nacht' } }]),
-    );
-  });
-
-  it('[AK2] zu lange Antwort wird auf 128 Zeichen gekürzt', async () => {
-    const env = setup(async () => 'x'.repeat(300));
-    env.game('!time');
-    await vi.waitFor(() => expect(env.requests).toHaveLength(1));
-    const msg = (env.requests[0]!.sendTeamMessage as { message: string }).message;
-    expect(msg).toBe(`${'x'.repeat(127)}…`);
-  });
-
-  it('[Review] !time-Antwort und Kanal→Spiel-Nachricht bleiben in Eingangsreihenfolge', async () => {
-    let release!: (v: string) => void;
-    const env = setup(() => new Promise<string>((r) => (release = r)));
-    env.game('!time');
-    env.tc.message({ channelId: TEAM, messageId: 1, author: ALICE, content: 'hallo', dm: false });
-    await sleep(20);
-    expect(env.requests).toEqual([]);
-    release('08:00 – 20 Minuten bis Nacht');
-    await vi.waitFor(() => expect(env.requests).toHaveLength(2));
-    expect(env.requests.map((r) => (r.sendTeamMessage as { message: string }).message)).toEqual([
-      '08:00 – 20 Minuten bis Nacht',
-      '[Alice] hallo',
-    ]);
+    const tc = createTeamChat({ chat, servers, channelFor: () => TEAM, log: () => {} });
+    tc.broadcast({ teamMessage: { message: { steamId: OTHER_STEAM, name: 'Carl', message: '!time' } } });
+    tc.connected();
+    await settle();
+    expect(sent).toEqual(['Carl: !time']);
+    expect(requests).toEqual([{ getTeamChat: {} }]);
+    expect(Object.keys(tc).sort()).toEqual(['broadcast', 'connected']);
   });
 });

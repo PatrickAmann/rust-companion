@@ -1,10 +1,12 @@
 // RCP-0015-geraete: Verhaltenstests für den Geräte-Kanal (Fake-Chat mit/ohne cards/buttons, Fake-Relay mit
 // getEntityInfo/setEntityValue/entityChanged, steuerbare Uhr, echte SQLite; Aufbau wie rcp-0012-team/rcp-0014-events).
+// RCP-0056: Karten ohne Buttons, kein Schalten, `!rust geraet <n> name|entfernen` und Buttons alter Karten antworten
+// mit DEVICES_IN_APP.
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../packages/core/src/app.js';
+import { createApp, DEVICES_IN_APP } from '../packages/core/src/app.js';
 import { cardModes } from '../packages/core/src/cards.js';
 import type { Button, Card, ChatChannel, ChatMessage, ChatPort } from '../packages/core/src/chat.js';
 import { openDb } from '../packages/core/src/db/index.js';
@@ -428,8 +430,6 @@ function msgOf(env: Env, n: number, channelId = GER): Msg {
 }
 const cardOf = (env: Env, n: number) => msgOf(env, n).cards![0]!;
 const fieldsOf = (c: Card) => Object.fromEntries((c.fields ?? []).map((f) => [f.name, f.value]));
-const rowOf = (m: Msg) => m.buttons?.[0] ?? [];
-const ids = (m: Msg) => rowOf(m).map((b) => b.id);
 
 async function respondText(env: Env, iid: string) {
   await vi.waitFor(() => expect(env.chat.responses.has(iid)).toBe(true));
@@ -448,6 +448,13 @@ const rows = (file: string) => {
     .all() as Record<string, unknown>[];
   db.$client.close();
   return r;
+};
+
+/** Name eines Geräts, wie ihn frühere Fassungen per `!rust geraet <n> name` setzten (RCP-0056: nur noch Bestand) */
+const setAlias = (file: string, entityId: number, alias: string) => {
+  const db = openDb(file);
+  db.$client.prepare('update devices set alias = ? where entity_id = ?').run(alias, String(entityId));
+  db.$client.close();
 };
 
 const say = async (env: Env, text: string, who = ADMIN) => {
@@ -483,17 +490,15 @@ describe('RCP-0015-geraete Karten', () => {
     expect(cardOf(env, 3).title).toBe('Lager');
   });
 
-  it('[AK Smart Switch] aus: Typ, Zustand aus, tone neutral, Button Einschalten + Umbenennen', async () => {
+  it('[AK Smart Switch] aus: Typ, Zustand aus, tone neutral, keine Buttons (RCP-0056)', async () => {
     const env = await ready({ caps: CARDS_BTN });
     const c = cardOf(env, 1);
     expect(fieldsOf(c)).toMatchObject({ Typ: 'Smart Switch', Zustand: 'aus' });
     expect(c.tone).toBe('neutral');
-    expect(rowOf(msgOf(env, 1))).toEqual([
-      { id: `geraet:${SW}:an`, label: 'Einschalten', style: 'primary', icon: 'power' },
-    ]);
+    expect(msgOf(env, 1).buttons).toBeUndefined();
   });
 
-  it('[AK Smart Switch] an: Zustand an, tone success, Button Ausschalten + Umbenennen', async () => {
+  it('[AK Smart Switch] an: Zustand an, tone success, keine Buttons (RCP-0056)', async () => {
     const env = await ready({ caps: CARDS_BTN }, DEVS, {
       ...DEFAULT_STATE,
       [SW]: { type: 1, payload: { value: true } },
@@ -501,21 +506,19 @@ describe('RCP-0015-geraete Karten', () => {
     const c = cardOf(env, 1);
     expect(fieldsOf(c)).toMatchObject({ Zustand: 'an' });
     expect(c.tone).toBe('success');
-    expect(rowOf(msgOf(env, 1))).toEqual([
-      { id: `geraet:${SW}:aus`, label: 'Ausschalten', style: 'danger', icon: 'power' },
-    ]);
+    expect(msgOf(env, 1).buttons).toBeUndefined();
   });
 
-  it('[AK Smart Switch] ohne Stand: Zustand unbekannt, beide Schalt-Buttons und Umbenennen', async () => {
+  it('[AK Smart Switch] ohne Stand: Zustand unbekannt, keine Buttons (RCP-0056)', async () => {
     const env = await boot({ caps: CARDS_BTN });
     await pairing(env);
     env.relay.timeouts.add(String(SW));
     await addDevices(env, [DEVS[0]!], SRV1, {});
     expect(fieldsOf(cardOf(env, 1))).toMatchObject({ Zustand: 'unbekannt' });
-    expect(ids(msgOf(env, 1))).toEqual([`geraet:${SW}:an`, `geraet:${SW}:aus`]);
+    expect(msgOf(env, 1).buttons).toBeUndefined();
   });
 
-  it('[AK Smart Alarm] bereit, noch nie ausgelöst, nur Umbenennen', async () => {
+  it('[AK Smart Alarm] bereit, noch nie ausgelöst, keine Buttons', async () => {
     const env = await ready({ caps: CARDS_BTN });
     const c = cardOf(env, 2);
     expect(fieldsOf(c)).toEqual({ Typ: 'Smart Alarm', Zustand: 'bereit', 'Zuletzt ausgelöst': 'noch nie' });
@@ -530,7 +533,7 @@ describe('RCP-0015-geraete Karten', () => {
     expect(c.tone).toBe('danger');
   });
 
-  it('[AK Storage Monitor] ohne Schutz: Füllstand, Inhalt mit Tausenderpunkt, kein Schutz, nur Umbenennen', async () => {
+  it('[AK Storage Monitor] ohne Schutz: Füllstand, Inhalt mit Tausenderpunkt, kein Schutz, keine Buttons', async () => {
     const env = await ready({ caps: CARDS_BTN });
     const c = cardOf(env, 3);
     expect(fieldsOf(c)).toEqual({
@@ -567,7 +570,7 @@ describe('RCP-0015-geraete Karten', () => {
 
   it('[AK Karte] Name: alias hat Vorrang vor Kopplungsname (Titel)', async () => {
     const env = await ready({ caps: CARDS });
-    await say(env, '!rust geraet 1 name Haupttor');
+    setAlias(env.file, SW, 'Haupttor');
     await env.app.devicesTick();
     expect(cardOf(env, 1).title).toBe('Haupttor');
   });
@@ -591,10 +594,11 @@ describe('RCP-0015-geraete Text ohne Karten', () => {
     expect(msgOf(env, 3).content).toContain('Inhalt: 1.234 Gegenstände');
   });
 
-  it('[AK Ohne Karten] nur buttons ohne cards: Text mit Buttons', async () => {
+  it('[AK Ohne Karten] nur buttons ohne cards: Text ohne Buttons (RCP-0056)', async () => {
     const env = await ready({ caps: ['buttons'] });
     expect(msgOf(env, 1).cards).toBeUndefined();
-    expect(ids(msgOf(env, 1))).toContain(`geraet:${SW}:an`);
+    expect(msgOf(env, 1).buttons).toBeUndefined();
+    expect(env.chat.sent.every((m) => m.buttons === undefined)).toBe(true);
   });
 
   it('[AK Ohne Buttons] mit cards ohne buttons: Karte, aber keine Buttons gesendet', async () => {
@@ -611,7 +615,7 @@ describe('RCP-0015-geraete Aktualisierung', () => {
     env.relay.changed(SW, { value: true });
     await vi.waitFor(() => expect(fieldsOf(cardOf(env, 1)).Zustand).toBe('an'));
     expect(cardOf(env, 1).tone).toBe('success');
-    expect(ids(msgOf(env, 1))[0]).toBe(`geraet:${SW}:aus`);
+    expect(msgOf(env, 1).buttons).toBeUndefined();
     expect(env.relay.count('getEntityInfo')).toBe(reqs);
   });
 
@@ -658,7 +662,7 @@ describe('RCP-0015-geraete Aktualisierung', () => {
 
   it('[AK Raid-Alarm-Push] Push mit anderem Namen (z. B. nur alias) lässt den Alarm unverändert', async () => {
     const env = await ready({ caps: CARDS });
-    await say(env, '!rust geraet 2 name Keller');
+    setAlias(env.file, AL, 'Keller');
     env.time.t += 7 * MIN;
     env.push.fire(ALICE, 'alarm', { type: 'alarm', id: SRV1.id, name: SRV1.name }, 'Keller', 'x');
     await settle();
@@ -674,126 +678,49 @@ describe('RCP-0015-geraete Aktualisierung', () => {
   });
 });
 
-describe('RCP-0015-geraete Schalten', () => {
-  it('[AK Schalten] Einschalten: setEntityValue true, Rückmeldung <Name> ist an., Karte zeigt an', async () => {
-    const env = await ready({ caps: CARDS_BTN });
-    const text = await pressText(env, 1, `geraet:${SW}:an`);
-    expect(text).toBe('Tor ist an.');
-    const set = env.relay.all().filter((r) => 'setEntityValue' in r);
-    expect(set).toEqual([expect.objectContaining({ entityId: SW, setEntityValue: { value: true } })]);
-    await vi.waitFor(() => expect(fieldsOf(cardOf(env, 1)).Zustand).toBe('an'));
-    expect(ids(msgOf(env, 1))[0]).toBe(`geraet:${SW}:aus`);
+// RCP-0056: Schalten aus Piscord entfällt; Buttons alter Karten werden nur noch beantwortet
+describe('RCP-0056 Buttons alter Karten', () => {
+  it('[RCP-0056] An, Aus, Umbenennen, Entfernen: fester Satz, kein setEntityValue, nichts geändert', async () => {
+    const env = await ready({ caps: [...CARDS_BTN, 'buttonInputs'] });
+    const before = rows(env.file);
+    for (const action of ['an', 'aus', 'name', 'entfernen']) {
+      expect(await pressText(env, 1, `geraet:${SW}:${action}`, ADMIN)).toBe(DEVICES_IN_APP);
+    }
+    expect(await pressText(env, 2, `geraet:${AL}:name`, ALICE)).toBe(DEVICES_IN_APP);
+    await settle();
+    expect(env.relay.count('setEntityValue')).toBe(0);
+    expect(rows(env.file)).toEqual(before);
+    expect(env.chat.live(GER)).toHaveLength(3);
   });
 
-  it('[AK Schalten] Ausschalten: setEntityValue false, Tor ist aus.', async () => {
-    const env = await ready({ caps: CARDS_BTN }, DEVS, {
-      ...DEFAULT_STATE,
-      [SW]: { type: 1, payload: { value: true } },
-    });
-    const text = await pressText(env, 1, `geraet:${SW}:aus`);
-    expect(text).toBe('Tor ist aus.');
-    await vi.waitFor(() => expect(fieldsOf(cardOf(env, 1)).Zustand).toBe('aus'));
-    expect(env.relay.all().filter((r) => 'setEntityValue' in r)).toEqual([
-      expect.objectContaining({ entityId: SW, setEntityValue: { value: false } }),
-    ]);
-  });
-
-  it('[AK Schalten] Rückmeldung nennt den alias', async () => {
+  it('[RCP-0056] auch auf unbekannte Geräte, alte Nachrichten und andere Kanäle derselbe Satz', async () => {
     const env = await ready({ caps: CARDS_BTN });
-    await say(env, '!rust geraet 1 name Haupttor');
-    expect(await pressText(env, 1, `geraet:${SW}:an`)).toBe('Haupttor ist an.');
-  });
-
-  it('[AK Schalten] Fehler Relay-Fehler: Nicht geschaltet: Gerät nicht erreichbar', async () => {
-    const env = await ready({ caps: CARDS_BTN });
-    env.relay.setMode = 'notfound';
-    expect(await pressText(env, 1, `geraet:${SW}:an`)).toBe('Nicht geschaltet: Gerät nicht erreichbar');
-  });
-
-  it('[AK Schalten] anderer Fehler: Nicht geschaltet: Server antwortet nicht', async () => {
-    const env = await ready({ caps: CARDS_BTN });
-    env.relay.setMode = 'timeout';
-    expect(await pressText(env, 1, `geraet:${SW}:an`)).toBe('Nicht geschaltet: Server antwortet nicht');
-  });
-
-  it('[AK Schalten] keine Antwort nach 8 s: Nicht geschaltet: Server antwortet nicht', async () => {
-    const env = await ready({ caps: CARDS_BTN });
-    env.relay.setMode = 'hang';
     const msgId = msgOf(env, 1).id;
-    vi.useFakeTimers();
-    const iid = env.chat.press(ALICE, msgId, `geraet:${SW}:an`);
-    for (let i = 0; i < 5; i++) {
-      env.time.t += SEC;
-      await vi.advanceTimersByTimeAsync(SEC);
-    }
-    expect(env.chat.responses.has(iid)).toBe(false);
-    for (let i = 0; i < 4; i++) {
-      env.time.t += SEC;
-      await vi.advanceTimersByTimeAsync(SEC);
-    }
-    expect(env.chat.responses.get(iid)).toBe('Nicht geschaltet: Server antwortet nicht');
-  });
-
-  it('[AK Schalten] ohne Verbindung: Nicht geschaltet: <Grund>, keine Anfrage', async () => {
-    const env = await boot({ caps: CARDS_BTN, noAutoConnect: true });
-    await pairing(env);
-    await addDevices(env);
-    const text = await pressText(env, 1, `geraet:${SW}:an`);
-    expect(text).toMatch(/^Nicht geschaltet: .*nicht verbunden/);
+    expect(await respondText(env, env.chat.press(ALICE, msgId, 'geraet:99999:an'))).toBe(DEVICES_IN_APP);
+    expect(await respondText(env, env.chat.press(ALICE, msgId + 5000, `geraet:${SW}:an`))).toBe(DEVICES_IN_APP);
+    expect(await respondText(env, env.chat.press(ALICE, msgId, `geraet:${SW}:an`, GER2))).toBe(DEVICES_IN_APP);
     expect(env.relay.count('setEntityValue')).toBe(0);
   });
 
-  it('[AK Schalten] Druck wird ohne Warten auf Ticks beantwortet (Tick hängt)', async () => {
+  it('[RCP-0056] ohne Verbindung derselbe Satz', async () => {
+    const env = await boot({ caps: CARDS_BTN, noAutoConnect: true });
+    await pairing(env);
+    await addDevices(env);
+    expect(await pressText(env, 1, `geraet:${SW}:an`)).toBe(DEVICES_IN_APP);
+    expect(env.relay.count('setEntityValue')).toBe(0);
+  });
+
+  it('[RCP-0056] Druck wird ohne Warten auf Ticks beantwortet (Tick hängt)', async () => {
     const env = await ready({ caps: CARDS_BTN });
     const msgId = msgOf(env, 1).id;
     let release!: () => void;
     env.relay.holdInfo = new Promise<void>((r) => (release = r));
     const tick = env.app.devicesTick();
     await settle();
-    const text = await respondText(env, env.chat.press(ALICE, msgId, `geraet:${SW}:an`));
-    expect(text).toBe('Tor ist an.');
+    expect(await respondText(env, env.chat.press(ALICE, msgId, `geraet:${SW}:an`))).toBe(DEVICES_IN_APP);
     env.relay.holdInfo = null;
     release();
     await tick;
-  });
-
-  it('[AK Umbenennen] Button Umbenennen antwortet nicht mehr mit dem Hinweis auf den Befehl (RCP-0016)', async () => {
-    const env = await ready({ caps: [...CARDS_BTN, 'buttonInputs'] });
-    expect(await pressText(env, 2, `geraet:${AL}:name`)).toBe(
-      'Geräte umbenennen und entfernen dürfen nur Admins und Moderatoren.',
-    );
-  });
-
-  it('[Schnittstelle Druck] Gerät unbekannt: Gerät unbekannt.', async () => {
-    const env = await ready({ caps: CARDS_BTN });
-    const id = env.chat.press(ALICE, msgOf(env, 1).id, 'geraet:99999:an');
-    expect(await respondText(env, id)).toBe('Gerät unbekannt.');
-    expect(env.relay.count('setEntityValue')).toBe(0);
-  });
-
-  it('[Schnittstelle Druck] Gerät eines anderen Servers: Gerät unbekannt.', async () => {
-    const env = await boot({ caps: CARDS_BTN });
-    await pairing(env, [SRV1, SRV2]);
-    await addDevices(env, [{ id: 5001, type: 1, name: 'Fremd' }], SRV2, {
-      5001: { type: 1, payload: { value: false } },
-    });
-    await addDevices(env, [DEVS[0]!]);
-    const id = env.chat.press(ALICE, msgOf(env, 1).id, 'geraet:5001:an');
-    expect(await respondText(env, id)).toBe('Gerät unbekannt.');
-  });
-
-  it('[Schnittstelle Druck] Druck auf einer alten Nachricht (nicht die gemerkte): Gerät unbekannt., kein Schalten', async () => {
-    const env = await ready({ caps: CARDS_BTN });
-    const id = env.chat.press(ALICE, msgOf(env, 1).id + 5000, `geraet:${SW}:an`);
-    expect(await respondText(env, id)).toBe('Gerät unbekannt.');
-    expect(env.relay.count('setEntityValue')).toBe(0);
-  });
-
-  it('[Schnittstelle Druck] Druck aus einem anderen Kanal als geraete: Gerät unbekannt., kein Schalten', async () => {
-    const env = await ready({ caps: CARDS_BTN });
-    const id = env.chat.press(ALICE, msgOf(env, 1).id, `geraet:${SW}:an`, GER2);
-    expect(await respondText(env, id)).toBe('Gerät unbekannt.');
-    expect(env.relay.count('setEntityValue')).toBe(0);
   });
 
   it('[Schnittstelle Druck] andere Button-IDs werden ignoriert (keine Antwort)', async () => {
@@ -805,15 +732,14 @@ describe('RCP-0015-geraete Schalten', () => {
 });
 
 describe('RCP-0015-geraete Nicht erreichbar und ohne Verbindung', () => {
-  it('[AK Nicht erreichbar] Relay-Fehler: Zustand nicht erreichbar, tone warning, alle Buttons disabled', async () => {
+  it('[AK Nicht erreichbar] Relay-Fehler: Zustand nicht erreichbar, tone warning, keine Buttons', async () => {
     const env = await ready({ caps: CARDS_BTN });
     env.relay.unreachable.add(String(SW));
     await env.app.devicesTick();
     const c = cardOf(env, 1);
     expect(fieldsOf(c).Zustand).toBe('nicht erreichbar');
     expect(c.tone).toBe('warning');
-    expect(rowOf(msgOf(env, 1)).length).toBeGreaterThan(0);
-    expect(rowOf(msgOf(env, 1)).every((b) => b.disabled === true)).toBe(true);
+    expect(msgOf(env, 1).buttons).toBeUndefined();
   });
 
   it('[AK Nicht erreichbar] anderer Fehler (Zeitüberschreitung): letzter Stand bleibt stehen', async () => {
@@ -822,7 +748,6 @@ describe('RCP-0015-geraete Nicht erreichbar und ohne Verbindung', () => {
     await env.app.devicesTick();
     expect(fieldsOf(cardOf(env, 1)).Zustand).toBe('aus');
     expect(cardOf(env, 1).tone).toBe('neutral');
-    expect(rowOf(msgOf(env, 1)).some((b) => b.disabled)).toBe(false);
   });
 
   it('[AK Nicht erreichbar] ohne Karten: Text nennt nicht erreichbar', async () => {
@@ -832,7 +757,7 @@ describe('RCP-0015-geraete Nicht erreichbar und ohne Verbindung', () => {
     expect(msgOf(env, 1).content).toContain('Zustand: nicht erreichbar');
   });
 
-  it('[AK Ohne Verbindung] unverbunden: Zustand unbekannt, Feld Rust+ mit Grund, warning, Buttons disabled', async () => {
+  it('[AK Ohne Verbindung] unverbunden: Zustand unbekannt, Feld Rust+ mit Grund, warning', async () => {
     const env = await boot({ caps: CARDS_BTN, noAutoConnect: true });
     await pairing(env);
     await addDevices(env);
@@ -840,12 +765,11 @@ describe('RCP-0015-geraete Nicht erreichbar und ohne Verbindung', () => {
     expect(fieldsOf(c).Zustand).toBe('unbekannt');
     expect(fieldsOf(c)['Rust+']).toContain('nicht verbunden');
     expect(c.tone).toBe('warning');
-    expect(rowOf(msgOf(env, 1)).every((b) => b.disabled === true)).toBe(true);
     expect(env.relay.count('getEntityInfo')).toBe(0);
   });
 
   it(
-    '[AK Ohne Verbindung] Verbindung bricht ab: letzter Stand plus Rust+-Grund, Buttons gesperrt; danach wieder frei',
+    '[AK Ohne Verbindung] Verbindung bricht ab: letzter Stand plus Rust+-Grund; danach ohne Grund',
     { timeout: 15_000 },
     async () => {
       const env = await ready({ caps: CARDS_BTN });
@@ -856,14 +780,13 @@ describe('RCP-0015-geraete Nicht erreichbar und ohne Verbindung', () => {
       expect(fieldsOf(c).Zustand).toBe('aus');
       expect(fieldsOf(c)['Rust+']).toContain('nicht verbunden');
       expect(c.tone).toBe('warning');
-      expect(rowOf(msgOf(env, 1)).every((b) => b.disabled === true)).toBe(true);
       // automatische Wiederverbindung (nach 5 s) abwarten, kein status von Hand
       await vi.waitFor(() => expect(env.relay.open()).toHaveLength(1), { timeout: 8000 });
       await settle();
       await env.app.devicesTick();
       c = cardOf(env, 1);
       expect(fieldsOf(c)['Rust+']).toBeUndefined();
-      expect(rowOf(msgOf(env, 1)).some((b) => b.disabled)).toBe(false);
+      expect(c.tone).toBe('neutral');
     },
   );
 });
@@ -894,7 +817,7 @@ describe('RCP-0015-geraete Nachrichten', () => {
     const env = await ready({ caps: CARDS_BTN });
     const r = rows(env.file);
     expect(r).toHaveLength(3);
-    expect(r[0]).toMatchObject({ channel_id: GER, message_id: msgOf(env, 1).id, display: 'cards+buttons' });
+    expect(r[0]).toMatchObject({ channel_id: GER, message_id: msgOf(env, 1).id, display: 'cards' });
     const env2 = await ready({ caps: CARDS });
     expect(rows(env2.file)[0]).toMatchObject({ display: 'cards' });
     const env3 = await ready({});
@@ -932,11 +855,30 @@ describe('RCP-0015-geraete Nachrichten', () => {
     expect(last.messageId).toBe(first);
     expect(last.extra?.cards?.[0] ? fieldsOf(last.extra.cards[0]).Zustand : last.content).toMatch(/an/);
     expect(fieldsOf(cardOf(env2, 1)).Zustand).toBe('an');
-    // Druck auf die gemerkte Nachricht (message_id aus der DB) schaltet genau einmal
+    // Druck auf die gemerkte Nachricht schaltet nicht (RCP-0056)
     const iid = env2.chat.press(ALICE, first, `geraet:${SW}:an`);
-    const reply = await respondText(env2, iid);
-    expect(reply).not.toBe('Gerät unbekannt.');
-    expect(env2.relay.count('setEntityValue')).toBe(1);
+    expect(await respondText(env2, iid)).toBe(DEVICES_IN_APP);
+    expect(env2.relay.count('setEntityValue')).toBe(0);
+  });
+
+  it('[RCP-0056] Karten mit Buttons aus früheren Fassungen werden bearbeitet (Buttons weg), nicht neu gesendet', async () => {
+    const env = await ready({ caps: CARDS_BTN });
+    const ids0 = env.chat.live(GER).map((m) => m.id);
+    await env.app.stop();
+    // Stand einer früheren Fassung: Anzeige `cards+buttons`, Karte mit Buttons
+    const db = openDb(env.file);
+    db.$client.prepare("update devices set display = 'cards+buttons'").run();
+    db.$client.close();
+    for (const id of ids0) env.chat.store.get(id)!.buttons = [[{ id: 'geraet:1:an', label: 'Einschalten' }]];
+    const env2 = await boot({ caps: CARDS_BTN, file: env.file, t: T0 + 10 * MIN, from: env });
+    await vi.waitFor(() => expect(env2.relay.open().length).toBeGreaterThan(0));
+    await settle();
+    await env2.app.devicesTick();
+    expect(env2.chat.sent).toEqual([]);
+    expect(env2.chat.live(GER).map((m) => m.id)).toEqual(ids0);
+    expect(env2.chat.live(GER).every((m) => m.buttons === undefined)).toBe(true);
+    expect(env2.chat.edits.every((e) => e.extra?.buttons === null)).toBe(true);
+    expect(rows(env.file).map((r) => r.display)).toEqual(['cards', 'cards', 'cards']);
   });
 
   it('[AK Gelöschte Nachricht] gemerkte Nachricht fehlt (NOT_FOUND): neu gesendet, danach diese bearbeitet', async () => {
@@ -1089,56 +1031,32 @@ describe('RCP-0015-geraete Befehle', () => {
     expect(out).not.toContain('Fremd');
   });
 
-  it('[AK Umbenennen] Admin: Rest der Nachricht als Name, Antwort, Karte aufgefrischt', async () => {
+  it('[RCP-0056] `!rust geraet <n> name|entfernen` (jede Form, jede Rolle): fester Satz, nichts geändert', async () => {
     const env = await ready({ caps: CARDS });
-    expect(await say(env, '!rust geraet 2 name Keller Alarm', ADMIN)).toBe('Gerät 2 heißt jetzt Keller Alarm');
-    await vi.waitFor(() => expect(cardOf(env, 2).title).toBe('Keller Alarm'));
-    expect(rows(env.file)[1]!.alias).toBe('Keller Alarm');
-  });
-
-  it('[AK Umbenennen] Moderator darf umbenennen', async () => {
-    const env = await ready({ caps: CARDS });
-    expect(await say(env, '!rust geraet 1 name Tür', MOD)).toBe('Gerät 1 heißt jetzt Tür');
-  });
-
-  it('[AK Umbenennen] Name wird auf 50 Zeichen begrenzt', async () => {
-    const env = await ready({ caps: CARDS });
-    await say(env, `!rust geraet 1 name ${'x'.repeat(80)}`);
-    expect((rows(env.file)[0]!.alias as string).length).toBeLessThanOrEqual(50);
-  });
-
-  it('[AK Umbenennen] leerer Name: Name fehlt.', async () => {
-    const env = await ready({ caps: CARDS });
-    expect(await say(env, '!rust geraet 1 name', ADMIN)).toBe('Name fehlt.');
-    expect(rows(env.file)[0]!.alias).toBeNull();
-  });
-
-  it('[AK Umbenennen] normales Mitglied: Rechte-Hinweis, nichts geändert', async () => {
-    const env = await ready({ caps: CARDS });
-    const text = 'Geräte umbenennen und entfernen dürfen nur Admins und Moderatoren.';
-    expect(await say(env, '!rust geraet 1 name Hack', ALICE)).toBe(text);
-    expect(await say(env, '!rust geraet 1 entfernen', ALICE)).toBe(text);
-    expect(rows(env.file)).toHaveLength(3);
-    expect(rows(env.file)[0]!.alias).toBeNull();
-  });
-
-  it('[AK Umbenennen] normales Mitglied mit falscher Befehlsform: Rechte-Antwort, nicht der Aufrufhinweis', async () => {
-    const env = await ready({ caps: CARDS });
-    expect(await say(env, '!rust geraet x', ALICE)).toBe(
-      'Geräte umbenennen und entfernen dürfen nur Admins und Moderatoren.',
-    );
-  });
-
-  it('[AK Umbenennen] unbekannte Nummer: Gerät unbekannt. Die Nummern stehen in `!rust geraete`.', async () => {
-    const env = await ready({ caps: CARDS });
-    const text = 'Gerät unbekannt. Die Nummern stehen in `!rust geraete`.';
-    expect(await say(env, '!rust geraet 9 name X', ADMIN)).toBe(text);
-    expect(await say(env, '!rust geraet 9 entfernen', ADMIN)).toBe(text);
+    const before = rows(env.file);
+    for (const [text, who] of [
+      ['!rust geraet 2 name Keller Alarm', ADMIN],
+      ['!rust geraet 1 name Tür', MOD],
+      ['!rust geraet 1 name', ADMIN],
+      ['!rust geraet 1 name Hack', ALICE],
+      ['!rust geraet 1 entfernen', ALICE],
+      ['!rust geraet 2 entfernen', MOD],
+      ['!rust geraet 9 entfernen', ADMIN],
+      ['!rust geraet x', ALICE],
+      ['!rust geraet', ADMIN],
+    ] as const) {
+      expect(await say(env, text, who)).toBe(DEVICES_IN_APP);
+    }
+    await env.app.devicesTick();
+    expect(rows(env.file)).toEqual(before);
+    expect(env.chat.live(GER)).toHaveLength(3);
+    expect(env.chat.deletes).toEqual([]);
   });
 
   it('[AK Alias bleibt] neue Kopplung desselben Geräts lässt alias und Nachricht unverändert', async () => {
     const env = await ready({ caps: CARDS });
-    await say(env, '!rust geraet 1 name Haupttor');
+    setAlias(env.file, SW, 'Haupttor');
+    await env.app.devicesTick();
     const before = rows(env.file)[0]!;
     env.push.fire(ALICE, 'pairing', entityBody(SRV1, 1, 'Tor neu', SW));
     await settle();
@@ -1159,24 +1077,5 @@ describe('RCP-0015-geraete Befehle', () => {
     env.push.fire(ALICE, 'pairing', entityBody(SRV1, 2, 'Raid-Alarm', AL));
     await settle();
     expect(rows(env.file)[1]!.last_triggered).toBe(at);
-  });
-
-  it('[AK Entfernen] entfernt Gerät und Nachricht, Antwort mit Nummer und Name, Nummern rücken nach', async () => {
-    const env = await ready({ caps: CARDS });
-    const id = msgOf(env, 2).id;
-    expect(await say(env, '!rust geraet 2 entfernen', MOD)).toBe('Gerät 2 (Raid-Alarm) entfernt');
-    expect(env.chat.deletes).toContain(id);
-    expect(env.chat.live(GER)).toHaveLength(2);
-    expect(rows(env.file)).toHaveLength(2);
-    expect(await say(env, '!rust geraete', ALICE)).toBe('1. Smart Switch Tor\n2. Storage Monitor Lager');
-    await env.app.devicesTick();
-    expect(env.chat.live(GER)).toHaveLength(2);
-  });
-
-  it('[AK Entfernen] Nachricht schon weg (NOT_FOUND) gilt als gelöscht', async () => {
-    const env = await ready({ caps: CARDS });
-    env.chat.gone.add(msgOf(env, 1).id);
-    expect(await say(env, '!rust geraet 1 entfernen', ADMIN)).toBe('Gerät 1 (Tor) entfernt');
-    expect(rows(env.file)).toHaveLength(2);
   });
 });

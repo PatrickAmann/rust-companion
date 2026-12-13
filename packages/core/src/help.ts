@@ -17,7 +17,7 @@ const WRITES: Record<ChannelRole, string> = {
   alarme: 'Raid-Alarme',
   events: 'Kartenereignisse, Login/Logout getrackter Spieler',
   geraete: 'Geräte-Karten',
-  team: 'Team-Ereignisse und Teamchat',
+  team: 'Team-Ereignisse und Teamchat aus dem Spiel',
 };
 
 /** Gruppen in fester Reihenfolge: Titel und Zeilen */
@@ -58,8 +58,7 @@ function groups(opts: HelpOptions): { title: string; lines: string[] }[] {
       title: 'Geräte',
       lines: [
         cmd('!rust geraete', 'Geräte des aktiven Servers auflisten'),
-        cmd('!rust geraet <n> name <Name>', 'Gerät umbenennen', true),
-        cmd('!rust geraet <n> entfernen', 'Gerät entfernen', true),
+        'Schalten, Umbenennen und Entfernen geschehen in der App (Geräte & Kameras).',
       ],
     },
     { title: 'Alarm', lines: [cmd('!rust alarm test', 'Test-Alarm senden', true)] },

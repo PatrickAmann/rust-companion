@@ -122,7 +122,6 @@ function setup(o: { taken?: string[]; noHotkeys?: boolean; db?: ReturnType<typeo
   const sleeps: number[] = [];
   const events: { relayId: string; kind: string; text: string; data: Record<string, unknown> }[] = [];
   const notes: Notice[] = [];
-  const said: string[] = [];
   const timers: { id: number; relayId: string; name: string; endsAt: number }[] = [];
   /** Zurückgestellte Aufrufe (gehaltener Push, wartende Szene): laufen erst mit `elapse` */
   const laters: { fn: () => void; ms: number; open: boolean }[] = [];
@@ -159,7 +158,6 @@ function setup(o: { taken?: string[]; noHotkeys?: boolean; db?: ReturnType<typeo
     record: (e) => void events.push(e),
     notify: (n) => void notes.push(n),
     silent: () => env.silent,
-    say: (text) => void said.push(text),
     startTimer(name, ms) {
       if (env.timerFail) return { ok: false, text: env.timerFail };
       timers.push({ id: timers.length + 1, relayId: env.active!.relayId, name, endsAt: time.t + ms });
@@ -205,7 +203,6 @@ function setup(o: { taken?: string[]; noHotkeys?: boolean; db?: ReturnType<typeo
     sleeps,
     events,
     notes,
-    said,
     timers,
     port,
     laters,
@@ -1178,7 +1175,6 @@ describe('RCP-0042 Oil-Rig-Timer', () => {
     s.auto.tick();
     s.auto.tick();
     expect(s.notes).toEqual([{ title: 'Oil Rig (groß): Kiste in 10 min offen', body: '', silent: false }]);
-    expect(s.said).toEqual(['Oil Rig (groß): Kiste in 10 min offen']);
     expect(s.events.at(-1)).toEqual({
       relayId: R1,
       kind: 'timer',
@@ -1187,7 +1183,11 @@ describe('RCP-0042 Oil-Rig-Timer', () => {
     });
     s.time.t += 5 * 60_000;
     s.auto.tick();
-    expect(s.said).toEqual(['Oil Rig (groß): Kiste in 10 min offen', 'Oil Rig (groß): Kiste in 5 min offen']);
+    // RCP-0056: Vorwarnungen nur als Benachrichtigung und Ereignis, nie im Teamchat (die Automation kennt ihn nicht)
+    expect(s.notes.map((n) => n.title)).toEqual([
+      'Oil Rig (groß): Kiste in 10 min offen',
+      'Oil Rig (groß): Kiste in 5 min offen',
+    ]);
     // abgelaufen (den Ablauf meldet der Timer selbst): danach startet die nächste Auslösung wieder
     s.time.t += 5 * 60_000;
     s.timers.length = 0;

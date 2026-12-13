@@ -758,24 +758,33 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(
         await cdp.eval('document.querySelector("[data-testid=setting-speech]").getAttribute("aria-checked")'),
       ).toBe('false');
+      // RCP-0056: Befehle im Teamchat standardmäßig an
       expect(
         await cdp.eval('document.querySelector("[data-testid=setting-teamChat]").getAttribute("aria-checked")'),
-      ).toBe('false');
+      ).toBe('true');
       await cdp.eval('document.querySelector("[data-testid=setting-speech]").click()');
       await cdp.waitFor(
         'document.querySelector("[data-testid=setting-speech]").getAttribute("aria-checked") === "true"',
         'Sprachausgabe an',
       );
       expect(await cdp.eval('window.rc.settings().then((s) => s.speech + "," + s.teamChat + "," + s.silent)')).toBe(
-        'true,false,false',
+        'true,true,false',
       );
       await cdp.eval('document.querySelector("[data-testid=notify-test]").click()');
       await cdp.waitFor('!!document.querySelector("[data-testid=notify-note]")', 'Test gesendet');
       const afterTest = await probeState();
       expect(afterTest.shown.at(-1)).toMatchObject({ title: 'Test-Benachrichtigung', silent: false });
       expect(afterTest.spoken).toEqual(['Raid-Alarm Test']);
-      // Befehle im Teamchat: aus = keine Antwort; eingeschaltet beantwortet die App `!timer`
+      // Befehle im Teamchat: bisher stand nichts im Teamchat (kein Probe-Timer wurde dort angesagt, RCP-0056);
+      // ausgeschaltet keine Antwort; eingeschaltet beantwortet die App `!timer` nach einer kurzen Wartezeit
+      expect((await probeState()).sent).toEqual([]);
+      await cdp.eval('document.querySelector("[data-testid=setting-teamChat]").click()');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=setting-teamChat]").getAttribute("aria-checked") === "false"',
+        'Teamchat-Befehle aus',
+      );
       await cdp.eval('window.rc.probe("chat", "!timer Ofen 3")');
+      await new Promise((r) => setTimeout(r, 1_800));
       await cdp.eval('document.querySelector("[data-testid=setting-teamChat]").click()');
       await cdp.waitFor(
         'document.querySelector("[data-testid=setting-teamChat]").getAttribute("aria-checked") === "true"',

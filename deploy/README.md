@@ -137,6 +137,15 @@ Members link their Rust+ account themselves: `!rust link` in a channel the bot c
 
 The bot does not create channels. Create channels in Piscord (e.g. `rust-info`, `rust-alarme`, `rust-events`, `rust-geraete`, `rust-team`); for private channels add the bot to the access list, otherwise it cannot see them. Channels named `rust-<role>` are used automatically. Alternatively an admin or moderator writes `!rust setup <role> [<role> ...]` in the desired channel (roles `info`, `alarme`, `events`, `geraete`, `team`); `!rust setup` without a role shows the assignment. The bot reports missing roles once at start in the first text channel.
 
+## Piscord only displays (since RCP-0056)
+
+The bot never changes anything in the game: it sends no `setEntityValue` and no `sendTeamMessage` over Rust+. Switching, renaming and removing devices happen in the desktop app.
+
+- The device cards in the `geraete` channel are display only, without buttons (cards from older versions lose their buttons at the next update of the card). `!rust geraete` still lists the devices; `!rust geraet <n> name …` and `!rust geraet <n> entfernen`, and a click on a button of an old card, answer with a fixed sentence and change nothing.
+- The team chat bridge only goes from the game to the `team` channel. Messages written in the `team` channel no longer go into the game and get no answer.
+- The bot no longer answers `!time` in the in-game team chat; `!time` in Piscord (channel and DM) still works. In the game the desktop app answers `!time` and `!timer` (setting "Befehle im Teamchat beantworten", on by default), as long as the app of a team member runs.
+- The setup commands stay for now: `!rust link`/`unlink`/`accounts`, `!rust server use`, `!rust main`, `!rust setup` and the test alarm.
+
 ## Companion server API (optional)
 
 With `RC_API_LISTEN` the service serves a JSON API for the desktop app: the tracked players (the same list as `!rust tracked`), their online/offline history, and tracking, untracking and regrouping. Without the variable nothing listens, exactly as before. The service records the history of tracked players on every successful Battlemetrics poll (each server once a minute, needs `RC_BM_TOKEN`), whether or not the API is on; it keeps 90 days.

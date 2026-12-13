@@ -1,4 +1,4 @@
-// RCP-0015: Details des Geräte-Moduls (Fake-Link, Fake-Chat, echte SQLite).
+// RCP-0015: Details des Geräte-Moduls (Fake-Link, Fake-Chat, echte SQLite); seit RCP-0056 nur Anzeige.
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -54,7 +54,6 @@ function setup(caps: string[] = ['cards', 'buttons']) {
     now: () => T0,
     timeZone: 'Europe/Berlin',
     log: () => {},
-    isStaff: (f) => f === 'staff',
   });
   const add = (entityId: string, type: string, name: string, relayId = 'R1') =>
     db.insert(devices).values({ relayId, entityId, type, name }).run();
@@ -70,7 +69,7 @@ describe('devices', () => {
     const card = t.sent[0]!.extra!.cards![0]!;
     expect(card.fields).toContainEqual({ name: 'Zustand', value: 'aus' });
     expect(card.footer).toBe('Gerät 1');
-    expect(t.sent[0]!.extra!.buttons![0]!.map((b) => b.id)).toEqual(['geraet:1:an']);
+    expect(t.sent[0]!.extra!.buttons).toBeUndefined();
     await t.dev.tick();
     expect(t.edits).toHaveLength(0);
     const before = t.link.requests.length;
@@ -80,7 +79,7 @@ describe('devices', () => {
     expect(t.link.requests.length - before).toBe(1);
   });
 
-  it('Relay-Fehler sperrt die Buttons', async () => {
+  it('Relay-Fehler: Karte warning, keine Buttons', async () => {
     const t = setup();
     t.add('1', 'Smart Switch', 'Lampe');
     t.link.reply = () => {
@@ -89,7 +88,7 @@ describe('devices', () => {
     await t.dev.tick();
     const msg = t.sent[0]!.extra!;
     expect(msg.cards![0]!.tone).toBe('warning');
-    expect(msg.buttons![0]!.every((b) => b.disabled)).toBe(true);
+    expect(msg.buttons).toBeUndefined();
   });
 
   it('Alarm false -> true setzt die Auslösezeit, Push über Kopplungsnamen', async () => {
@@ -105,29 +104,22 @@ describe('devices', () => {
     expect(t.db.select().from(devices).get()?.lastTriggered).toBe(T0 - 1000);
   });
 
-  it('Schalten: Erfolg und Fehler', async () => {
+  it('Druck auf alte Buttons: nur der übergebene Satz, keine Anfrage (RCP-0056)', async () => {
     const t = setup();
     t.add('1', 'Smart Switch', 'Lampe');
     await t.dev.tick();
-    const press = (buttonId: string) => t.dev.press({ id: 'i', messageId: 101, channelId: 9, buttonId, user: 'u' });
-    await press('geraet:1:an');
-    expect(t.link.requests.find((r) => r.setEntityValue)).toEqual({ entityId: 1, setEntityValue: { value: true } });
-    expect(t.responses.at(-1)).toBe('Lampe ist an.');
-    t.link.reply = () => {
-      throw new Error('Relay-Fehler: x');
-    };
-    await press('geraet:1:aus');
-    expect(t.responses.at(-1)).toBe('Nicht geschaltet: Gerät nicht erreichbar');
-    await press('geraet:9:an');
-    expect(t.responses.at(-1)).toBe('Gerät unbekannt.');
+    const before = t.link.requests.length;
+    const press = (buttonId: string) =>
+      t.dev.press({ id: 'i', messageId: 101, channelId: 9, buttonId, user: 'u' }, 'In der App.');
+    for (const b of ['geraet:1:an', 'geraet:1:aus', 'geraet:1:name', 'geraet:1:entfernen', 'geraet:9:an'])
+      await press(b);
     await press('foo:1:an');
-    expect(t.responses).toHaveLength(3);
-    t.link.connected = false;
-    await press('geraet:1:an');
-    expect(t.responses.at(-1)).toBe('Nicht geschaltet: nicht verbunden: getrennt');
+    expect(t.responses).toEqual(Array(5).fill('In der App.'));
+    expect(t.link.requests.length).toBe(before);
+    expect(t.dev.list()).toHaveLength(1);
   });
 
-  it('löscht Karten fremder Server; entfernen löscht Nachricht', async () => {
+  it('löscht Karten fremder Server', async () => {
     const t = setup();
     t.add('1', 'Smart Switch', 'Lampe');
     await t.dev.tick();
@@ -137,8 +129,7 @@ describe('devices', () => {
     expect(t.db.select().from(devices).get()?.messageId).toBeNull();
     t.link.active = { relayId: 'R1', name: 'S' };
     await t.dev.tick();
-    expect(await t.dev.remove(1)).toMatchObject({ name: 'Lampe' });
-    expect(t.deleted).toEqual([101, 102]);
-    expect(t.dev.list()).toEqual([]);
+    expect(t.sent).toHaveLength(2);
+    expect(t.dev.list()).toEqual([{ number: 1, type: 'Smart Switch', name: 'Lampe' }]);
   });
 });

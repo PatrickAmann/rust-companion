@@ -77,8 +77,6 @@ export interface Activity {
   startTimer(name: string, ms: number, by: string | null): ActionResult;
   /** Schreibt ein Ereignis ins Protokoll (Szenen, Regeln, Oil-Rig-Timer: RCP-0042) */
   note(e: { relayId: string; kind: EventKind; text: string; data: Record<string, unknown> }): void;
-  /** Ansage im Teamchat des aktiven Servers; nur mit der Einstellung „Teamchat“ und Verbindung */
-  say(text: string): void;
   /** Laufende Timer (ohne den übrigen Stand der Ansicht „Alarme & Timer“) */
   timers(): TimerSummary[];
 }
@@ -136,6 +134,8 @@ export function createActivity(opts: {
   quietAlarm?: (relayId: string, entityId: string) => boolean;
   /** Bestätigte Verbindung (siehe `link.ts`); ohne Angabe führt das Modul sie über `connected()` selbst */
   link?: LinkState;
+  /** Wartezeit vor einer Antwort im Teamchat (RCP-0056); Standard zufällig 0,3 bis 1,5 s, Tests: 0 */
+  answerDelay?: () => number;
 }): Activity {
   const { db, servers, now, log, onChange, lastTeam } = opts;
   const store = createStore(db);
@@ -320,12 +320,23 @@ export function createActivity(opts: {
         data: { type: 'expired', name: timer.name, late, ...(timer.by !== null && { chat: true }) },
         at: timer.endsAt,
       });
-      if (!late && servers.active()?.relayId === timer.relayId) chat.say(`Timer „${timer.name}“ ist abgelaufen`);
+      // Ansage nur für Timer aus `!timer`, deren Anlegen diese App bestätigt hat (RCP-0056)
+      if (!late && servers.active()?.relayId === timer.relayId)
+        chat.expired(timer.id, `Timer „${timer.name}“ ist abgelaufen`);
     },
     onError: (e) => log('app', `Timer melden fehlgeschlagen: ${String(e)}`),
   });
 
   function startTimer(rawName: string, ms: number, by: string | null): ActionResult {
+    const result = createTimer(rawName, ms, by);
+    return result.ok ? { ok: true } : result;
+  }
+
+  function createTimer(
+    rawName: string,
+    ms: number,
+    by: string | null,
+  ): { ok: false; text: string } | { ok: true; id: number } {
     const active = servers.active();
     if (!active) return { ok: false, text: 'Kein aktiver Server.' };
     const result = timers.create(active.relayId, rawName, ms, by);
@@ -337,7 +348,7 @@ export function createActivity(opts: {
       text: `Timer „${timer.name}“ gestartet (${hours(ms)})${by ? ` von ${by}` : ''}`,
       data: { type: 'started', name: timer.name, timerId: timer.id },
     });
-    return { ok: true };
+    return { ok: true, id: timer.id };
   }
 
   const chat = createChatCommands({
@@ -346,18 +357,25 @@ export function createActivity(opts: {
     time: opts.time,
     now,
     connected: up,
+    delay: opts.answerDelay,
     timer(cmd, by) {
       if ('list' in cmd) {
         const list = timers.list();
         const t = now();
-        return list.length > 0
-          ? `Timer: ${list.map((x) => `${x.name} ${clockText(x.endsAt - t)}`).join(', ')}`
-          : 'Keine Timer. Anlegen: !timer <Name> <Minuten>';
+        return {
+          text:
+            list.length > 0
+              ? `Timer: ${list.map((x) => `${x.name} ${clockText(x.endsAt - t)}`).join(', ')}`
+              : 'Keine Timer. Anlegen: !timer <Name> <Minuten>',
+        };
       }
-      if (cmd.minutes < 1 || cmd.minutes > TIMER_MINUTES_MAX) return `Timer: 1 bis ${TIMER_MINUTES_MAX} Minuten`;
-      const result = startTimer(cmd.name, cmd.minutes * 60_000, by);
+      if (cmd.minutes < 1 || cmd.minutes > TIMER_MINUTES_MAX) {
+        return { text: `Timer: 1 bis ${TIMER_MINUTES_MAX} Minuten` };
+      }
+      const result = createTimer(cmd.name, cmd.minutes * 60_000, by);
       log('teamchat', result.ok ? 'Timer über den Teamchat angelegt' : 'Timer über den Teamchat abgelehnt');
-      return result.ok ? `Timer „${printable(cmd.name, 40)}“ läuft: ${cmd.minutes} min` : `Timer: ${result.text}`;
+      if (!result.ok) return { text: `Timer: ${result.text}` };
+      return { text: `Timer „${printable(cmd.name, 40)}“ läuft: ${cmd.minutes} min`, timerId: result.id };
     },
     log,
   });
@@ -432,6 +450,7 @@ export function createActivity(opts: {
     cancelTimer(id) {
       const timer = timers.cancel(id);
       if (!timer) return { ok: false, text: 'Der Timer läuft nicht mehr.' };
+      chat.forget(timer.id);
       record({
         relayId: timer.relayId,
         kind: 'timer',
@@ -514,7 +533,6 @@ export function createActivity(opts: {
     },
     startTimer,
     note: (e) => void (stopped || record(e)),
-    say: (text) => void (stopped || chat.say(text)),
     pushAlarm(relayId, title, message) {
       // nur gekoppelte Server: ein Push mit fremder ID legt kein Protokoll an
       if (!db.select().from(serverTable).where(eq(serverTable.relayId, relayId)).get()) {

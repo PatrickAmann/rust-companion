@@ -39,8 +39,6 @@ const COMMANDS: [string, string, boolean | null][] = [
   ['Battlemetrics', '!rust players', false],
   ['Battlemetrics', '!rust tracked', false],
   ['Geräte', '!rust geraete', false],
-  ['Geräte', '!rust geraet <n> name <Name>', true],
-  ['Geräte', '!rust geraet <n> entfernen', true],
   ['Alarm', '!rust alarm test', true],
   ['Einrichtung', '!rust setup [<rolle> …]', true],
   ['Einrichtung', '!rust help', false],
