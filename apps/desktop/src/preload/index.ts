@@ -115,6 +115,19 @@ const api: DesktopApi = {
   copyBaseCode: (ctx, baseId, codeId) => ipcRenderer.invoke(CHANNELS.copyBaseCode, ctx, baseId, codeId),
   adoptBases: (ctx) => ipcRenderer.invoke(CHANNELS.adoptBases, ctx),
   dropPreviousBases: (ctx) => ipcRenderer.invoke(CHANNELS.dropPreviousBases, ctx),
+  setBaseVisibility: (ctx, from, id, visibility, marker) =>
+    ipcRenderer.invoke(CHANNELS.setBaseVisibility, ctx, from, id, visibility, marker),
+  setBaseCodeVisibility: (ctx, baseId, codeId, visibility, ack) =>
+    ipcRenderer.invoke(CHANNELS.setBaseCodeVisibility, ctx, baseId, codeId, visibility, ack),
+  saveSharedBase: (ctx, id, input) => ipcRenderer.invoke(CHANNELS.saveSharedBase, ctx, id, input),
+  deleteSharedBase: (ctx, id) => ipcRenderer.invoke(CHANNELS.deleteSharedBase, ctx, id),
+  saveSharedCode: (ctx, baseId, codeId, input, ack) =>
+    ipcRenderer.invoke(CHANNELS.saveSharedCode, ctx, baseId, codeId, input, ack),
+  deleteSharedCode: (ctx, baseId, codeId) => ipcRenderer.invoke(CHANNELS.deleteSharedCode, ctx, baseId, codeId),
+  revealSharedCode: (ctx, baseId, codeId) => ipcRenderer.invoke(CHANNELS.revealSharedCode, ctx, baseId, codeId),
+  copySharedCode: (ctx, baseId, codeId) => ipcRenderer.invoke(CHANNELS.copySharedCode, ctx, baseId, codeId),
+  setBasesShowTeam: (on) => ipcRenderer.invoke(CHANNELS.setBasesShowTeam, on),
+  deleteMySharedBases: () => ipcRenderer.invoke(CHANNELS.deleteMySharedBases),
   probe: (name, arg) => ipcRenderer.invoke(CHANNELS.probe, name, arg),
   onNavigate: (cb) => subscribe<[string]>(CHANNELS.navigate, cb),
   onSpeak: (cb) => subscribe<[string]>(CHANNELS.speak, cb),

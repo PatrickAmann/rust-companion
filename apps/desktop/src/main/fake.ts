@@ -30,6 +30,7 @@ import {
 import { packRay, samplePattern, SKY_RAY } from './camera-rays.js';
 import { encodeRays, sampleScene } from './camera-rays-encode.js';
 import { SCENE_FAR, SCENE_FOV, sceneRay } from './camera-scene.js';
+import { createFakeDepot } from './fake-teambase.js';
 import { probeMapImage } from './probe-image.js';
 import type { ReleaseSource } from './update.js';
 
@@ -1210,6 +1211,18 @@ export function createFakeCompanion(now: () => number = Date.now): {
       },
     );
   };
+  // RCP-0055: geteilte Teambasis mit Codes (eigenes Modul); Dresh nur mit frischer Beziehung abrufbar wie seine Marker
+  const depot = createFakeDepot({
+    now,
+    bot: FAKE_COMPANION.bot,
+    botName: FAKE_COMPANION.botName,
+    relay: relay0,
+    fresh: () => mapFresh,
+    botMarker: (wipe) => {
+      seedMap(wipe);
+      return mapRows.find((r) => r.owner === FAKE_COMPANION.bot && r.wipe === wipe && r.kind === 'marker')?.id ?? null;
+    },
+  });
   const refuse = (code: string, text: string, more: { candidates?: CompanionCandidate[] } = {}) =>
     new CompanionError('refused', { status: 409, code, text, ...more });
   const player = (p: (typeof known)[number], group: string | null) => ({ id: p.id, name: p.name, group });
@@ -1471,6 +1484,17 @@ export function createFakeCompanion(now: () => number = Date.now): {
       },
       // RCP-0054: eigene Einträge und die von Dresh, solange beide sich melden (wie die Trackerliste)
       ...mapApi(),
+      // RCP-0055: dieselbe Sicht wie bei den Markern
+      ...depot.api(
+        (relay) => {
+          const { steamId } = user();
+          const mine = teamReports.get(steamId)?.get(relay);
+          if (!mine || !reportsValid)
+            throw refused(403, 'no_report', 'Keine gültige Team-Meldung für diesen Rust-Server');
+          return { steamId, visible: new Set([steamId, ...teammates(steamId, relay).map((m) => m.steamId)]) };
+        },
+        () => user().steamId,
+      ),
       async info() {
         check();
         return {

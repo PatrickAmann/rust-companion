@@ -13,6 +13,9 @@
 // Schlüssel des Betreibers (`RC_STEAM_KEY`). Die eingegebene SteamID wird nur für die Anfrage an Steam genutzt.
 // RCP-0054: Im Team geteilte Marker und Zonen der Karte unter `/api/v1/map/items` (nur per Steam angemeldet, mit
 // gültiger eigener Team-Meldung für den Rust-Server). Namen und Notizen der Einträge stehen nie im Log.
+// RCP-0055: Im Team geteilte Basen und Türcodes unter `/api/v1/bases`. Listen tragen nur Bezeichnungen der Codes; den
+// Klartext genau eines Codes liefert `GET /api/v1/bases/<id>/codes/<code-id>`, nur mit frischer Team-Beziehung zum
+// Besitzer, eng begrenzt. Codes und Notizen stehen nie im Log, Codes in keiner Fehlermeldung.
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { AppTracker } from '@rust-companion/core/app.js';
@@ -30,6 +33,14 @@ import {
   type MapRow,
   type SharedMap,
 } from './mapitems.js';
+import {
+  BASE_LIMITS,
+  parseBaseFields,
+  parseCodeFields,
+  type CodeInfo,
+  type ListedBase,
+  type SharedBases,
+} from './sharedbases.js';
 import { TEAM_MEMBERS_MAX, TEAM_VALID_MS, type Teams } from './teams.js';
 import type { TokenStore } from './tokens.js';
 import { STEAM_ID_RE, type UserStore } from './users.js';
@@ -82,6 +93,14 @@ export interface ApiLimits {
   onlineMax: number;
   /** Änderungen an geteilten Karteneinträgen je Nutzer (RCP-0054; statt der Grenze für Änderungen je Token) */
   mapWritesPerUser: { burst: number; perSec: number };
+  /** Änderungen an geteilten Basen und Codes je Nutzer (RCP-0055) */
+  baseWritesPerUser: { burst: number; perSec: number };
+  /** Abrufe von Türcodes im Klartext je Nutzer (RCP-0055) */
+  codeRevealsPerUser: { burst: number; perSec: number };
+  /** Abrufe je Türcode, gleich von wem (RCP-0055) */
+  codeRevealsPerCode: { burst: number; perSec: number };
+  /** Rumpf beim Anlegen und Ändern einer Basis (Notiz bis 2000 Zeichen) */
+  baseBodyBytes: number;
 }
 
 export const DEFAULT_LIMITS: ApiLimits = {
@@ -104,6 +123,10 @@ export const DEFAULT_LIMITS: ApiLimits = {
   resolvesPerUserDay: { burst: 200, perSec: 200 / 86_400 },
   onlineMax: 500,
   mapWritesPerUser: { burst: 60, perSec: 1 },
+  baseWritesPerUser: { burst: 30, perSec: 1 / 2 },
+  codeRevealsPerUser: { burst: 30, perSec: 30 / 600 },
+  codeRevealsPerCode: { burst: 10, perSec: 10 / 600 },
+  baseBodyBytes: 16 * 1024,
 };
 
 export interface ApiServer {
@@ -166,7 +189,20 @@ const ROUTES: { re: RegExp; methods: string[]; name: string; account?: true }[] 
   // RCP-0054, nur mit Anmeldung per Steam
   { re: /^\/api\/v1\/map\/items$/, methods: ['GET', 'POST'], name: 'mapitems', account: true },
   { re: /^\/api\/v1\/map\/items\/(\d{1,12})$/, methods: ['PATCH', 'DELETE'], name: 'mapitem', account: true },
+  // RCP-0055, nur mit Anmeldung per Steam
+  { re: /^\/api\/v1\/bases$/, methods: ['GET', 'POST'], name: 'bases', account: true },
+  { re: /^\/api\/v1\/bases\/(\d{1,12})$/, methods: ['PATCH', 'DELETE'], name: 'base', account: true },
+  { re: /^\/api\/v1\/bases\/(\d{1,12})\/codes$/, methods: ['POST'], name: 'basecodes', account: true },
+  {
+    re: /^\/api\/v1\/bases\/(\d{1,12})\/codes\/(\d{1,12})$/,
+    methods: ['GET', 'PATCH', 'DELETE'],
+    name: 'basecode',
+    account: true,
+  },
+  { re: /^\/api\/v1\/me\/bases$/, methods: ['DELETE'], name: 'mybases', account: true },
 ];
+const MAP_ROUTES = new Set(['mapitems', 'mapitem']);
+const BASE_ROUTES = new Set(['bases', 'base', 'basecodes', 'basecode', 'mybases']);
 /** Wege ohne Token (RCP-0052, nur mit Anmeldung per Steam) und ihre Methode */
 const PUBLIC: Record<string, string> = {
   '/api/v1/auth': 'GET',
@@ -228,7 +264,7 @@ export function createApiServer(opts: {
   now?: () => number;
   limits?: Partial<ApiLimits>;
   /** Anmeldung per Steam, Nutzer und Teams (RCP-0052); ohne: wie RCP-0051 (Geräte von Nutzern gelten dann nicht) */
-  account?: { login: Login; users: UserStore; teams: Teams; map?: SharedMap };
+  account?: { login: Login; users: UserStore; teams: Teams; map?: SharedMap; bases?: SharedBases };
   /** Steam Web API mit dem Schlüssel des Betreibers (RCP-0053, `RC_STEAM_KEY`); ohne: 409 `no_steam_key` */
   steam?: SteamLookup;
 }): ApiServer {
@@ -243,6 +279,9 @@ export function createApiServer(opts: {
   const bmByUser = buckets(limits.bmPerUser, now);
   const resolvesPerDay = buckets(limits.resolvesPerUserDay, now);
   const mapWrites = buckets(limits.mapWritesPerUser, now);
+  const baseWrites = buckets(limits.baseWritesPerUser, now);
+  const revealsByUser = buckets(limits.codeRevealsPerUser, now);
+  const revealsByCode = buckets(limits.codeRevealsPerCode, now);
   /** eigene Abrufe der Online-Liste je Nutzer und Rust-Server (Nacharbeit RCP-0053) */
   const ownFetch = new Map<string, { at: number; online: Awaited<ReturnType<AppTracker['servers']['fetch']>> }>();
   /** Pause nach HTTP 429 von Steam; Zustand „Schlüssel abgelehnt“ fürs Log (eine Zeile je Wechsel) */
@@ -811,7 +850,11 @@ export function createApiServer(opts: {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const method = req.method ?? 'GET';
     const found = ROUTES.filter(
-      (r) => !r.account || (account && (account.map || (r.name !== 'mapitems' && r.name !== 'mapitem'))),
+      (r) =>
+        !r.account ||
+        (account &&
+          (account.map || !MAP_ROUTES.has(r.name)) &&
+          ((account.map && account.bases) || !BASE_ROUTES.has(r.name))),
     )
       .map((r) => ({ r, m: r.re.exec(url.pathname) }))
       .find((x) => x.m);
@@ -835,6 +878,7 @@ export function createApiServer(opts: {
       return send(res, 200, teamView(user.id, input.relayId));
     }
     if (name === 'mapitems' || name === 'mapitem') return mapRoute(req, res, who, method, url, found.m![1]);
+    if (BASE_ROUTES.has(name)) return baseRoute(req, res, who, method, url, name, found.m!);
     const write = method !== 'GET';
     if (write) {
       const wait = writesByToken.take(String(who.id));
@@ -1032,8 +1076,11 @@ export function createApiServer(opts: {
     }
     const own = account!.teams.own(user.id, relay);
     if (!own?.valid) throw new HttpError(403, NO_REPORT.error, NO_REPORT.text);
+    account!.bases?.cleanup();
     map.cleanup();
     map.seen(user.id, relay, wipe);
+    // RCP-0055: meldet der Nutzer hier einen anderen Wipe, gehen seine geteilten Codes früherer Wipes sofort
+    account!.bases?.purge(user.id, relay);
     const a = map.access(user.id, relay);
     const device = label(who);
     if (method === 'GET') {
@@ -1086,6 +1133,208 @@ export function createApiServer(opts: {
         `Du teilst schon Marker auf ${MAP_LIMITS.servers} Rust-Servern; lösch dort erst welche`,
       );
     }
+    throw new HttpError(409, 'too_many', r.text);
+  }
+
+  /** Name eines Nutzers aus der Sicht `a`: `self`, Name eines sichtbaren Teammitglieds oder `null` */
+  const nameIn = (a: MapAccess, userId: number): string | null =>
+    userId === a.userId ? 'self' : (a.names.get(userId) ?? null);
+  /** Ein Code ohne Wert, in der Form der API (RCP-0055) */
+  const codeWire = (a: MapAccess, c: CodeInfo & { lastViewed?: { userId: number; at: number } | null }) => ({
+    id: String(c.id),
+    label: c.label,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+    updatedBy: nameIn(a, c.updatedBy),
+    lastViewed: c.lastViewed ? { by: nameIn(a, c.lastViewed.userId) ?? 'Teammitglied', at: c.lastViewed.at } : null,
+  });
+  /** Eine geteilte Basis in der Form der API, aus der Sicht `a`; die Codes nur mit Bezeichnung */
+  const baseWire = (a: MapAccess, b: ListedBase) => ({
+    id: String(b.row.id),
+    name: b.row.name,
+    note: b.row.note,
+    markerId: b.markerId === null ? null : String(b.markerId),
+    owner: b.row.ownerId === a.userId ? 'self' : (a.names.get(b.row.ownerId) ?? 'Teammitglied'),
+    writable: b.writable,
+    createdAt: b.row.createdAt,
+    updatedAt: b.row.updatedAt,
+    updatedBy: nameIn(a, b.row.updatedBy),
+    codes: b.codes.map((c) => codeWire(a, c)),
+  });
+
+  /**
+   * `/api/v1/bases…` (RCP-0055): nur Geräte von Nutzern, mit gültiger eigener Team-Meldung für `relay`. Lesen mit
+   * Team-Beziehung; Ändern fremder Basen und Codes und jeder Abruf eines Codes nur mit frischer Beziehung (403
+   * `stale_team`). Fremde und unbekannte IDs antworten gleich (404). Codes nie in einer Liste, nie in einem Fehler.
+   */
+  async function baseRoute(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    who: Who,
+    method: string,
+    url: URL,
+    name: string,
+    m: RegExpExecArray,
+  ): Promise<void> {
+    const bases = account!.bases!;
+    const map = account!.map!;
+    const user = userOf(who);
+    const device = label(who);
+    const reveal = name === 'basecode' && method === 'GET';
+    if (reveal) {
+      const wait = revealsByUser.take(String(user.id));
+      if (wait) throw new HttpError(429, 'rate_limited', 'zu viele Abrufe von Codes', { 'Retry-After': seconds(wait) });
+    } else if (method !== 'GET') {
+      const wait = baseWrites.take(String(user.id));
+      if (wait) throw new HttpError(429, 'rate_limited', 'zu viele Änderungen', { 'Retry-After': seconds(wait) });
+    }
+    if (name === 'mybases') {
+      const r = bases.removeAllOf(user.id);
+      log('api', `${device}: alle eigenen geteilten Basen gelöscht (${r.bases} Basen, ${r.codes} Codes)`);
+      return send(res, 200, { result: 'deleted', bases: r.bases, codes: r.codes });
+    }
+    const body = method === 'POST' || method === 'PATCH' ? await readJson(req, limits.baseBodyBytes) : {};
+    const param = (key: string): string | undefined => {
+      const all = url.searchParams.getAll(key);
+      if (all.length > 1) throw new HttpError(400, 'bad_request', `„${key}“ nur einmal`);
+      return all[0];
+    };
+    const viaBody = name === 'bases' && method === 'POST';
+    const relay = viaBody ? body.relay : param('relay');
+    const wipe = viaBody ? body.wipe : param('wipe');
+    if (typeof relay !== 'string' || !RELAY_RE.test(relay)) {
+      throw new HttpError(400, 'bad_request', '„relay“ fehlt (Relay-ID des Rust-Servers)');
+    }
+    if (typeof wipe !== 'string' || wipeSize(wipe) === undefined) {
+      throw new HttpError(400, 'bad_request', '„wipe“ fehlt (Kennung Seed:Größe:Wipe-Zeit)');
+    }
+    // erst die Eingabe, dann die Meldung, dann die Basis: fremde und unbekannte IDs laufen denselben Weg
+    let fields: ReturnType<typeof parseBaseFields> | undefined;
+    let codeFields: ReturnType<typeof parseCodeFields> | undefined;
+    if (name === 'bases' && method === 'POST') fields = parseBaseFields(body, false);
+    if (name === 'base' && method === 'PATCH') fields = parseBaseFields(body, true);
+    if (name === 'basecodes') codeFields = parseCodeFields(body, true);
+    if (name === 'basecode' && method === 'PATCH') codeFields = parseCodeFields(body, false);
+    if (fields && !fields.ok) throw new HttpError(400, 'bad_request', fields.text);
+    if (codeFields && !codeFields.ok) throw new HttpError(400, 'bad_request', codeFields.text);
+    let expected: number | undefined;
+    if (name === 'base' && method === 'PATCH') {
+      const v = body.updatedAt;
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+        throw new HttpError(400, 'bad_request', '„updatedAt“ fehlt (bearbeiteter Stand)');
+      }
+      expected = v;
+    } else if (name === 'base' && method === 'DELETE') {
+      const v = param('updatedAt');
+      if (v !== undefined) {
+        if (!/^\d{1,15}$/.test(v)) throw new HttpError(400, 'bad_request', '„updatedAt“: ms seit Epoche');
+        expected = Number(v);
+      }
+    }
+    const own = account!.teams.own(user.id, relay);
+    if (!own?.valid) throw new HttpError(403, NO_REPORT.error, NO_REPORT.text);
+    bases.cleanup();
+    map.cleanup();
+    map.seen(user.id, relay, wipe);
+    bases.purge(user.id, relay);
+    const a = map.access(user.id, relay);
+    const baseId = m[1] === undefined ? 0 : Number(m[1]);
+    const codeId = m[2] === undefined ? 0 : Number(m[2]);
+    const NOT_FOUND = new HttpError(404, 'not_found', 'Basis oder Code nicht gefunden');
+    const stale = (owner: string, what: 'code' | 'change') =>
+      new HttpError(
+        403,
+        'stale_team',
+        what === 'code'
+          ? `Der Code gehört zur Basis von ${owner}. Codes gibt der Companion-Server nur heraus, wenn eure beiden Apps in den letzten 24 Stunden hier waren`
+          : `Nur lesen: Die Basis gehört ${owner}. Ändern geht erst wieder, wenn eure beiden Apps in den letzten 24 Stunden am Companion-Server waren`,
+      );
+    const UNAVAILABLE = new HttpError(
+      503,
+      'codes_unavailable',
+      'Türcodes sind an diesem Companion-Server gerade nicht lesbar (Schlüsseldatei fehlt oder passt nicht); der Betreiber muss sie wiederherstellen',
+    );
+
+    if (name === 'bases' && method === 'GET') {
+      const list = bases.list(a, wipe).map((b) => baseWire(a, b));
+      return send(res, 200, {
+        bases: list,
+        own: { count: bases.ownCount(user.id, relay, wipe), max: BASE_LIMITS.perWipe },
+        codes: { readable: bases.codesReadable(), max: BASE_LIMITS.codesPerBase },
+      });
+    }
+    if (name === 'bases' || name === 'base') {
+      const f = fields?.ok ? fields.fields : undefined;
+      const r =
+        method === 'POST'
+          ? bases.create(a, wipe, f!)
+          : method === 'PATCH'
+            ? bases.update(a, wipe, baseId, f!, expected!)
+            : bases.remove(a, wipe, baseId, expected);
+      if (r.code === 'ok') {
+        const what = method === 'POST' ? 'angelegt' : method === 'PATCH' ? 'geändert' : 'gelöscht';
+        log('api', `${device}: Basis #${r.base.id} ${what}`);
+        if (method === 'DELETE') return send(res, 200, { result: 'deleted', id: String(r.base.id) });
+        const listed = bases.visibleBase(a, wipe, r.base.id)!;
+        return send(res, method === 'POST' ? 201 : 200, {
+          result: method === 'POST' ? 'created' : 'updated',
+          base: baseWire(a, listed),
+        });
+      }
+      if (r.code === 'not_found') throw NOT_FOUND;
+      if (r.code === 'bad_request') throw new HttpError(400, 'bad_request', r.text);
+      if (r.code === 'stale_team') throw stale(r.owner, 'change');
+      if (r.code === 'changed') {
+        return send(res, 409, {
+          error: 'changed',
+          text: 'Die Basis wurde inzwischen geändert',
+          base: baseWire(a, bases.visibleBase(a, wipe, r.base.id)!),
+        });
+      }
+      if (r.code === 'name_taken')
+        throw new HttpError(409, 'name_taken', 'Eine geteilte Basis mit diesem Namen gibt es schon');
+      if (r.code === 'too_many_servers') {
+        throw new HttpError(
+          409,
+          'too_many_servers',
+          `Du teilst schon Basen auf ${BASE_LIMITS.servers} Rust-Servern; lösch dort erst welche`,
+        );
+      }
+      throw new HttpError(409, 'too_many', r.text);
+    }
+    if (reveal) {
+      const r = bases.reveal(a, wipe, baseId, codeId, () => revealsByCode.take(String(codeId)) === 0);
+      if (r === undefined) {
+        throw new HttpError(429, 'rate_limited', 'Dieser Code wurde gerade zu oft abgerufen', { 'Retry-After': '60' });
+      }
+      if (r.code === 'not_found') throw NOT_FOUND;
+      if (r.code === 'stale_team') throw stale(r.owner, 'code');
+      if (r.code === 'codes_unavailable') {
+        if (r.why === 'unreadable') log('api', `Türcode #${codeId} nicht entschlüsselbar (Schlüssel passt nicht?)`);
+        throw UNAVAILABLE;
+      }
+      log('api', `${device}: Türcode #${codeId} (Basis #${baseId}) abgerufen`);
+      return send(res, 200, { code: r.value }, { 'Cache-Control': 'no-store' });
+    }
+    const c = codeFields?.ok ? codeFields : undefined;
+    const r =
+      name === 'basecodes'
+        ? bases.createCode(a, wipe, baseId, c!.label, c!.code!)
+        : method === 'PATCH'
+          ? bases.updateCode(a, wipe, baseId, codeId, c!.label, c!.code)
+          : bases.removeCode(a, wipe, baseId, codeId);
+    if (r.code === 'ok') {
+      const what = name === 'basecodes' ? 'angelegt' : method === 'PATCH' ? 'geändert' : 'gelöscht';
+      log('api', `${device}: Türcode #${r.info.id} (Basis #${baseId}) ${what}`);
+      if (method === 'DELETE') return send(res, 200, { result: 'deleted', id: String(r.info.id) });
+      return send(res, name === 'basecodes' ? 201 : 200, {
+        result: name === 'basecodes' ? 'created' : 'updated',
+        code: codeWire(a, r.info),
+      });
+    }
+    if (r.code === 'not_found') throw NOT_FOUND;
+    if (r.code === 'stale_team') throw stale(r.owner, 'change');
+    if (r.code === 'codes_unavailable') throw UNAVAILABLE;
     throw new HttpError(409, 'too_many', r.text);
   }
 

@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|adoptTrackerList|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionJoin|companionLogin|companionLogout|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissTrackerAdopt|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|adoptTrackerList|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionJoin|companionLogin|companionLogout|copyBaseCode|copySharedCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteMySharedBases|deleteRule|deleteScene|deleteSharedBase|deleteSharedCode|devices|dismissTrackerAdopt|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revealSharedCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|saveSharedBase|saveSharedCode|searchBmServers|setAutoServer|setAutomationOptions|setBaseCodeVisibility|setBaseVisibility|setBasesShowTeam|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -3218,7 +3218,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await click('nav button[data-view=bases]');
       await cdp.waitFor('!!document.querySelector("[data-testid=bases-empty]")', 'leere Ansicht Basen');
       expect(await text('[data-testid=bases-sub]')).toContain('0 von 20 in diesem Wipe');
-      expect(await text('[data-testid=bases-sub]')).toContain('kommt mit dem Companion-Server');
+      expect(await text('[data-testid=bases-sub]')).toContain('per Steam am Companion-Server anmelden');
       await shots(cdp, 'basen-leer');
 
       // ein eigener Marker der Karte, mit dem die Basis verknüpft wird
@@ -3340,6 +3340,131 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       }
     },
     120_000,
+  );
+
+  // RCP-0055: geteilte Basen und Türcodes am unechten Companion-Server. Dresh teilt eine Basis mit zwei Probe-Codes;
+  // der eigene Code ist ein erfundener Probe-Wert. In den Bildschirmfotos stehen nur Probe-Codes.
+  it.skipIf(!!packagedApp)(
+    '[RCP-0055] Basen privat und geteilt: fremde Basis, Teilen mit Rückfrage, „stale_team“, Einstellungen',
+    async () => {
+      const PROBE_CODE = '73915264';
+      const dataDir = tmp();
+      const app = await paired(dataDir);
+      const { cdp } = app;
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const nav = (view: string) => click(`nav button[data-view=${view}]`);
+      const row = (name: string) =>
+        cdp.eval(
+          `[...document.querySelectorAll("[data-testid=base-row]")].find((r) => r.innerText.includes(${JSON.stringify(name)})).click()`,
+        );
+
+      // per Steam anmelden (Beitrittscode), Team gemeldet
+      await nav('settings');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-login]")', 'Mit Steam anmelden');
+      await typeInto(cdp, '[data-testid=companion-address-input]', 'https://probe.invalid');
+      await typeInto(cdp, '[data-testid=companion-device-input]', 'Probe-PC');
+      await click('[data-testid=companion-login]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-join]")', 'Nachfrage Beitrittscode');
+      await typeInto(cdp, '[data-testid=companion-join-code]', 'probe-beitritt-2026');
+      await click('[data-testid=companion-join-submit]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=companion-report]")?.innerText.startsWith("vor")',
+        'Team gemeldet',
+      );
+
+      // Basen: Dreshs geteilte Basis mit Besitzer, eigene private Basis mit Code
+      await nav('bases');
+      await cdp.waitFor('!!document.querySelector("[data-testid=bases-team]")', 'geteilte Basen');
+      await cdp.waitFor(
+        '[...document.querySelectorAll("[data-testid=base-row]")].some((r) => r.innerText.includes("Dreshs Turm"))',
+        'Dreshs Basis',
+        30_000,
+      );
+      expect(await text('[data-testid=base-row-shared]')).toBe('von Dresh <b>Fumble</b>');
+      await click('[data-testid=base-new]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=base-form]")', 'Formular Basis');
+      expect(await cdp.eval('document.querySelector("[data-testid=base-vis-own]").getAttribute("aria-checked")')).toBe(
+        'true',
+      );
+      await typeInto(cdp, '[data-testid=base-name]', 'Hauptbasis');
+      await typeInto(cdp, '[data-testid=base-note]', 'Eingang im Norden.');
+      await click('[data-testid=base-save]');
+      await cdp.waitFor('document.querySelector("[data-testid=base-title]")?.innerText === "Hauptbasis"', 'angelegt');
+      expect(await text('[data-testid=base-owner]')).toBe('nur für mich sichtbar');
+      await click('[data-testid=code-new]');
+      await typeInto(cdp, '[data-testid=code-label]', 'Haupttor');
+      await typeInto(cdp, '[data-testid=code-value]', PROBE_CODE);
+      await cdp.waitFor('document.querySelector("[data-testid=code-save]")?.disabled === false', 'Speichern');
+      await click('[data-testid=code-save]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=code-row]").length === 1', 'Code angelegt');
+
+      // fremde Basis: Besitzer, geteilte Codes anzeigen (Probe-Wert von Dresh)
+      await row('Dreshs Turm');
+      await cdp.waitFor('document.querySelector("[data-testid=base-title]")?.innerText === "Dreshs Turm"', 'Dresh');
+      expect(await text('[data-testid=base-owner]')).toBe('geteilt · von Dresh <b>Fumble</b>');
+      expect(await cdp.eval('document.querySelectorAll("[data-testid=code-row][data-shared=true]").length')).toBe(2);
+      await click('[data-testid=code-toggle]');
+      await cdp.waitFor('document.querySelector("[data-testid=code-shown]")?.dataset.open === "true"', 'angezeigt');
+      expect(await text('[data-testid=code-shown]')).toBe('2468');
+      await shots(cdp, 'basen-team');
+      await click('[data-testid=code-toggle]');
+
+      // eigene Basis teilen, dann den Code: Rückfrage beim ersten Mal
+      await row('Hauptbasis');
+      await cdp.waitFor('!!document.querySelector("[data-testid=base-share]")', 'Teilen');
+      await click('[data-testid=base-share]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=base-owner]")?.innerText === "geteilt · deine Basis"',
+        'geteilt',
+      );
+      await cdp.waitFor('!!document.querySelector("[data-testid=code-vis-toggle]")', 'Code teilen');
+      await click('[data-testid=code-vis-toggle]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=code-share-warning]")', 'Rückfrage');
+      const warning = await text('[data-testid=code-share-warning]');
+      expect(warning).toContain('Wer den Companion-Server betreibt, kann ihn lesen.');
+      expect(warning).toContain('24 Stunden');
+      await shots(cdp, 'basen-teilen-rueckfrage');
+      await click('[data-testid=code-share-confirm]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=code-row][data-shared=true]")', 'Code geteilt');
+      expect(await cdp.eval(`window.rc.bases().then((s) => JSON.stringify(s).includes("${PROBE_CODE}"))`)).toBe(false);
+      await shots(cdp, 'basen-geteilt');
+
+      // Dreshs App war über einen Tag nicht am Server: nur lesen, Codes nicht abrufbar
+      expect(await cdp.eval('window.rc.probe("companion", "mapStale")')).toBe(true);
+      await row('Dreshs Turm');
+      await cdp.waitFor('!!document.querySelector("[data-testid=base-readonly]")', 'nur lesen', 30_000);
+      expect(await text('[data-testid=base-readonly]')).toContain(
+        'dessen App war seit über einem Tag nicht am Companion-Server',
+      );
+      await shots(cdp, 'basen-stale');
+      expect(await cdp.eval('window.rc.probe("companion", "mapFresh")')).toBe(true);
+
+      // Einstellungen: Hinweise und „Meine geteilten Basen und Codes am Server löschen“
+      await nav('settings');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-bases]")', 'Einstellungen');
+      await cdp.eval('document.querySelector("[data-testid=companion-bases]").scrollIntoView({ block: "center" })');
+      await click('[data-testid=companion-bases-delete]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-bases-delete-confirm]")', 'Rückfrage');
+      await shots(cdp, 'einstellungen-basen');
+      await click('[data-testid=companion-bases-delete-confirm]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-note]")', 'gelöscht');
+      expect(await text('[data-testid=companion-note]')).toContain(
+        'Am Companion-Server gelöscht: 1 geteilte Basis und 1 Code',
+      );
+
+      // der geteilte Code stand nie im Log, und nach dem Teilen nicht mehr in der Datenbank der App
+      const output = app.output();
+      await app.stop();
+      expect(output.includes(PROBE_CODE)).toBe(false);
+      const log = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(log.includes(PROBE_CODE)).toBe(false);
+      for (const f of readdirSync(dataDir)) {
+        if (!f.startsWith('rust-companion.sqlite')) continue;
+        expect(readFileSync(path.join(dataDir, f)).includes(Buffer.from(PROBE_CODE))).toBe(false);
+      }
+    },
+    150_000,
   );
 
   // RCP-0045: scheitert der Start des Kerns, bleibt kein Prozess ohne Fenster: Hinweis in der Oberfläche, Log

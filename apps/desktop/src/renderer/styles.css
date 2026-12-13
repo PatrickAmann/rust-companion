@@ -2511,6 +2511,32 @@ nav button .navdot {
 .codeform .input.code {
   flex: 0 1 190px;
 }
+/* RCP-0055: geteilte Basen und Codes */
+.baseteam {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.baserow .badge {
+  margin-right: 6px;
+}
+.coderow .badge {
+  margin-left: 6px;
+}
+.alertbar.warnbox {
+  align-items: flex-start;
+  gap: 12px;
+  margin: 8px 0;
+}
+.alertbar.warnbox .k {
+  margin-top: 4px;
+}
+.codeadd {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
 .mk.own .pin {
   position: relative;
 }

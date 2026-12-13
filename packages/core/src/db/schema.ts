@@ -1,5 +1,5 @@
 // Neue Tabellen kommen mit den Specs, die sie brauchen. Danach `pnpm db:generate` und die Migration in drizzle/ einchecken.
-import { index, integer, primaryKey, real, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core';
+import { blob, index, integer, primaryKey, real, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core';
 
 /** Gekoppelte Rust+-Accounts; enthält Geheimnisse (Token, Push-Zugangsdaten), nur im Datenordner. */
 export const accounts = sqliteTable('accounts', {
@@ -305,8 +305,14 @@ export const bases = sqliteTable(
     markerId: integer('marker_id'),
     devices: text('devices', { mode: 'json' }).$type<string[]>().notNull().default([]),
     cameras: text('cameras', { mode: 'json' }).$type<string[]>().notNull().default([]),
-    /** `own` (nur ich) oder `team` (vorgesehen für den Companion-Server) */
+    /** `own` (nur ich) oder `team` (geteilt am Companion-Server, RCP-0055: dann ist die Zeile ein Anker, siehe `remoteId`) */
     visibility: text('visibility').notNull().default('own'),
+    /**
+     * RCP-0055: Basis am Companion-Server (`api_bases.id`), wenn diese eigene Basis geteilt ist. Die lokale Zeile ist dann
+     * nur noch ein Anker: Name (letzter bekannter), Geräte, Kameras und private Türcodes bleiben hier, Notiz und Marker
+     * stehen am Server. `null`: private Basis.
+     */
+    remoteId: integer('remote_id'),
     /** ms seit Epoche */
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
@@ -535,4 +541,66 @@ export const apiMapWipes = sqliteTable(
     seenAt: integer('seen_at').notNull(),
   },
   (t) => [unique().on(t.userId, t.relayId)],
+);
+
+/**
+ * Im Team geteilte Basen am Companion-Server (RCP-0055, Bot): je Besitzer (`api_users.id`), Rust-Server und
+ * Wipe-Kennung wie `api_map_items`. `note` ist Freitext des Teams und steht nie im Log. `markerId` verweist auf einen
+ * geteilten Karteneintrag (`api_map_items.id`, nie wieder vergeben); fehlt er oder ist er unsichtbar, gilt die Basis
+ * als nicht verknüpft.
+ */
+export const apiBases = sqliteTable(
+  'api_bases',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    ownerId: integer('owner_id').notNull(),
+    relayId: text('relay_id').notNull(),
+    wipe: text('wipe').notNull(),
+    name: text('name').notNull(),
+    note: text('note').notNull().default(''),
+    markerId: integer('marker_id'),
+    /** ms seit Epoche */
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    /** Nutzer der letzten Änderung (`api_users.id`) */
+    updatedBy: integer('updated_by').notNull(),
+  },
+  (t) => [index('api_bases_relay_idx').on(t.relayId, t.wipe), index('api_bases_owner_idx').on(t.ownerId, t.relayId)],
+);
+
+/**
+ * Geteilte Türcodes einer geteilten Basis (RCP-0055, Bot). Der Code steht nur verschlüsselt in `secret`
+ * (AES-256-GCM: Nonce 12 Byte, Prüfwert 16 Byte, Geheimtext; zusätzliche Daten binden an Code-ID und Basis-ID), der
+ * Schlüssel liegt in einer eigenen Datei (`codes.key`), nie in der Datenbank. Nie im Log, nie in einer Listenantwort.
+ */
+export const apiBaseCodes = sqliteTable(
+  'api_base_codes',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    baseId: integer('base_id')
+      .notNull()
+      .references(() => apiBases.id, { onDelete: 'cascade' }),
+    label: text('label').notNull(),
+    secret: blob('secret', { mode: 'buffer' }).notNull(),
+    /** ms seit Epoche */
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    updatedBy: integer('updated_by').notNull(),
+  },
+  (t) => [index('api_base_codes_base_idx').on(t.baseId)],
+);
+
+/** Abrufe geteilter Türcodes im Klartext (RCP-0055, Bot): wer, wann, welcher Code; nie der Code. Je Code die letzten 20. */
+export const apiBaseCodeViews = sqliteTable(
+  'api_base_code_views',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    codeId: integer('code_id')
+      .notNull()
+      .references(() => apiBaseCodes.id, { onDelete: 'cascade' }),
+    userId: integer('user_id').notNull(),
+    /** ms seit Epoche */
+    at: integer('at').notNull(),
+  },
+  (t) => [index('api_base_code_views_code_idx').on(t.codeId)],
 );

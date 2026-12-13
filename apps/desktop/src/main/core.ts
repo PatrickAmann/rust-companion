@@ -35,6 +35,7 @@ import type { HotkeyPort } from './hotkeys.js';
 import { linkState } from './link.js';
 import { createMap, wipeKey, type DesktopMap, type MapCache } from './map.js';
 import { createMapItems } from './mapitems.js';
+import { createSharedBases, type DesktopSharedBases } from './sharedbases.js';
 import { createSharedMap } from './sharedmap.js';
 import type { Notifier } from './notify.js';
 import { createOverview, parseTeam } from './overview.js';
@@ -101,6 +102,8 @@ export interface DesktopCore {
   automation: AutomationApi;
   /** Basen mit Notizen und Türcodes (siehe `bases.ts`); `tick()` läuft über `watch()` */
   bases: DesktopBases;
+  /** Geteilte Basen und Türcodes am Companion-Server (siehe `sharedbases.ts`, RCP-0055) */
+  sharedBases: DesktopSharedBases;
   /** Speist gestellte Team-Stände in die Statistik des aktiven Servers ein (Probe-Modus); `false` ohne bekannten Wipe */
   feedStats(samples: { at: number; team: unknown }[]): boolean;
   /** Legt einen Timer beliebiger Dauer für den aktiven Server an (Probe-Modus) */
@@ -379,7 +382,8 @@ export function createDesktopCore(opts: {
     cache: opts.mapCache,
     onChange,
     stats,
-    bases: (relayId, wipe) => bases.markerNames(relayId, wipe),
+    // Kennzeichen auf der Karte: lokale Basen und geteilte (RCP-0055) an Team-Markern
+    bases: (relayId, wipe) => new Map([...sharedBases.markerNames(relayId, wipe), ...bases.markerNames(relayId, wipe)]),
     shared: sharedMap,
     relinkBase: (relayId, wipe, from, to) => bases.relinkMarker(relayId, wipe, from, to),
   });
@@ -403,6 +407,47 @@ export function createDesktopCore(opts: {
         .read(relayId, wipe, mapSize)
         ?.items.filter((i) => i.kind === 'marker')
         .map((i) => ({ id: i.id, name: i.name, grid: i.grid, x: i.x, y: i.y })) ?? [],
+    onChange,
+  });
+
+  // Geteilte Basen und Türcodes (RCP-0055): nur per Steam angemeldet; geteilte Codes nie lokal
+  const sharedBases: DesktopSharedBases = createSharedBases({
+    store: createStore(db),
+    now,
+    log,
+    local: bases,
+    access: () => companion.mapAccess(),
+    noReport: (relay) => companion.mapNoReport(relay),
+    blocker: () => companion.reportBlocker(),
+    // eine geteilte Basis zeigt nur auf geteilte Marker: auf Wunsch teilt die App den privaten Marker mit (RCP-0054)
+    shareMarker: async (ctx, markerId) => {
+      await map.read().catch(() => undefined);
+      const w = wipeOf(ctx.relayId);
+      if (!w || w.key !== ctx.wipe) return { ok: false, text: 'Die Karte dieses Wipes ist nicht geladen.' };
+      const item = mapItems
+        .list({ relayId: ctx.relayId, wipe: ctx.wipe, mapSize: w.mapSize })
+        .find((i) => i.id === markerId);
+      if (!item) return { ok: false, text: 'Den Marker gibt es nicht mehr.' };
+      const r = await map.saveItem(
+        ctx,
+        markerId,
+        {
+          kind: item.kind,
+          name: item.name,
+          note: item.note,
+          color: item.color,
+          icon: item.icon,
+          x: item.x,
+          y: item.y,
+          x2: item.x2,
+          y2: item.y2,
+          radius: item.radius,
+          visibility: 'team',
+        },
+        item.updatedAt,
+      );
+      return r.ok ? { ok: true, id: r.item.id } : { ok: false, text: r.text };
+    },
     onChange,
   });
 
@@ -751,6 +796,7 @@ export function createDesktopCore(opts: {
     companion,
     trackerView,
     bases,
+    sharedBases,
     feedStats(samples) {
       const active = servers.active();
       const wipe = active && wipeOf(active.relayId);

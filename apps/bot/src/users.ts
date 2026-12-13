@@ -4,6 +4,7 @@
 import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
 import { apiTeamReports, apiTokens, apiUsers, bmTracked, servers } from '@rust-companion/core/db/schema.js';
+import { checkpointNow, dropCodesOf } from './sharedbases.js';
 import { withDataDb } from './tokens.js';
 
 /** SteamID64 eines Einzel-Accounts */
@@ -29,8 +30,11 @@ export interface UserStore {
   devices(userId: number): DeviceInfo[];
   /** Widerruft ein eigenes, nicht widerrufenes Gerät; `undefined`, wenn es kein solches gibt */
   revokeDevice(userId: number, deviceId: number): DeviceInfo | undefined;
-  /** Sperrt den Account und widerruft alle seine Geräte; `undefined` ohne Nutzer */
-  block(steamId: string): { devices: number } | undefined;
+  /**
+   * Sperrt den Account und widerruft alle seine Geräte; löscht seine geteilten Türcodes (RCP-0055, mit
+   * `secure_delete`); `undefined` ohne Nutzer
+   */
+  block(steamId: string): { devices: number; codes: number } | undefined;
   /** Hebt die Sperre auf (widerrufene Geräte bleiben widerrufen); `false` ohne gesperrten Nutzer */
   unblock(steamId: string): boolean;
   /** mit Geräten und den Rust-Servern, auf denen der Nutzer Einträge hat (Nacharbeit RCP-0053) */
@@ -101,15 +105,18 @@ export function createUserStore(db: Db, now: () => number = Date.now): UserStore
       const user = bySteamId(steamId);
       if (!user) return undefined;
       const t = now();
-      return db.transaction((tx) => {
+      const done = db.transaction((tx) => {
         if (user.blockedAt === null) tx.update(apiUsers).set({ blockedAt: t }).where(eq(apiUsers.id, user.id)).run();
         const revoked = tx
           .update(apiTokens)
           .set({ revokedAt: t })
           .where(and(eq(apiTokens.userId, user.id), isNull(apiTokens.revokedAt)))
           .run();
-        return { devices: revoked.changes };
+        // RCP-0055: geteilte Türcodes sind Geheimnisse und werden gelöscht, nicht nur ausgeblendet
+        return { devices: revoked.changes, codes: dropCodesOf(db, user.id) };
       });
+      if (done.codes > 0) checkpointNow(db);
+      return done;
     },
     unblock(steamId) {
       const done = db
@@ -187,7 +194,7 @@ export function runUserCli(
         return 1;
       }
       err(
-        `Nutzer gesperrt, ${r.devices} Gerät(e) widerrufen; seine Einträge zählen nicht mehr für die Beobachtung und sind für andere unsichtbar`,
+        `Nutzer gesperrt, ${r.devices} Gerät(e) widerrufen, ${r.codes} geteilte(r) Türcode(s) gelöscht; seine Einträge zählen nicht mehr für die Beobachtung und sind für andere unsichtbar`,
       );
       return 0;
     }

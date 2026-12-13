@@ -10,7 +10,9 @@ import { ConfigError, loadConfig, type Config } from './config.js';
 import { createLogin } from './login.js';
 import { steamOpenId } from './steam-openid.js';
 import { steamLookup } from './steamweb.js';
+import { loadCodeKey } from './codekey.js';
 import { createSharedMap } from './mapitems.js';
+import { createSharedBases } from './sharedbases.js';
 import { createTeams, loadTeamKey, loadTeamKeyFile, type Teams } from './teams.js';
 import { createUserStore } from './users.js';
 import { openDb } from '@rust-companion/core/db/index.js';
@@ -136,6 +138,30 @@ const mapTimer = withChat ? setInterval(() => void mapTick(), MAP_INTERVAL_MS) :
 const timeTick = () => app.timeTick().catch((e: unknown) => log('time', `Abfrage fehlgeschlagen: ${String(e)}`));
 const timeTimer = withChat ? setInterval(() => void timeTick(), TIME_INTERVAL_MS) : undefined;
 
+/**
+ * Schlüssel der geteilten Türcodes (RCP-0055): `codes.key` im Datenordner oder `RC_API_CODE_KEY_FILE`. Fehlt er bei
+ * gespeicherten Codes oder ist er unbrauchbar, läuft der Dienst ohne lesbare Codes weiter (nie ein neuer Schlüssel).
+ * Der Inhalt steht nie im Log.
+ */
+function codeKey(login: NonNullable<Config['login']>): Buffer | undefined {
+  const file = login.codeKeyFile ?? path.join(config.dataDir, 'codes.key');
+  const stored = (db.$client.prepare('SELECT count(*) AS n FROM api_base_codes').get() as { n: number }).n;
+  const r = loadCodeKey(file, stored > 0);
+  if (r.ok) {
+    if (r.created) log('api', `Türcodes: neuer Schlüssel angelegt (${path.basename(file)}, 0600); bitte mitsichern`);
+    return r.key;
+  }
+  log(
+    'api',
+    r.reason === 'missing'
+      ? `Türcodes: Schlüsseldatei ${path.basename(file)} fehlt, obwohl ${stored} geteilte Codes gespeichert sind. Codes sind nicht lesbar, bis die Datei aus der Sicherung zurück ist; ein neuer Schlüssel wird bewusst nicht angelegt`
+      : r.reason === 'invalid'
+        ? `Türcodes: Schlüsseldatei ${path.basename(file)} hat nicht 32 Byte; geteilte Codes sind nicht lesbar und nicht anlegbar`
+        : `Türcodes: Schlüsseldatei ${path.basename(file)} nicht lesbar (${r.code ?? 'Fehler'}); geteilte Codes sind nicht lesbar und nicht anlegbar`,
+  );
+  return undefined;
+}
+
 /** Anmeldung per Steam, Nutzer und Teams (RCP-0052); nur mit `RC_API_PUBLIC_URL` und `RC_API_JOIN_CODE` */
 function accountOf(login: NonNullable<Config['login']>) {
   let key: Buffer;
@@ -151,13 +177,16 @@ function accountOf(login: NonNullable<Config['login']>) {
   const tokens = createTokenStore(db);
   const users = createUserStore(db);
   teams = createTeams({ db, key, bot: () => app.team.current() });
+  const map = createSharedMap({ db, teams });
   return {
     tokens,
     account: {
       users,
       teams,
       // RCP-0054: im Team geteilte Marker und Zonen der Karte
-      map: createSharedMap({ db, teams }),
+      map,
+      // RCP-0055: geteilte Basen und Türcodes
+      bases: createSharedBases({ db, map, key: codeKey(login) }),
       login: createLogin({
         publicUrl: login.publicUrl,
         joinCode: login.joinCode,

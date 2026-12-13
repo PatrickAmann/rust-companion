@@ -3,6 +3,7 @@ import type { AutomationApi } from './automation.js';
 import type { AutoServer } from './autoserver.js';
 import type { DesktopFights } from './fights.js';
 import type { DesktopBases } from './bases.js';
+import type { DesktopSharedBases } from './sharedbases.js';
 import { CAMERA_NAME_MAX, isCameraId, type DesktopCameras } from './cameras.js';
 import type { DesktopMap } from './map.js';
 import type { Minimap } from './minimap.js';
@@ -89,7 +90,21 @@ export interface BridgeDeps {
   /** Öffnet die Schlüssel-Seite von Steam; nimmt bewusst keine Adresse entgegen */
   openSteamKeys?: () => boolean;
   /** Basen mit Notizen und Türcodes (RCP-0043); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
-  bases?: Omit<DesktopBases, 'tick' | 'stop' | 'markerNames' | 'relinkMarker'>;
+  bases?: Pick<
+    DesktopBases,
+    | 'state'
+    | 'save'
+    | 'remove'
+    | 'saveCode'
+    | 'removeCode'
+    | 'reveal'
+    | 'copy'
+    | 'adopt'
+    | 'dropPrevious'
+    | 'forgetCodes'
+  >;
+  /** Geteilte Basen am Companion-Server (RCP-0055); ohne Angabe gibt es die Kanäle nicht und der Stand ist lokal */
+  sharedBases?: Omit<DesktopSharedBases, 'markerNames'>;
   /** Kennung des eigenen Fensters, aus dem der Aufruf kommt (`main`, `minimap`); sonst `undefined` */
   viewer: (event: unknown) => string | undefined;
   /** Nur im Probe-Modus vorhanden: Auslöser für den Rauchtest */
@@ -650,9 +665,10 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
         return deps.viewer(event) === 'main' ? fn(...args) : refused;
       };
     const isCtx = (v: unknown): v is { relayId: string; wipe: string } => isMapContext(v);
+    const shared = deps.sharedBases;
     ipc.handle(
       CHANNELS.bases,
-      mainOnly(() => bases.state(), {
+      mainOnly(() => (shared ? shared.state() : bases.state()), {
         server: null,
         relayId: null,
         wipe: null,
@@ -734,6 +750,96 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
         REFUSED,
       ),
     );
+    // RCP-0055: geteilte Basen und Codes, ebenfalls nur für das Hauptfenster. IDs am Companion-Server sind positiv;
+    // Inhalt und Rechte prüfen `sharedbases.ts` und der Server.
+    if (shared) {
+      const two = (ctx: { relayId: string; wipe: string }) => ({ relayId: ctx.relayId, wipe: ctx.wipe });
+      const isVis = (v: unknown): v is 'own' | 'team' => v === 'own' || v === 'team';
+      type Answer = ActionResult | Promise<ActionResult>;
+      ipc.handle(
+        CHANNELS.setBaseVisibility,
+        mainOnly<Answer>(
+          (ctx, from, id, visibility, marker) =>
+            isCtx(ctx) &&
+            (from === 'local' || from === 'remote') &&
+            isItemId(id) &&
+            isVis(visibility) &&
+            (marker === undefined || marker === null || marker === 'share' || marker === 'unlink')
+              ? shared.setVisibility(two(ctx), from, id, visibility, marker ?? undefined)
+              : BAD,
+          REFUSED,
+        ),
+      );
+      ipc.handle(
+        CHANNELS.setBaseCodeVisibility,
+        mainOnly<Answer>(
+          (ctx, baseId, codeId, visibility, ack) =>
+            isCtx(ctx) && isItemId(baseId) && isItemId(codeId) && isVis(visibility) && typeof ack === 'boolean'
+              ? shared.setCodeVisibility(two(ctx), baseId, codeId, visibility, ack)
+              : BAD,
+          REFUSED,
+        ),
+      );
+      ipc.handle(
+        CHANNELS.saveSharedBase,
+        mainOnly<Answer>(
+          (ctx, id, input) => (isCtx(ctx) && isItemId(id) && isInput(input) ? shared.save(two(ctx), id, input) : BAD),
+          REFUSED,
+        ),
+      );
+      ipc.handle(
+        CHANNELS.deleteSharedBase,
+        mainOnly<Answer>((ctx, id) => (isCtx(ctx) && isItemId(id) ? shared.remove(two(ctx), id) : BAD), REFUSED),
+      );
+      // der Code ist ein Geheimnis: er geht nur hinein, die Antwort enthält ihn nicht
+      ipc.handle(
+        CHANNELS.saveSharedCode,
+        mainOnly<Answer>(
+          (ctx, baseId, codeId, input, ack) =>
+            isCtx(ctx) &&
+            isItemId(baseId) &&
+            (codeId === null || isItemId(codeId)) &&
+            isInput(input) &&
+            typeof ack === 'boolean'
+              ? shared.saveCode(two(ctx), baseId, codeId, input, ack)
+              : BAD,
+          REFUSED,
+        ),
+      );
+      ipc.handle(
+        CHANNELS.deleteSharedCode,
+        mainOnly<Answer>(
+          (ctx, baseId, codeId) =>
+            isCtx(ctx) && isItemId(baseId) && isItemId(codeId) ? shared.removeCode(two(ctx), baseId, codeId) : BAD,
+          REFUSED,
+        ),
+      );
+      // „Code zeigen“ für einen geteilten Code: der Wert kommt eben vom Server und wird nirgends gemerkt
+      ipc.handle(
+        CHANNELS.revealSharedCode,
+        mainOnly<BaseCodeSecret | Promise<BaseCodeSecret>>(
+          (ctx, baseId, codeId) =>
+            isCtx(ctx) && isItemId(baseId) && isItemId(codeId) ? shared.reveal(two(ctx), baseId, codeId) : BAD,
+          REFUSED,
+        ),
+      );
+      ipc.handle(
+        CHANNELS.copySharedCode,
+        mainOnly<Answer>(
+          (ctx, baseId, codeId) =>
+            isCtx(ctx) && isItemId(baseId) && isItemId(codeId) ? shared.copy(two(ctx), baseId, codeId) : BAD,
+          REFUSED,
+        ),
+      );
+      ipc.handle(
+        CHANNELS.setBasesShowTeam,
+        mainOnly<Answer>((on) => (typeof on === 'boolean' ? shared.setShowTeam(on) : BAD), REFUSED),
+      );
+      ipc.handle(
+        CHANNELS.deleteMySharedBases,
+        mainOnly<Answer>(() => shared.deleteMine(), REFUSED),
+      );
+    }
   }
   const probe = deps.probe;
   if (probe) {

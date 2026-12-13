@@ -7,7 +7,18 @@ import type {
   SceneInput,
   SceneRunResult,
 } from './automation.js';
-import type { BaseCodeInput, BaseCodeSecret, BaseContext, BaseInput, BaseResult, BasesState } from './bases.js';
+import type {
+  BaseCodeInput,
+  BaseCodeSecret,
+  BaseContext,
+  BaseInput,
+  BaseMarkerChoice,
+  BaseResult,
+  BaseShareResult,
+  BasesState,
+  BaseVisibility,
+  SharedBaseInput,
+} from './bases.js';
 import type { MapItem, MapItemInput } from './mapitems.js';
 import type { CameraViewMode } from './camera-paint.js';
 
@@ -565,6 +576,42 @@ export interface DesktopApi {
   /** Übernimmt Name und Notiz der Basen des letzten Wipes, nie die Codes */
   adoptBases(ctx: BaseContext): Promise<ActionResult>;
   dropPreviousBases(ctx: BaseContext): Promise<ActionResult>;
+  /**
+   * RCP-0055: Sichtbarkeit einer Basis: `local` (ID der privaten Basis) → `team`, oder `remote` (ID am Companion-Server)
+   * → `own`. `marker`: wie mit einem privaten Marker umgehen (nach `ask: 'marker'`)
+   */
+  setBaseVisibility(
+    ctx: BaseContext,
+    from: 'local' | 'remote',
+    id: number,
+    visibility: BaseVisibility,
+    marker?: BaseMarkerChoice,
+  ): Promise<BaseShareResult>;
+  /** Code teilen (`team`: lokaler Anker und privater Code) oder zurückholen (`own`: IDs am Server); `ack` nach Rückfrage */
+  setBaseCodeVisibility(
+    ctx: BaseContext,
+    baseId: number,
+    codeId: number,
+    visibility: BaseVisibility,
+    ack: boolean,
+  ): Promise<BaseShareResult>;
+  saveSharedBase(ctx: BaseContext, remoteId: number, input: SharedBaseInput): Promise<ActionResult>;
+  deleteSharedBase(ctx: BaseContext, remoteId: number): Promise<ActionResult>;
+  /** Geteilter Code: anlegen (`codeId` `null`, nur mit `ack`) oder ändern; der Wert geht nur hinein */
+  saveSharedCode(
+    ctx: BaseContext,
+    remoteBaseId: number,
+    codeId: number | null,
+    input: BaseCodeInput,
+    ack: boolean,
+  ): Promise<BaseShareResult>;
+  deleteSharedCode(ctx: BaseContext, remoteBaseId: number, codeId: number): Promise<ActionResult>;
+  /** „Code zeigen“ für einen geteilten Code: fragt jedes Mal den Companion-Server */
+  revealSharedCode(ctx: BaseContext, remoteBaseId: number, codeId: number): Promise<BaseCodeSecret>;
+  copySharedCode(ctx: BaseContext, remoteBaseId: number, codeId: number): Promise<ActionResult>;
+  setBasesShowTeam(on: boolean): Promise<ActionResult>;
+  /** „Meine geteilten Basen und Codes am Server löschen“ */
+  deleteMySharedBases(): Promise<ActionResult>;
   /** Nur im Probe-Modus (`AppInfo.fake`): löst Probe-Ereignisse aus bzw. liest gezählte Benachrichtigungen */
   probe(name: string, arg?: unknown): Promise<unknown>;
   /** Die App soll eine Ansicht öffnen (Klick auf eine Benachrichtigung) */
@@ -683,6 +730,17 @@ export const CHANNELS = {
   copyBaseCode: 'rc:base-code-copy',
   adoptBases: 'rc:bases-adopt',
   dropPreviousBases: 'rc:bases-drop-previous',
+  // RCP-0055
+  setBaseVisibility: 'rc:base-visibility',
+  setBaseCodeVisibility: 'rc:base-code-visibility',
+  saveSharedBase: 'rc:shared-base-save',
+  deleteSharedBase: 'rc:shared-base-delete',
+  saveSharedCode: 'rc:shared-code-save',
+  deleteSharedCode: 'rc:shared-code-delete',
+  revealSharedCode: 'rc:shared-code-reveal',
+  copySharedCode: 'rc:shared-code-copy',
+  setBasesShowTeam: 'rc:bases-show-team',
+  deleteMySharedBases: 'rc:bases-delete-shared',
   probe: 'rc:probe',
   navigate: 'rc:navigate',
   speak: 'rc:speak',

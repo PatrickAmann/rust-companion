@@ -66,8 +66,8 @@ export function wipeSize(wipe: string): number | undefined {
   return size >= 1 && size <= 100_000 ? size : undefined;
 }
 
-/** Steuerzeichen raus, Leerraum zusammengefasst (wie `cleanText` der App), ohne zu kürzen */
-function clean(value: string, multiline: boolean): string {
+/** Steuerzeichen raus, Leerraum zusammengefasst (wie `cleanText` der App), ohne zu kürzen; RCP-0055 nutzt es mit */
+export function clean(value: string, multiline: boolean): string {
   const text = multiline
     ? value
         .replace(/\r\n?/g, '\n')

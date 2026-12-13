@@ -9,6 +9,7 @@ import path from 'node:path';
 import { createApiServer, type ApiLimits } from '../../apps/bot/src/api.js';
 import { createLogin, parsePublicUrl, type LoginLimits } from '../../apps/bot/src/login.js';
 import { createSharedMap, type SharedMap } from '../../apps/bot/src/mapitems.js';
+import { createSharedBases, type SharedBases } from '../../apps/bot/src/sharedbases.js';
 import { STEAM_OPENID_ENDPOINT, type SteamOpenId } from '../../apps/bot/src/steam-openid.js';
 import { createTeams, type BotStand } from '../../apps/bot/src/teams.js';
 import { createTokenStore } from '../../apps/bot/src/tokens.js';
@@ -67,6 +68,8 @@ export interface Harness {
   app: App;
   /** Geteilte Karteneinträge (RCP-0054) */
   map: SharedMap;
+  /** Geteilte Basen und Türcodes (RCP-0055) */
+  bases: SharedBases;
   close(): Promise<void>;
   /** Anfrage an den Server; `p` ist der Pfad, wie der Server ihn sieht */
   call(
@@ -94,6 +97,8 @@ export async function harness(
     steamLookup?: SteamLookup;
     /** Zeitzone der Woche (RCP-0053) */
     timeZone?: string;
+    /** Schlüssel der geteilten Türcodes (RCP-0055); `null`: keiner; ohne Angabe: zufällig */
+    codeKey?: Buffer | null;
   } = {},
 ): Promise<Harness> {
   const dir = o.dir ?? mkdtempSync(path.join(tmpdir(), 'rc-0052-'));
@@ -178,6 +183,12 @@ export async function harness(
   const publicUrl = parsePublicUrl(o.publicUrl ?? PUBLIC)!;
   const login = createLogin({ publicUrl, joinCode: JOIN, users, tokens, steam, log, now, limits: o.loginLimits });
   const map = createSharedMap({ db, teams, now });
+  const bases = createSharedBases({
+    db,
+    map,
+    key: o.codeKey === null ? undefined : (o.codeKey ?? randomBytes(32)),
+    now,
+  });
   const server = createApiServer({
     tracker: app.tracker,
     tokens,
@@ -186,7 +197,7 @@ export async function harness(
     log,
     now,
     limits: o.limits,
-    ...(o.noLogin ? {} : { account: { login, users, teams, map } }),
+    ...(o.noLogin ? {} : { account: { login, users, teams, map, bases } }),
     ...(o.steamLookup && { steam: o.steamLookup }),
   });
   const port = await server.listen('127.0.0.1', 0);
@@ -227,6 +238,7 @@ export async function harness(
     cli,
     app,
     map,
+    bases,
     close: () => server.close(),
     call,
   };

@@ -277,7 +277,7 @@ function Companion() {
   const [device, setDevice] = useState('');
   const [join, setJoin] = useState('');
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState<'remove' | 'logout' | number>();
+  const [confirm, setConfirm] = useState<'remove' | 'logout' | 'bases' | number>();
   const [note, setNote] = useState<Notice>();
   const [now, setNow] = useState(Date.now());
   const load = () =>
@@ -660,6 +660,9 @@ function Companion() {
                     <button type="button" className="btn sm" onClick={() => setConfirm(undefined)}>
                       Abbrechen
                     </button>
+                    <span className="k" data-testid="companion-logout-hint">
+                      Deine geteilten Basen und Codes bleiben am Companion-Server.
+                    </span>
                   </>
                 ) : (
                   <button
@@ -672,6 +675,42 @@ function Companion() {
                     Abmelden
                   </button>
                 )}
+              </div>
+              <div className="fld" data-testid="companion-bases">
+                <span className="k">Geteilte Basen und Türcodes</span>
+                <span className="m">
+                  „Abmelden“ und „Kopplung entfernen“ ändern nichts an deinen geteilten Basen und Codes am
+                  Companion-Server; Teammitglieder sehen sie weiter. Hier löschst du sie dort (alle Rust-Server). Basen
+                  mit privaten Codes bleiben dann als private Basen auf diesem PC.
+                </span>
+                <div className="acts flat">
+                  {confirm === 'bases' ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn sm danger"
+                        disabled={busy}
+                        data-testid="companion-bases-delete-confirm"
+                        onClick={() => act(() => window.rc.deleteMySharedBases(), 'Gelöscht.')}
+                      >
+                        Endgültig am Server löschen
+                      </button>
+                      <button type="button" className="btn sm" onClick={() => setConfirm(undefined)}>
+                        Abbrechen
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={busy}
+                      data-testid="companion-bases-delete"
+                      onClick={() => setConfirm('bases')}
+                    >
+                      Meine geteilten Basen und Codes am Server löschen
+                    </button>
+                  )}
+                </div>
               </div>
               <CompanionDevices
                 account={account!}
@@ -1352,7 +1391,8 @@ export function SettingsView(props: {
                       Abbrechen
                     </button>
                     <span className="k" data-testid="unlink-codes-hint">
-                      Gespeicherte Türcodes der Basen werden dabei gelöscht.
+                      Gespeicherte Türcodes der Basen werden dabei gelöscht. Geteilte Basen und Codes am
+                      Companion-Server bleiben dort; löschen lassen sie sich unter „Companion-Server“.
                     </span>
                   </>
                 ) : (

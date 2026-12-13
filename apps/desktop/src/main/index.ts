@@ -573,6 +573,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
       return true;
     },
     bases: desktop.bases,
+    sharedBases: desktop.sharedBases,
     tracker: desktop.trackerView,
     companion: desktop.companion,
     openBmTokens: () => {

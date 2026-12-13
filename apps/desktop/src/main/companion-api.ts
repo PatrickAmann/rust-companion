@@ -15,6 +15,7 @@ import {
   type ItemIcon,
   type ItemKind,
 } from '../shared/mapitems.js';
+import { BASE_NAME_MAX, BASE_NOTE_MAX, CODE_LABEL_MAX, CODES_MAX } from '../shared/bases.js';
 
 /** Version der API, die die App spricht (`api` in `/api/v1/info`) */
 export const COMPANION_API = 1;
@@ -68,6 +69,8 @@ export class CompanionError extends Error {
       candidates?: CompanionCandidate[];
       /** aktueller Stand bei 409 `changed` (RCP-0054) */
       item?: CompanionMapItem;
+      /** aktueller Stand einer Basis bei 409 `changed` (RCP-0055) */
+      base?: CompanionBase;
     } = {},
   ) {
     super(kind);
@@ -304,6 +307,47 @@ export interface CompanionMapFields {
 /** Höchstzahl geteilter Einträge in einer Antwort (je sichtbarem Nutzer 200) */
 export const MAP_ITEMS_MAX = 2000;
 
+/** Ein geteilter Türcode ohne Wert (RCP-0055) */
+export interface CompanionBaseCode {
+  id: number;
+  label: string;
+  createdAt: number;
+  updatedAt: number;
+  /** `self`, Name eines Teammitglieds oder `null` */
+  updatedBy: string | null;
+  /** letzter Abruf im Klartext durch dich (`self`) oder ein sichtbares Teammitglied */
+  lastViewed: { by: string; at: number } | null;
+}
+/** Eine geteilte Basis (RCP-0055, `GET /api/v1/bases`); Codes nur mit Bezeichnung */
+export interface CompanionBase {
+  id: number;
+  name: string;
+  note: string;
+  /** geteilter Karteneintrag (Server-ID), nur wenn er für dich sichtbar ist */
+  markerId: number | null;
+  /** `self` oder Name des Teammitglieds */
+  owner: string;
+  /** ändern und Codes abrufen geht (eigene oder frische Team-Beziehung) */
+  writable: boolean;
+  createdAt: number;
+  updatedAt: number;
+  updatedBy: string | null;
+  codes: CompanionBaseCode[];
+}
+export interface CompanionBaseList {
+  bases: CompanionBase[];
+  own: { count: number; max: number };
+  codes: { readable: boolean; max: number };
+}
+/** Was die App von einer Basis an den Server schickt; `markerId` fehlt: unverändert */
+export interface CompanionBaseFields {
+  name: string;
+  note: string;
+  markerId?: number | null;
+}
+/** Höchstzahl geteilter Basen in einer Antwort (je sichtbarem Nutzer 20) */
+export const BASES_LIST_MAX = 1000;
+
 /** Wege mit dem Geräte-Token eines per Steam angemeldeten Nutzers (RCP-0052) */
 export interface CompanionAccountApi {
   me(): Promise<CompanionMe>;
@@ -321,6 +365,31 @@ export interface CompanionAccountApi {
     updatedAt: number,
   ): Promise<CompanionMapItem>;
   deleteMapItem?(relay: string, wipe: string, id: number, updatedAt: number): Promise<void>;
+  /** RCP-0055: geteilte Basen und Türcodes; fehlen sie (älterer Ersatz in Tests), gibt es keine geteilten Basen */
+  baseList?(relay: string, wipe: string): Promise<CompanionBaseList>;
+  createBase?(relay: string, wipe: string, fields: CompanionBaseFields): Promise<CompanionBase>;
+  updateBase?(
+    relay: string,
+    wipe: string,
+    id: number,
+    fields: CompanionBaseFields,
+    updatedAt: number,
+  ): Promise<CompanionBase>;
+  deleteBase?(relay: string, wipe: string, id: number, updatedAt?: number): Promise<void>;
+  createCode?(relay: string, wipe: string, baseId: number, label: string, code: string): Promise<CompanionBaseCode>;
+  updateCode?(
+    relay: string,
+    wipe: string,
+    baseId: number,
+    codeId: number,
+    label: string,
+    code: string | null,
+  ): Promise<CompanionBaseCode>;
+  deleteCode?(relay: string, wipe: string, baseId: number, codeId: number): Promise<void>;
+  /** Klartext genau eines Codes (eine Anfrage je Anzeigen oder Kopieren); nirgends gemerkt */
+  readCode?(relay: string, wipe: string, baseId: number, codeId: number): Promise<string>;
+  /** Löscht alle eigenen geteilten Basen und Codes am Server */
+  deleteMyBases?(): Promise<{ bases: number; codes: number }>;
 }
 
 /** Wege ohne Token: gibt es die Anmeldung per Steam, Token einlösen (RCP-0052) */
@@ -721,6 +790,7 @@ function parseRefusal(v: unknown): {
   attemptsLeft?: number;
   candidates?: CompanionCandidate[];
   item?: CompanionMapItem;
+  base?: CompanionBase;
 } {
   const o = obj(v);
   const code = typeof o.error === 'string' && /^[a-z_]{1,40}$/.test(o.error) ? o.error : invalid();
@@ -731,7 +801,8 @@ function parseRefusal(v: unknown): {
   const more = code === 'ambiguous' && o.candidates !== undefined ? { candidates: candidates(o.candidates) } : {};
   // aktueller Stand bei `changed` (RCP-0054); unlesbar macht die ganze Antwort unlesbar
   const item = code === 'changed' && o.item !== undefined ? { item: parseMapItem(o.item) } : {};
-  return { code, text: str(o.text, TEXT_MAX, true), ...attemptsLeft, ...more, ...item };
+  const base = code === 'changed' && o.base !== undefined ? { base: parseBase(o.base) } : {};
+  return { code, text: str(o.text, TEXT_MAX, true), ...attemptsLeft, ...more, ...item, ...base };
 }
 
 const coord = (v: unknown): number =>
@@ -777,6 +848,59 @@ export function parseMapList(v: unknown): CompanionMapList {
     unchanged: false,
     items: array(o.items, MAP_ITEMS_MAX).map(parseMapItem),
     own: { count: int(own.count, 0, MAP_ITEMS_MAX), max: int(own.max, 0, MAP_ITEMS_MAX) },
+  };
+}
+
+const serverId = (v: unknown): number => {
+  const n = typeof v === 'string' && /^[1-9]\d{0,9}$/.test(v) ? Number(v) : invalid();
+  return n > 2 ** 31 ? invalid() : n;
+};
+const viewOf = (v: unknown): { by: string; at: number } | null => {
+  if (v === null) return null;
+  const o = obj(v);
+  return { by: str(o.by, BASE_NAME_MAX * 2), at: time(o.at) };
+};
+/** Ein geteilter Türcode ohne Wert (RCP-0055); trägt die Antwort einen Wert, gilt sie als unlesbar */
+export function parseBaseCode(v: unknown): CompanionBaseCode {
+  const o = obj(v);
+  if ('code' in o || 'secret' in o) return invalid();
+  return {
+    id: serverId(o.id),
+    label: str(o.label, CODE_LABEL_MAX),
+    createdAt: time(o.createdAt),
+    updatedAt: time(o.updatedAt),
+    updatedBy: strOrNull(o.updatedBy, BASE_NAME_MAX * 2),
+    lastViewed: viewOf(o.lastViewed),
+  };
+}
+/** Eine geteilte Basis (RCP-0055): Typen, Längen, Anzahl */
+export function parseBase(v: unknown): CompanionBase {
+  const o = obj(v);
+  const note =
+    typeof o.note === 'string' && o.note.length <= BASE_NOTE_MAX * 4
+      ? cleanText(o.note, BASE_NOTE_MAX, true)
+      : invalid();
+  return {
+    id: serverId(o.id),
+    name: str(o.name, BASE_NAME_MAX),
+    note,
+    markerId: o.markerId === null ? null : serverId(o.markerId),
+    owner: str(o.owner, BASE_NAME_MAX * 2),
+    writable: bool(o.writable),
+    createdAt: time(o.createdAt),
+    updatedAt: time(o.updatedAt),
+    updatedBy: strOrNull(o.updatedBy, BASE_NAME_MAX * 2),
+    codes: array(o.codes, CODES_MAX).map(parseBaseCode),
+  };
+}
+export function parseBaseList(v: unknown): CompanionBaseList {
+  const o = obj(v);
+  const own = obj(o.own);
+  const codes = obj(o.codes);
+  return {
+    bases: array(o.bases, BASES_LIST_MAX).map(parseBase),
+    own: { count: int(own.count, 0, BASES_LIST_MAX), max: int(own.max, 0, BASES_LIST_MAX) },
+    codes: { readable: bool(codes.readable), max: int(codes.max, 0, 100) },
   };
 }
 
@@ -908,6 +1032,9 @@ export function companionApi(
     relay === undefined ? body : { relay: relayOk(relay), ...body };
   const groupKey = (key: string): string => (key.length > 0 && key.length <= 64 ? encodeURIComponent(key) : invalid());
   const server = (relay: string) => `/api/v1/servers/${encodeURIComponent(relayOk(relay))}`;
+  /** `?relay=…&wipe=…` (RCP-0054/0055) */
+  const qw = (relay: string, wipe: string, more: string[] = []) =>
+    q(relay, [`wipe=${encodeURIComponent(wipeOk(wipe))}`, ...more]);
 
   return {
     info: async () => parseInfo(await call('GET', '/api/v1/info')),
@@ -989,6 +1116,58 @@ export function companionApi(
       const o = obj(await call('DELETE', `/api/v1/map/items/${mapId(itemId)}${q(relay, more)}`));
       if (o.result !== 'deleted') return invalid();
     },
+    // RCP-0055: geteilte Basen und Türcodes
+    baseList: async (relay, wipe) => parseBaseList(await call('GET', `/api/v1/bases${qw(relay, wipe)}`)),
+    async createBase(relay, wipe, f) {
+      const o = obj(
+        await call('POST', '/api/v1/bases', { relay: relayOk(relay), wipe: wipeOk(wipe), ...baseFieldsOf(f) }),
+      );
+      if (o.result !== 'created') return invalid();
+      return parseBase(o.base);
+    },
+    async updateBase(relay, wipe, baseId, f, updatedAt) {
+      const o = obj(
+        await call('PATCH', `/api/v1/bases/${mapId(baseId)}${qw(relay, wipe)}`, { ...baseFieldsOf(f), updatedAt }),
+      );
+      if (o.result !== 'updated') return invalid();
+      return parseBase(o.base);
+    },
+    async deleteBase(relay, wipe, baseId, updatedAt) {
+      const more = updatedAt === undefined ? [] : [`updatedAt=${Math.max(0, Math.floor(updatedAt))}`];
+      const o = obj(await call('DELETE', `/api/v1/bases/${mapId(baseId)}${qw(relay, wipe, more)}`));
+      if (o.result !== 'deleted') return invalid();
+    },
+    async createCode(relay, wipe, baseId, label, code) {
+      // der Wert geht nur in diesem Rumpf hinaus; die Antwort enthält ihn nicht
+      const o = obj(await call('POST', `/api/v1/bases/${mapId(baseId)}/codes${qw(relay, wipe)}`, { label, code }));
+      if (o.result !== 'created') return invalid();
+      return parseBaseCode(o.code);
+    },
+    async updateCode(relay, wipe, baseId, codeId, label, code) {
+      const o = obj(
+        await call(
+          'PATCH',
+          `/api/v1/bases/${mapId(baseId)}/codes/${mapId(codeId)}${qw(relay, wipe)}`,
+          code === null ? { label } : { label, code },
+        ),
+      );
+      if (o.result !== 'updated') return invalid();
+      return parseBaseCode(o.code);
+    },
+    async deleteCode(relay, wipe, baseId, codeId) {
+      const o = obj(await call('DELETE', `/api/v1/bases/${mapId(baseId)}/codes/${mapId(codeId)}${qw(relay, wipe)}`));
+      if (o.result !== 'deleted') return invalid();
+    },
+    async readCode(relay, wipe, baseId, codeId) {
+      const o = obj(await call('GET', `/api/v1/bases/${mapId(baseId)}/codes/${mapId(codeId)}${qw(relay, wipe)}`));
+      // nur genau die Form eines Codes; sonst unlesbar (ohne den Inhalt weiterzugeben)
+      return typeof o.code === 'string' && /^\d{4,8}$/.test(o.code) ? o.code : invalid();
+    },
+    async deleteMyBases() {
+      const o = obj(await call('DELETE', '/api/v1/me/bases'));
+      if (o.result !== 'deleted') return invalid();
+      return { bases: int(o.bases, 0, 1_000_000), codes: int(o.codes, 0, 1_000_000) };
+    },
   };
 }
 
@@ -1008,6 +1187,14 @@ const fieldsOf = (f: CompanionMapFields): CompanionMapFields => ({
   y2: f.y2,
   radius: f.radius,
 });
+
+/** Genau diese Felder einer Basis gehen an den Server (keine Geräte, Kameras, IDs der App) */
+const baseFieldsOf = (f: CompanionBaseFields): CompanionBaseFields =>
+  ({
+    name: f.name,
+    note: f.note,
+    ...(f.markerId !== undefined && { markerId: f.markerId === null ? null : String(mapId(f.markerId)) }),
+  }) as CompanionBaseFields;
 
 /** Wege ohne Token am Server unter `address` (RCP-0052): Anmeldung per Steam anbieten?, Token einlösen */
 export function companionPublicApi(address: string, fetchImpl: typeof fetch = fetch): CompanionPublicApi {

@@ -564,7 +564,8 @@ describe('RCP-0043 Quelltext: Codes erreichen weder Log noch Ereignisse noch Ben
     const calls = [...main.matchAll(/(?<!function )secretOf\(/g)].map(
       (m) => methods.filter((d) => d.index < m.index).at(-1)?.[1],
     );
-    expect(calls).toEqual(['reveal', 'copy']);
+    // RCP-0055: dazu `handOver` (ein privater Code wird geteilt: einmal an den Companion-Server, dann hier gelöscht)
+    expect(calls).toEqual(['reveal', 'copy', 'handOver']);
   });
 
   it('Log-Zeilen des Moduls tragen nur feste Texte und die Art eines Fehlers', () => {
@@ -612,7 +613,14 @@ describe('RCP-0043 Quelltext: Codes erreichen weder Log noch Ereignisse noch Ben
       );
     const all = ['main', 'preload', 'renderer', 'shared'].flatMap(files).filter((f) => /\.tsx?$/.test(f));
     const using = (needle: string) => all.filter((f) => src(f).includes(needle)).sort();
-    expect(using('BaseCodeSecret')).toEqual(['main/bases.ts', 'main/bridge.ts', 'shared/api.ts', 'shared/bases.ts']);
+    // RCP-0055: dazu `main/sharedbases.ts` (Anzeigen geteilter Codes, eine Anfrage beim Companion-Server je Aufruf)
+    expect(using('BaseCodeSecret')).toEqual([
+      'main/bases.ts',
+      'main/bridge.ts',
+      'main/sharedbases.ts',
+      'shared/api.ts',
+      'shared/bases.ts',
+    ]);
     expect(using('revealBaseCode')).toEqual([
       'main/bridge.ts',
       'preload/index.ts',

@@ -1,7 +1,7 @@
 ---
 id: RCP-0055
 title: Companion-Server, Basen und Türcodes privat oder geteilt
-status: active
+status: done
 started: 2026-12-13
 type: feature
 priority: 1
@@ -32,7 +32,7 @@ Stand: Basen mit Name, Notiz, verknüpftem Marker und Türcodes liegen je Server
 - Endpunkte: `GET /api/v1/bases?relay=&wipe=` liefert Basen und **nur die Bezeichnungen** der Codes; `GET /api/v1/bases/<id>/codes/<code-id>` liefert genau einen Code im Klartext (eine Anfrage je Anzeigen/Kopieren, eng begrenzt je Nutzer); `POST`/`PATCH`/`DELETE` für Basen und Codes. Voraussetzung überall: gültige eigene Team-Meldung für diesen Rust-Server (403 `no_report`).
 - **Strengere Regel für Türcodes als für alles andere Geteilte:** Einen geteilten Code liefert der Server nur aus, wenn die Team-Beziehung zum Besitzer **frisch** ist: Die letzte Team-Meldung des Besitzers und die des Abfragenden sind beide höchstens 24 h alt (oder der Abfragende ist der Besitzer). Sonst 403 `stale_team`: Die App sagt, dass der Besitzer seine App starten muss. Damit bekommt ein entferntes Mitglied Codes längstens 24 h nach der letzten Meldung des Besitzers, nicht 30 Tage.
 - **Schutz am Server:** Codes liegen verschlüsselt in der Datenbank (AES-256-GCM, Schlüssel in einer eigenen Datei im Datenordner oder an `RC_API_CODE_KEY_FILE`, wie `team.key`). Das schützt, wenn die Datenbank allein abfließt, nicht gegen den Betreiber und nicht, wenn der ganze Datenordner abfließt; `deploy/README.md` sagt das. Codes und Notizen stehen nie im Log; Löschen mit `secure_delete`.
-- **Wipe und Austritt:** Codes früherer Wipes löscht der Server, sobald für den Rust-Server ein neuer Wipe von zwei verschiedenen Meldungen bestätigt ist oder 30 Tage vergangen sind. Sperrt der Betreiber einen Nutzer (`user block`), werden dessen geteilte Basen und Codes gelöscht.
+- **Wipe und Austritt:** Wipe je Besitzer wie in RCP-0054: Meldet der Besitzer für den Rust-Server eine andere Wipe-Kennung als die seiner Basen, löscht der Server deren Codes **sofort**; Basen (Name, Notiz) früherer Wipes nach 30 Tagen. (Ersetzt am 2026-12-13 auf Weisung „zwei verschiedene Meldungen bestätigen den Wipe“: Eine Bestätigung durch zwei Meldungen ließe sich von zwei Nutzern mit erfundener Kennung gegen fremde Codes auslösen; je Besitzer trifft eine falsche Kennung nur eigene Daten, und die App schickt nur eine bestätigte Kennung, siehe „Umsetzung“.) Sperrt der Betreiber einen Nutzer (`user block`), werden dessen geteilte Codes gelöscht und seine Basen für andere ausgeblendet.
 - Jeder Abruf eines Codes im Klartext wird am Server gezählt (wer, wann, welcher Code; ohne den Code); die Base zeigt „zuletzt angezeigt von <Name>, <Zeit>“.
 
 ### C. App
@@ -54,3 +54,107 @@ Stand: Basen mit Name, Notiz, verknüpftem Marker und Türcodes liegen je Server
 
 - Ein Teammitglied, das einen Code einmal angezeigt hat, kennt ihn. Teilen ist nicht rückholbar.
 - Der Betreiber des Companion-Servers kann geteilte Codes lesen (er hat Datenbank und Schlüssel).
+
+## API: Antworten (Stand der Umsetzung)
+
+Form wie RCP-0054: JSON, Zeiten in ms seit Epoche, IDs als Zeichenketten, Fehler immer `{ "error": "<kennung>", "text": "<deutscher Text>" }`. Nur Geräte per Steam angemeldeter Nutzer (Token der Kommandozeile: 403 `no_user`; ohne Anmeldung per Steam gibt es die Wege nicht, 404). `relay` und `wipe` wie in RCP-0054. Voraussetzung für alles außer `DELETE /api/v1/me/bases`: gültige eigene Team-Meldung für `relay` (sonst 403 `no_report`). Die Codes in den Beispielen sind Platzhalter.
+
+**`GET /api/v1/bases?relay=<relay>&wipe=<wipe>`** → 200
+
+```json
+{
+  "bases": [
+    {
+      "id": "5",
+      "name": "Hauptbasis",
+      "note": "Eingang im Norden",
+      "markerId": "17",
+      "owner": "Alice",
+      "writable": true,
+      "createdAt": 1797069600000,
+      "updatedAt": 1797070200000,
+      "updatedBy": "self",
+      "codes": [
+        {
+          "id": "9",
+          "label": "Haupttor",
+          "createdAt": 1797069600000,
+          "updatedAt": 1797069600000,
+          "updatedBy": "Alice",
+          "lastViewed": { "by": "self", "at": 1797071000000 }
+        }
+      ]
+    }
+  ],
+  "own": { "count": 0, "max": 20 },
+  "codes": { "readable": true, "max": 12 }
+}
+```
+
+- Codes nur mit Bezeichnung, nie mit Wert. `owner`, `writable`, `updatedBy` wie in RCP-0054; `writable` heißt hier auch „Codes abrufbar“ (eigene Basis oder frische Beziehung zum Besitzer).
+- `markerId`: geteilter Karteneintrag (RCP-0054), nur wenn er für den Abfragenden sichtbar ist, sonst `null`.
+- `lastViewed`: letzter Abruf im Klartext durch dich (`self`) oder ein Teammitglied deiner Sicht; Abrufe anderer bleiben offen (`null`).
+- `codes.readable`: `false`, wenn der Server keinen Schlüssel hat (dann 503 `codes_unavailable` beim Abrufen und Anlegen).
+
+**`POST /api/v1/bases`** mit `{ "relay", "wipe", "name", "note", "markerId" }` (`markerId` Zeichenkette oder `null`) → 201 `{ "result": "created", "base": { … wie oben … } }`.
+
+**`PATCH /api/v1/bases/<id>?relay=&wipe=`** mit `{ "name", "note", "markerId"?, "updatedAt" }` → 200 `{ "result": "updated", "base": { … } }`. Fehlt `markerId`, bleibt der Marker (ein Teammitglied, das ihn nicht sieht, löst ihn so nicht). Veralteter Stand: 409 `{ "error": "changed", "text": "…", "base": { … aktueller Stand … } }`.
+
+**`DELETE /api/v1/bases/<id>?relay=&wipe=[&updatedAt=]`** → 200 `{ "result": "deleted", "id": "5" }` (Codes und ihre Abrufe gehen mit).
+
+**`POST /api/v1/bases/<id>/codes?relay=&wipe=`** mit `{ "label", "code": "<4 bis 8 Ziffern>" }` → 201 `{ "result": "created", "code": { "id": "9", "label": "Haupttor", "createdAt": …, "updatedAt": …, "updatedBy": "self", "lastViewed": null } }` (ohne Wert).
+
+**`PATCH /api/v1/bases/<id>/codes/<code-id>?relay=&wipe=`** mit `{ "label", "code"? }` (ohne `code` bleibt der Wert) → 200 `{ "result": "updated", "code": { … } }`.
+
+**`DELETE /api/v1/bases/<id>/codes/<code-id>?relay=&wipe=`** → 200 `{ "result": "deleted", "id": "9" }`.
+
+**`GET /api/v1/bases/<id>/codes/<code-id>?relay=&wipe=`** → 200 `{ "code": "<Wert>" }` mit `Cache-Control: no-store`. Nur mit frischer Beziehung zum Besitzer (beide Meldungen höchstens 24 h alt) oder als Besitzer; vermerkt den Abruf.
+
+**`DELETE /api/v1/me/bases`** → 200 `{ "result": "deleted", "bases": 2, "codes": 3 }` (alle eigenen geteilten Basen auf allen Rust-Servern; ohne Team-Meldung).
+
+Fehler:
+
+| Status | `error` | Wann |
+| --- | --- | --- |
+| 400 | `bad_request` | Eingabe ungültig (Text nennt das Feld, nie einen Wert) |
+| 403 | `no_user` | Token der Kommandozeile |
+| 403 | `no_report` | keine gültige eigene Team-Meldung für `relay` |
+| 403 | `stale_team` | sichtbar, aber Beziehung nicht frisch: fremde Basis ändern, Code anlegen, ändern, löschen oder abrufen |
+| 404 | `not_found` | unbekannt oder nicht sichtbar (gleiche Antwort) |
+| 409 | `changed` | veralteter Stand beim Ändern einer Basis |
+| 409 | `name_taken` | eigene geteilte Basis gleichen Namens in diesem Wipe |
+| 409 | `too_many` / `too_many_servers` | Grenzen (20 je Wipe, 60 insgesamt, 3 Rust-Server, 12 Codes je Basis) |
+| 429 | `rate_limited` | Grenzen je Nutzer und je Code, mit `Retry-After` |
+| 503 | `codes_unavailable` | Schlüssel fehlt oder passt nicht |
+
+## Umsetzung
+
+Stand 2026-12-13, auf dem Branch `claude/desktop-app`. Server: `apps/bot/src/sharedbases.ts` (`createSharedBases`, `parseBaseFields`, `parseCodeFields`, `dropCodesOf`), `apps/bot/src/codekey.ts` (`loadCodeKey`, `sealCode`, `openCode`), Wege in `apps/bot/src/api.ts` (`baseRoute`), `users.ts` (`block`), `config.ts` (`RC_API_CODE_KEY_FILE`), `service.ts` (`codeKey`), Tabellen `api_bases`, `api_base_codes`, `api_base_code_views` und Spalte `bases.remote_id` (Migration 0019, nur additiv). App: `apps/desktop/src/main/sharedbases.ts` (`createSharedBases`), `bases.ts` (Anker, `handOver`, `insertCode`, `copyFrom`), `companion-api.ts` (Wege, `parseBase`, `parseBaseList`, `parseBaseCode`), `core.ts`, `bridge.ts`, `preload/index.ts`, `shared/api.ts`, `shared/bases.ts` (`SHARE_CODE_WARNING`, `BaseShared`, `BasesTeamState`), `fake-teambase.ts` (Probe), `fake.ts`, Oberfläche `renderer/views/BasesView.tsx`, `SettingsView.tsx`, `styles.css`. Festlegungen mit Begründung:
+
+- **Zugriff:** über `SharedMap.access` aus RCP-0054 (eine Prüfung für Karte und Basen). Lesen mit Team-Beziehung (30 Tage, Veto, gesperrte Nutzer weder Teilnehmer noch sichtbar); Ändern und Löschen fremder Basen und Codes, Anlegen von Codes an fremden Basen und jeder Abruf im Klartext nur mit frischer Beziehung; der Besitzer braucht nur seine eigene gültige Meldung. `stale_team` ist hier 403 (Weisung), bei der Karte bleibt 409. Fremde und unbekannte IDs laufen denselben Weg (Eingabe, Meldung, dann Basis) und antworten Wort für Wort gleich; der Eimer je Code wird erst nach bestandener Prüfung belastet, Versuche mit fremden IDs zählen nicht gegen den Code.
+- **Codes gehören zur Basis:** Ein Teammitglied kann an einer fremden Basis Codes anlegen; sie gehören dem Besitzer der Basis (Sperre, Wipe, „am Server löschen“ richten sich nach ihm), `updatedBy` nennt, wer sie geändert hat.
+- **Verschlüsselung:** AES-256-GCM aus `node:crypto`, je Code 12 Byte Zufalls-Nonce, zusätzliche Daten `rust-companion/base-code/v1:<code-id>:<basis-id>`. Gespeichert wird `Nonce | Prüfwert | Geheimtext` in einer Spalte. Beim Anlegen entsteht erst die Zeile mit leerem Geheimtext (für die ID), dann in derselben Transaktion der Geheimtext; nie ein Klartext. Puffer mit Klartext werden nach dem Ver- und Entschlüsseln genullt; die Zeichenkette aus dem JSON-Rumpf und die Antwort lassen sich in JavaScript nicht nullen und leben bis zur Speicherbereinigung.
+- **Schlüsseldatei:** `codes.key` im Datenordner (32 Byte, 0600) oder `RC_API_CODE_KEY_FILE` (absoluter Pfad, nur mit `RC_API_LISTEN`). Angelegt nur, wenn noch kein Code gespeichert ist. Fehlt sie bei gespeicherten Codes oder hat sie nicht 32 Byte, läuft der Dienst weiter: Basen gehen, Codes sind weder lesbar noch anlegbar (503 `codes_unavailable`, `codes.readable: false`), das Log nennt den Grund ohne Inhalt; ein neuer Schlüssel wird nie still angelegt. Passt der Schlüssel nicht, scheitert die Prüfung von GCM: 503 und eine Log-Zeile mit der Nummer des Codes. Bezeichnungen ändern und Codes löschen geht ohne Schlüssel.
+- **Löschen am Server:** `secure_delete` gilt für die ganze Verbindung des Dienstes (beim Anlegen des Moduls gesetzt), damit auch Löschungen über Fremdschlüssel (Basis samt Codes und Abrufen) und überschriebene Geheimtexte und Notizen erfasst sind; danach `wal_checkpoint(TRUNCATE)` ohne Wartezeit, bei belegtem WAL beim nächsten Schreiben oder Aufräumen wieder. `user block` (eigene Verbindung der Kommandozeile) setzt `secure_delete` selbst und leert das WAL, wenn der Dienst es nicht gerade hält (sonst beim nächsten stündlichen Aufräumen des Dienstes).
+- **Wipe:** gemeinsam mit RCP-0054 über `api_map_wipes` (zuletzt gemeldete Kennung je Nutzer und Rust-Server). Nach jeder Wipe-Meldung (Abruf von Basen oder Karte) löscht `purge` sofort die Codes der Basen dieses Besitzers mit anderer Kennung. Basen früherer Wipes werden 30 Tage nach dem Wechsel gelöscht, Basen ohne Merker ihres Besitzers (90 Tage ohne Abruf, RCP-0054 räumt den Merker ab) beim nächsten Aufräumen (höchstens stündlich). Begründung für die Abweichung von „zwei verschiedene Meldungen“: siehe Akzeptanzkriterium B. Dazu schickt die App eine Kennung nur, wenn sie für den Verfall lokaler Codes taugt (`known` `live` oder `last` aus `bases.ts`: vollständige Serverinfo, ein anderer Wipe erst nach zwei Meldungen im Abstand von 60 s, RCP-0045), nie bei `pending`.
+- **Abruf-Protokoll:** `api_base_code_views` (Code, Nutzer, Zeit, nie der Wert), je Code die letzten 20; die Liste zeigt je Code den letzten Abruf aus der eigenen Sicht. Das Log vermerkt jeden Abruf mit Nummern (`Nutzer #n (Gerät #m): Türcode #c (Basis #b) abgerufen`).
+- **Grenzen:** 20 Basen je Nutzer, Server und Wipe; 60 insgesamt und 3 Rust-Server je Nutzer (wie RCP-0054 gegen erfundene Relay-IDs); 12 Codes je Basis; Name 40, Notiz 2000, Bezeichnung 40 Zeichen, Code 4 bis 8 Ziffern (gleich `shared/bases.ts`, ein Test hält beide gleich); Name je Besitzer, Server und Wipe eindeutig. Abrufe im Klartext 30 je Nutzer auf Vorrat, Nachschub 30 je 10 min; 10 je Code auf Vorrat, Nachschub 10 je 10 min; Änderungen 30 je Nutzer auf Vorrat, 1 je 2 s. Rumpf beim Anlegen und Ändern einer Basis höchstens 16 KiB (Notiz mit 2000 Zeichen).
+- **`user block`** löscht die geteilten Codes des Nutzers (auch die, die andere an seinen Basen angelegt haben), blendet seine Basen aus (wie RCP-0054), `unblock` zeigt sie ohne Codes wieder.
+- **App, Anker:** Eine eigene geteilte Basis behält in `bases` eine Zeile als Anker (`remote_id`, `visibility = 'team'`): Name (letzter bekannter), Geräte, Kameras und die privaten Codes der Basis (sonst hätten private Codes einer geteilten Basis keinen Ort). Notiz und Marker werden beim Teilen dort gelöscht (`secure_delete`, WAL geleert) und stehen nur am Server. Anker zählen nicht zu den lokalen Basen (Grenze, Namen, Übernehmen). Eigene geteilte Basen ohne Anker (von einem anderen Gerät) bekommen beim ersten privaten Code einen. Kennt der Server eine eigene geteilte Basis nicht mehr (der Abruf begann nach dem Anker), zeigt die App sie mit „Als private Basis behalten“ (Name, Geräte, Kameras, private Codes; ohne Notiz) oder „Löschen“.
+- **App, Wechsel der Sichtbarkeit:** „privat“ → „geteilt“ (Basis): am Server anlegen, dann zum Anker machen; scheitert das Anlegen, bleibt alles lokal; scheitert der Anker, wird die neue Basis am Server wieder gelöscht. Codes bleiben dabei privat. „privat“ → „geteilt“ (Code): `bases.handOver` gibt den Wert einmal an die Anfrage an den Server und löscht ihn lokal erst danach (sicher); scheitert die Anfrage, bleibt er lokal. „geteilt“ → „privat“ (Code): Wert holen, lokal anlegen, am Server löschen; scheitert das, wird die lokale Kopie sicher gelöscht. „geteilt“ → „privat“ (Basis): erst alle Werte holen (scheitert einer, ändert sich nichts), lokal anlegen (Anker wird private Basis mit Name, Notiz, Marker, Codes), am Server löschen; scheitert das, wird der Anker wiederhergestellt und die eingefügten Codes sicher gelöscht. Nur eigene Basen und Codes lassen sich auf „privat“ stellen.
+- **App, Marker:** Eine geteilte Basis zeigt nur auf geteilte Marker. Zeigt eine private Basis beim Teilen auf einen privaten Marker, fragt die App: „Marker mitteilen“ (die App stellt den Marker über RCP-0054 auf „Team“; scheitert das, wird die Basis nicht geteilt) oder „Verknüpfung lösen“. Beim Anlegen mit „Geteilt“ wird ein gewählter privater Marker mitgeteilt. Beim Zurückholen bleibt die Verknüpfung, wenn der Team-Marker in der lokalen Kopie der Karte steht (eine private Basis darf auf einen Team-Marker zeigen, RCP-0054).
+- **App, nichts lokal:** Der Stand der geteilten Basen (Name, Notiz, Bezeichnungen) liegt nur im Speicher, nicht in `rust_state` (kein Betrieb ohne Server wie bei der Karte; ohne Verbindung zeigt die Ansicht eigene Anker und lokale Basen, geteilte Codes sind nicht verfügbar). Anzeigen und Kopieren fragen je Aufruf den Server (`fetchCode`, einzige Stelle); Anzeigen 30 s, Zwischenablage über `bases.copyFrom` mit derselben Frist und Prüfung wie private Codes. `store` nimmt nur `desktopBasesShowTeam` und `desktopBasesShareAck` auf.
+- **App, Rückfrage:** Beim ersten Teilen eines Codes (Code teilen oder neuer geteilter Code) lehnt der Hauptprozess ohne Bestätigung ab (`ask: 'confirm'`, Text `SHARE_CODE_WARNING`); bestätigt, merkt er das (`desktopBasesShareAck`) und fragt nicht wieder.
+- **App, Abruf:** höchstens alle 15 s, solange die Ansicht „Basen“ den Stand fragt, nach eigener Änderung und nach jedem Anzeigen sofort; aktuell bis 45 s nach dem letzten Abruf (sonst nur lesen). Nach `no_report` stößt die App wie bei der Karte eine Team-Meldung an.
+- **App, Oberfläche:** Kennzeichen „geteilt“ / „von <Name>“ in der Liste, Besitzer und letzter Bearbeiter im Kopf, „Mit dem Team teilen“ / „Privat machen“ an der Basis, „Teilen“ / „Privat machen“ und „privat“/„geteilt“ je Code, „zuletzt angezeigt von <Name>, <Zeit>“, „Sichtbar für: Privat | Geteilt“ beim Anlegen (Standard „Privat“) und beim neuen Code an eigenen geteilten Basen, Schalter „Basen von Teammitgliedern zeigen“ (Standard an), nur lesbare Basen mit Grund (`stale_team`: „Der Code gehört <Name>; dessen App war seit über einem Tag nicht am Companion-Server …“). Einstellungen „Companion-Server“: Hinweis und „Meine geteilten Basen und Codes am Server löschen“ (danach werden Anker private Basen ohne Notiz); Hinweise bei „Abmelden“ und „Kopplung entfernen“. Die Kennzeichen auf der Karte nennen auch geteilte Basen an Team-Markern.
+- **Was hinausgeht:** Relay-ID, Wipe-Kennung, Name, Notiz und Server-ID des geteilten Markers einer Basis; Bezeichnung und Wert geteilter Codes beim Anlegen und Ändern. Nie Geräte, Kameras, IDs der App, private Codes (außer beim ausdrücklichen Teilen eines Codes).
+
+Angepasste bestehende Tests: `rcp-0043-desktop-basen` (Quelltext: `secretOf` wird zusätzlich von `handOver` gerufen; `BaseCodeSecret` zusätzlich in `main/sharedbases.ts`), `rcp-0027-kern` (neue Dateien `codekey.ts`, `sharedbases.ts` im Bot), Rauchtest `[RCP-0043]` (Untertitel der Ansicht ohne „kommt mit dem Companion-Server“). Neue Tests: `test/rcp-0055-companion-server-basen.test.ts` (Server), `test/rcp-0055-desktop-basen.test.ts` (App, Brücke, Quelltext, echte Umsetzung gegen den echten Server), Rauchtest `[RCP-0055]` mit Bildschirmfotos `basen-team`, `basen-teilen-rueckfrage`, `basen-geteilt`, `basen-stale`, `einstellungen-basen`.
+
+## Offen / nicht geprüft
+
+- Kein Test gegen einen echten Server mit HTTPS und Reverse-Proxy; Zeitverhalten über Team-Grenzen nicht gemessen.
+- „Übernehmen“ nach einem Wipe gilt nur für private Basen; geteilte Basen früherer Wipes sind am Server ausgeblendet und werden nach 30 Tagen gelöscht.
+- „Meine geteilten Basen am Server löschen“ macht Anker zu privaten Basen, auch wenn dann mehr als 20 private Basen oder doppelte Namen entstehen (nur beim Speichern geprüft).
+- Ein ausgetretenes Mitglied behält seine geteilten Basen; ihre Codes kann das alte Team nicht mehr abrufen (keine Beziehung). Übergabe an ein anderes Mitglied gibt es nicht.
+- Die Codes, die ein Teammitglied an einer fremden Basis angelegt hat, gehen mit der Sperre des Besitzers verloren.

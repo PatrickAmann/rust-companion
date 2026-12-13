@@ -23,8 +23,19 @@ export const REVEAL_MS = 30_000;
 /** So lange bleibt ein kopierter Code in der Zwischenablage */
 export const CLIPBOARD_MS = 30_000;
 
-/** `team` ist vorgesehen, hat ohne Companion-Server aber noch keine Wirkung */
+/** `own`: privat, nur auf diesem PC; `team`: geteilt am Companion-Server (RCP-0055) */
 export type BaseVisibility = 'own' | 'team';
+
+/**
+ * Text der Rückfrage beim ersten Teilen eines Türcodes (RCP-0055). Steht hier, damit Oberfläche und Tests denselben
+ * Wortlaut nehmen.
+ */
+export const SHARE_CODE_WARNING = [
+  'Ein geteilter Code liegt danach auf dem Companion-Server und ist für alle aktuellen Teammitglieder auf diesem Rust-Server abrufbar.',
+  'Wer den Companion-Server betreibt, kann ihn lesen.',
+  'Ein entferntes Mitglied kann ihn noch bis zu 24 Stunden abrufen und kennt ihn ohnehin, wenn es ihn je angezeigt hat: Teilen lässt sich nicht zurückholen.',
+  'Empfehlung: Ändere die Codes im Spiel, wenn jemand das Team verlässt.',
+];
 
 /** Was die Oberfläche zum Anlegen oder Ändern einer Basis schickt */
 export interface BaseInput {
@@ -71,6 +82,50 @@ export interface BaseCameraRef {
 export interface BaseCodeLabel {
   id: number;
   label: string;
+  /**
+   * RCP-0055: geteilter Code am Companion-Server (`id` ist dann seine Kennung dort); fehlt: privat auf diesem PC.
+   * `lastViewed`: letzter Abruf im Klartext durch dich oder ein sichtbares Teammitglied.
+   */
+  shared?: { lastViewed: { by: string; at: number } | null; updatedBy: string | null };
+}
+
+/** RCP-0055: eine geteilte Basis am Companion-Server */
+export interface BaseShared {
+  /** Kennung der Basis am Companion-Server */
+  id: number;
+  /** Lokaler Anker einer eigenen geteilten Basis (Geräte, Kameras, private Codes); `null`: keiner */
+  anchor: number | null;
+  /** Besitzer; `null`: du */
+  owner: string | null;
+  /** Ändern und Codes abrufen geht (eigene oder frische Team-Beziehung zum Besitzer) */
+  writable: boolean;
+  /** Warum gerade nicht änderbar oder abrufbar; `null`: geht */
+  readOnly: string | null;
+  /** Eigene geteilte Basis, die der Companion-Server nicht mehr kennt (gelöscht, gesperrt, aufgeräumt) */
+  missing: boolean;
+  /** Wer zuletzt geändert hat (`null`: du oder unbekannt) */
+  updatedBy: string | null;
+}
+
+/** RCP-0055: Stand der geteilten Basen in der Ansicht */
+export interface BasesTeamState {
+  /** Per Steam am Companion-Server angemeldet (sonst gibt es keine geteilten Basen) */
+  available: boolean;
+  /** Erklärung oder Problem (nicht erreichbar, keine Team-Meldung …); `null`: alles gut */
+  text: string | null;
+  /** Der Stand ist frisch abgerufen (sonst nur lesen) */
+  live: boolean;
+  /** Zeitpunkt des letzten gelungenen Abrufs */
+  at: number | null;
+  /** Schalter „Basen von Teammitgliedern zeigen“ */
+  showTeam: boolean;
+  /** Die Rückfrage zum Teilen eines Codes ist bestätigt */
+  acknowledged: boolean;
+  /** Eigene geteilte Basen in diesem Wipe und Höchstzahl */
+  own: number;
+  max: number;
+  /** Der Companion-Server kann Codes lesen (Schlüssel vorhanden) */
+  codesReadable: boolean;
 }
 
 export interface BaseSummary {
@@ -85,6 +140,8 @@ export interface BaseSummary {
   /** ms seit Epoche */
   createdAt: number;
   updatedAt: number;
+  /** RCP-0055: geteilte Basis (eigene oder eines Teammitglieds) */
+  shared?: BaseShared;
 }
 
 /** Stand der Ansicht „Basen“: ohne Werte von Türcodes */
@@ -106,6 +163,8 @@ export interface BasesState {
   known?: 'live' | 'last' | 'pending';
   /** Auswahl für das Formular: eigene Marker dieses Wipes, gekoppelte Geräte, eingetragene Kameras */
   choices: { markers: BaseMarkerRef[]; devices: BaseDeviceRef[]; cameras: BaseCameraRef[] };
+  /** RCP-0055: geteilte Basen am Companion-Server; fehlt ohne Companion-Modul */
+  team?: BasesTeamState;
 }
 
 /** Server und Wipe, auf die sich eine Anfrage bezieht: wechselt eines dazwischen, lehnt der Hauptprozess ab */
@@ -117,3 +176,23 @@ export interface BaseContext {
 export type BaseResult = { ok: true; id: number } | { ok: false; text: string };
 /** Antwort auf „Code zeigen“: der einzige Typ der Brücke, der den Wert eines Türcodes trägt */
 export type BaseCodeSecret = { ok: true; code: string } | { ok: false; text: string };
+
+/**
+ * Antwort auf einen Wechsel der Sichtbarkeit (RCP-0055). `ask`: die Oberfläche muss erst fragen: `marker` (die Basis
+ * zeigt auf einen privaten Marker: mitteilen oder Verknüpfung lösen), `confirm` (Rückfrage beim ersten Teilen eines
+ * Codes, Text `SHARE_CODE_WARNING`).
+ */
+export type BaseShareResult = { ok: true; text?: string } | { ok: false; text: string; ask?: 'marker' | 'confirm' };
+
+/** Wie eine Basis beim Teilen mit ihrem privaten Marker umgeht */
+export type BaseMarkerChoice = 'share' | 'unlink';
+
+/** Was die Oberfläche für eine geteilte Basis schickt (Geräte und Kameras nur bei eigenen, sie bleiben lokal) */
+export interface SharedBaseInput {
+  name: string;
+  note: string;
+  /** Geteilter Marker der Karte (negative ID der App) oder `null` */
+  markerId: number | null;
+  devices?: string[];
+  cameras?: string[];
+}

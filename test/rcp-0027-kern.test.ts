@@ -83,9 +83,11 @@ describe('RCP-0027 Kern ohne Piscord und ohne Zeichenbibliothek', () => {
     // RCP-0051: API, Geräte-Token, leerer Chat und der Prozess (`service.ts`, früher `main.ts`) liegen ebenfalls im Bot
     // RCP-0052: Anmeldung per Steam, Rückfrage bei Steam, Team-Beziehung und Nutzer des Companion-Servers auch
     // RCP-0054: geteilte Karteneinträge des Companion-Servers
+    // RCP-0055: geteilte Basen und Türcodes samt Schlüssel der Codes
     expect(files).toEqual([
       'api.ts',
       'bmcli.ts',
+      'codekey.ts',
       'config.ts',
       'login.ts',
       'main.ts',
@@ -94,6 +96,7 @@ describe('RCP-0027 Kern ohne Piscord und ohne Zeichenbibliothek', () => {
       'null-chat.ts',
       'piscord-chat.ts',
       'service.ts',
+      'sharedbases.ts',
       'steam-openid.ts',
       'steamweb.ts',
       'teams.ts',
