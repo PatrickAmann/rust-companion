@@ -1,7 +1,8 @@
 ---
 id: RCP-0056
 title: Piscord zeigt nur an, Befehle im Teamchat beantwortet die App
-status: draft
+status: active
+started: 2026-12-13
 type: feature
 priority: 2
 depends_on: [RCP-0053]
