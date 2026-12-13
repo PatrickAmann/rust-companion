@@ -1,7 +1,8 @@
 ---
 id: RCP-0055
 title: Companion-Server, Basen und Türcodes privat oder geteilt
-status: draft
+status: active
+started: 2026-12-13
 type: feature
 priority: 1
 depends_on: [RCP-0043, RCP-0052, RCP-0054]
