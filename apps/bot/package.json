@@ -17,6 +17,7 @@
   "dependencies": {
     "@napi-rs/canvas": "1.2.1",
     "@piscord/bot": "file:vendor/piscord-bot-0.31.0.tgz",
-    "@rust-companion/core": "workspace:*"
+    "@rust-companion/core": "workspace:*",
+    "drizzle-orm": "0.45.4"
   }
 }
