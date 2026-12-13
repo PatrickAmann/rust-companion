@@ -1,7 +1,7 @@
 // Anmeldung per Steam am Companion-Server (RCP-0052): OpenID 2.0 von Hand, ohne Abhängigkeit.
 //
 // 1. `GET /auth/steam/start?challenge=<base64url(sha256(verifier))>`: Vorgang mit zufälliger `state` (10 min,
-//    höchstens 200 offen), Cookie zur Bindung an den Browser, Weiterleitung zu Steam. `return_to` und `realm` kommen
+//    höchstens 2000 offen), Cookie zur Bindung an den Browser, Weiterleitung zu Steam. `return_to` und `realm` kommen
 //    nur aus `RC_API_PUBLIC_URL`, nie aus der Anfrage (keine offene Weiterleitung).
 // 2. `GET /auth/steam/return?state=…&openid.…`: alle Prüfungen der Antwort, dann `check_authentication` bei Steam;
 //    erst danach gilt die SteamID. Weiter zu `/auth/done?state=…`.
@@ -28,24 +28,34 @@ export interface LoginLimits {
   noncesMax: number;
   /** falsche Beitrittscodes je Vorgang */
   joinAttempts: number;
-  /** falsche Beitrittscodes insgesamt je Stunde */
+  /** falsche Beitrittscodes insgesamt je Stunde (ein einzelner Account erreicht das nie: `joinFailsPerAccount`) */
   joinFailsPerHour: number;
+  /** falsche Beitrittscodes je SteamID; erreicht: 24 h keine Codeprüfung für diese SteamID */
+  joinFailsPerAccount: number;
+  /** gemerkte SteamIDs mit falschen Codes höchstens (darüber fällt die älteste weg) */
+  joinAccountsMax: number;
+  /** Anfragen je Vorgang an Rücksprung, `done` und Token (laufen nicht über den Eimer der Adresse) */
+  flowRequests: number;
   /** nicht widerrufene Geräte je Nutzer */
   devicesPerUser: number;
 }
 
 export const DEFAULT_LOGIN_LIMITS: LoginLimits = {
-  flowsMax: 200,
+  flowsMax: 2000,
   flowMs: 10 * 60_000,
   nonceMaxAgeMs: 5 * 60_000,
   nonceFutureMs: 60_000,
   noncesMax: 5000,
   joinAttempts: 3,
-  joinFailsPerHour: 20,
+  joinFailsPerHour: 100,
+  joinFailsPerAccount: 5,
+  joinAccountsMax: 10_000,
+  flowRequests: 30,
   devicesPerUser: 20,
 };
 
 const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
 const OPENID_NS = 'http://specs.openid.net/auth/2.0';
 const IDENTIFIER_SELECT = 'http://specs.openid.net/auth/2.0/identifier_select';
 const CLAIMED_ID_RE = /^https:\/\/steamcommunity\.com\/openid\/id\/(7656\d{13})$/;
@@ -54,7 +64,9 @@ const B64_32 = /^[A-Za-z0-9_-]{43}$/;
 const NONCE_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)[\x21-\x7e]{0,200}$/;
 /** Felder, die Steam signiert haben muss, sonst könnte die Rückfrage unsignierte Werte durchlassen */
 const MUST_SIGN = ['op_endpoint', 'claimed_id', 'identity', 'return_to', 'response_nonce', 'assoc_handle'];
+/** Cookie bei `http://` (nur 127.0.0.1/localhost); bei `https://` `__Host-rc_login` mit `Path=/` (RCP-0052, Nacharbeit) */
 export const COOKIE = 'rc_login';
+export const COOKIE_SECURE = '__Host-rc_login';
 
 /** Ergebnis für eine Seite unter `/auth/` */
 export type AuthPage =
@@ -81,6 +93,8 @@ interface Flow {
   status: 'pending' | 'checking' | 'verified' | 'failed';
   steamId?: string;
   wrongCodes: number;
+  /** Anfragen an Rücksprung, `done` und Token */
+  requests: number;
 }
 
 /** Öffentliche Adresse: `https://<host>[:<port>][/<pfad>]` ohne Schrägstrich am Ende; nur Pfad ist hier wichtig */
@@ -101,6 +115,13 @@ export interface Login {
   ret(query: URLSearchParams, cookieHeader: string | undefined): Promise<AuthPage>;
   done(query: URLSearchParams): AuthPage;
   token(body: Record<string, unknown>): TokenReply;
+  /**
+   * Bekannter, laufender Vorgang? Dann zählt die Anfrage gegen dessen eigene kleine Grenze statt gegen den Eimer der
+   * Adresse: `ok`, `limited` (Grenze des Vorgangs erreicht) oder `unknown` (dann gilt der Eimer der Adresse).
+   */
+  admit(state: string): 'ok' | 'limited' | 'unknown';
+  /** Zeitgeber aufräumen (gesammelte Ablehnungen werden vorher geschrieben) */
+  close(): void;
 }
 
 export function createLogin(opts: {
@@ -122,24 +143,36 @@ export function createLogin(opts: {
   const nonces = new Map<string, number>();
   /** Zeitpunkte falscher Beitrittscodes der letzten Stunde */
   let joinFails: number[] = [];
-  const cookiePath = `${publicUrl.path}/auth/`;
+  /** falsche Codes je SteamID der letzten 24 h, und bis wann für sie keine Codeprüfung läuft */
+  const accountFails = new Map<string, { at: number[]; lockedUntil: number }>();
+  const cookieName = publicUrl.secure ? COOKIE_SECURE : COOKIE;
+  // `__Host-` verlangt Secure, Path=/ und keine Domain: eine Nachbar-Subdomain kann es nicht setzen
+  const cookiePath = publicUrl.secure ? '/' : `${publicUrl.path}/auth/`;
   const returnTo = (state: string) => `${publicUrl.base}/auth/steam/return?state=${state}`;
   const doneUrl = (state: string) => `${publicUrl.base}/auth/done?state=${state}`;
   const cookie = (value: string, maxAge: number) =>
-    `${COOKIE}=${value}; Path=${cookiePath}; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${publicUrl.secure ? '; Secure' : ''}`;
+    `${cookieName}=${value}; Path=${cookiePath}; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${publicUrl.secure ? '; Secure' : ''}`;
   const clearCookie = cookie('', 0);
 
-  // abgelehnte Anmeldungen: höchstens eine Zeile je Minute, mit den Gründen (feste Kennungen)
+  // abgelehnte Anmeldungen: höchstens eine Zeile je Minute, mit den Gründen (feste Kennungen); was in der Minute
+  // danach kommt, schreibt ein Zeitgeber nach (die Zahl geht nicht verloren)
   const failures = new Map<string, number>();
   let failuresLogged = -Infinity;
-  function failed(reason: string): void {
-    failures.set(reason, (failures.get(reason) ?? 0) + 1);
-    const t = now();
-    if (t - failuresLogged < 60_000) return;
+  let flushTimer: NodeJS.Timeout | undefined;
+  function flushFailures(): void {
+    flushTimer = undefined;
+    if (failures.size === 0) return;
     const total = [...failures.values()].reduce((a, b) => a + b, 0);
     log('api', `${total} Anmeldung(en) abgelehnt (${[...failures.keys()].sort().join(', ')})`);
     failures.clear();
-    failuresLogged = t;
+    failuresLogged = now();
+  }
+  function failed(reason: string): void {
+    failures.set(reason, (failures.get(reason) ?? 0) + 1);
+    const wait = failuresLogged + 60_000 - now();
+    if (wait <= 0) return flushFailures();
+    flushTimer ??= setTimeout(flushFailures, wait);
+    flushTimer.unref();
   }
 
   function purge(): void {
@@ -147,7 +180,33 @@ export function createLogin(opts: {
     for (const [state, f] of flows) if (t - f.startedAt >= limits.flowMs) flows.delete(state);
     for (const [nonce, until] of nonces) if (until <= t) nonces.delete(nonce);
     joinFails = joinFails.filter((at) => t - at < HOUR);
+    for (const [id, a] of accountFails) {
+      a.at = a.at.filter((at) => t - at < DAY);
+      if (a.at.length === 0 && a.lockedUntil <= t) accountFails.delete(id);
+    }
   }
+
+  /** Platz für einen neuen Vorgang: verdrängt den ältesten unbestätigten (nie einen bestätigten); `false`, wenn keiner */
+  function room(): boolean {
+    if (flows.size < limits.flowsMax) return true;
+    for (const status of ['failed', 'pending', 'checking'] as const) {
+      for (const [state, f] of flows) {
+        if (f.status === status) {
+          flows.delete(state);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Cookies dieses Namens aus der Kopfzeile */
+  const cookiesOf = (header: string | undefined) =>
+    (header ?? '')
+      .split(';')
+      .map((c) => c.trim())
+      .filter((c) => c.startsWith(`${cookieName}=`))
+      .map((c) => c.slice(cookieName.length + 1));
 
   const live = (state: string): Flow | undefined => {
     purge();
@@ -194,7 +253,7 @@ export function createLogin(opts: {
         failed('challenge');
         return { kind: 'page', status: 400, text: PAGE_FAILED };
       }
-      if (flows.size >= limits.flowsMax) {
+      if (!room()) {
         failed('voll');
         return { kind: 'page', status: 503, text: PAGE_BUSY, headers: { 'Retry-After': '60' } };
       }
@@ -206,6 +265,7 @@ export function createLogin(opts: {
         startedAt: now(),
         status: 'pending',
         wrongCodes: 0,
+        requests: 0,
       });
       const target = new URL(STEAM_OPENID_ENDPOINT);
       target.search = new URLSearchParams({
@@ -236,14 +296,9 @@ export function createLogin(opts: {
         failed(reason);
         return { kind: 'redirect', location: doneUrl(state), cookie: clearCookie };
       };
-      const presented = (cookieHeader ?? '')
-        .split(';')
-        .map((c) => c.trim())
-        .filter((c) => c.startsWith(`${COOKIE}=`))
-        .map((c) => sha256(c.slice(COOKIE.length + 1)));
-      let bound = false;
-      for (const p of presented) bound = same(p, flow.binding) || bound;
-      if (!bound) return fail('cookie');
+      // genau ein Cookie: mehrere gleichen Namens deuten auf ein untergeschobenes
+      const presented = cookiesOf(cookieHeader);
+      if (presented.length !== 1 || !same(sha256(presented[0]!), flow.binding)) return fail('cookie');
       const checked = inspect(query, state);
       if ('reason' in checked) return fail(checked.reason);
       flow.status = 'checking';
@@ -306,6 +361,15 @@ export function createLogin(opts: {
       }
       let admitted = false;
       if (!user) {
+        const mine = accountFails.get(steamId);
+        if (mine && mine.lockedUntil > now()) {
+          failed('beitrittscode_account');
+          return {
+            status: 429,
+            body: { error: 'rate_limited', text: 'Zu viele falsche Beitrittscodes; bitte später erneut versuchen' },
+            headers: { 'Retry-After': String(Math.max(1, Math.ceil((mine.lockedUntil - now()) / 1000))) },
+          };
+        }
         if (joinFails.length >= limits.joinFailsPerHour) {
           const wait = HOUR - (now() - joinFails[0]!);
           failed('beitrittscode_grenze');
@@ -327,6 +391,16 @@ export function createLogin(opts: {
         }
         if (!same(sha256(joinCode), joinHash)) {
           joinFails.push(now());
+          const entry = accountFails.get(steamId) ?? { at: [], lockedUntil: 0 };
+          accountFails.delete(steamId);
+          entry.at.push(now());
+          if (entry.at.length >= limits.joinFailsPerAccount) {
+            entry.at = [];
+            entry.lockedUntil = now() + DAY;
+          }
+          accountFails.set(steamId, entry);
+          // Speicher begrenzt: die am längsten nicht berührte SteamID fällt weg
+          while (accountFails.size > limits.joinAccountsMax) accountFails.delete(accountFails.keys().next().value!);
           flow.wrongCodes += 1;
           const left = limits.joinAttempts - flow.wrongCodes;
           if (left <= 0) flows.delete(state);
@@ -360,6 +434,18 @@ export function createLogin(opts: {
       if (admitted) log('api', `Nutzer #${user.id} mit Beitrittscode zugelassen`);
       log('api', `Nutzer #${user.id} angemeldet (Gerät #${issued.id})`);
       return { status: 200, body: { token: issued.token, steamId, device } };
+    },
+
+    admit(state) {
+      const flow = live(state);
+      if (!flow) return 'unknown';
+      flow.requests += 1;
+      return flow.requests > limits.flowRequests ? 'limited' : 'ok';
+    },
+
+    close() {
+      clearTimeout(flushTimer);
+      flushFailures();
     },
   };
 }

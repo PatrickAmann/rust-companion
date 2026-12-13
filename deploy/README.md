@@ -102,15 +102,16 @@ Run the installer again (`install.sh` or `install.sh --version <x.y.z>`). It rep
 
 ## Configuration
 
-| Variable            | Meaning                                                                                                                                                                  |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `RC_PISCORD_URL`    | WebSocket URL of the Piscord instance; without it the service runs without chat (needs the API)                                                                          |
-| `RC_DATA_DIR`       | data directory with `bot.key` and `rust-companion.sqlite` (required)                                                                                                     |
-| `RC_BOT_CODE`       | bot code for the first start only                                                                                                                                        |
-| `RC_BM_TOKEN`       | Battlemetrics API token; enables the Battlemetrics module (optional)                                                                                                     |
-| `RC_API_LISTEN`     | `<host>:<port>` for the companion server API, e.g. `127.0.0.1:8787` (optional, default: no listen)                                                                       |
-| `RC_API_PUBLIC_URL` | public address of the API behind the reverse proxy, e.g. `https://companion.example.org` (only with `RC_API_LISTEN`; with `RC_API_JOIN_CODE` enables sign-in with Steam) |
-| `RC_API_JOIN_CODE`  | join code new Steam accounts need once, 8 to 128 printable characters (secret; only with `RC_API_LISTEN`)                                                                |
+| Variable               | Meaning                                                                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `RC_PISCORD_URL`       | WebSocket URL of the Piscord instance; without it the service runs without chat (needs the API)                                                                          |
+| `RC_DATA_DIR`          | data directory with `bot.key` and `rust-companion.sqlite` (required)                                                                                                     |
+| `RC_BOT_CODE`          | bot code for the first start only                                                                                                                                        |
+| `RC_BM_TOKEN`          | Battlemetrics API token; enables the Battlemetrics module (optional)                                                                                                     |
+| `RC_API_LISTEN`        | `<host>:<port>` for the companion server API, e.g. `127.0.0.1:8787` (optional, default: no listen)                                                                       |
+| `RC_API_PUBLIC_URL`    | public address of the API behind the reverse proxy, e.g. `https://companion.example.org` (only with `RC_API_LISTEN`; with `RC_API_JOIN_CODE` enables sign-in with Steam) |
+| `RC_API_JOIN_CODE`     | join code new Steam accounts need once, 8 to 128 printable characters (secret; only with `RC_API_LISTEN`)                                                                |
+| `RC_API_TEAM_KEY_FILE` | absolute path of the team key file instead of `<RC_DATA_DIR>/team.key` (optional, only with sign-in with Steam; the directory must exist)                                |
 
 At least one of `RC_PISCORD_URL` and `RC_API_LISTEN` is required; with neither, the service exits with code 2 (it would have nothing to do).
 
@@ -125,7 +126,7 @@ Back up and protect these files (directory mode `0700`):
 - `<RC_DATA_DIR>/bot.key`: the bot's identity in Piscord. Losing it means creating the bot anew.
 - `<RC_DATA_DIR>/rust-companion.sqlite`: contains the Rust+ tokens and push credentials of linked accounts and the server player tokens. Stop the service before copying the file, or use `sqlite3 <file> ".backup <target>"` while it runs.
 - `/etc/rust-companion/<instance>.env`: contains the bot code until it is removed, and the join code (`RC_API_JOIN_CODE`).
-- `<RC_DATA_DIR>/team.key` (only with sign-in with Steam): key for the hashed team reports. Losing it makes all stored team reports useless until the apps report again (within 15 minutes).
+- `<RC_DATA_DIR>/team.key` (only with sign-in with Steam, or the file in `RC_API_TEAM_KEY_FILE`): key for the hashed team reports. Losing it makes all stored team reports useless until the apps report again (within 15 minutes). By default it lies next to the database: the hashing only protects the SteamIDs of other team members if the database leaks **alone** (e.g. a copied backup of `rust-companion.sqlite`); whoever gets the whole data directory can test known SteamIDs against it. To keep the key apart, put it elsewhere with `RC_API_TEAM_KEY_FILE` (readable for the service user only) and back it up separately.
 
 ## Linking Rust+ accounts
 
@@ -235,8 +236,9 @@ RC_API_JOIN_CODE=<at least 8 characters, e.g. from: openssl rand -base64 18>
 - `RC_API_PUBLIC_URL` is the address the reverse proxy serves the API under, exactly as members enter it in the app (`https://` only; `http://` only for `127.0.0.1`/`localhost`). Steam sends members back to `<RC_API_PUBLIC_URL>/auth/steam/return`, so the proxy must forward `/auth/` (see the examples above). The service builds every address it hands out from this variable, never from the request.
 - If only one of the two variables is set, sign-in stays off (`api: Anmeldung per Steam aus (<variable> fehlt)` in the log) and the API behaves as without them. A malformed value stops the service with exit code 2; the error never shows the join code. Changing the join code only affects Steam accounts that have not signed in yet.
 - New network target: `https://steamcommunity.com/openid/login` (one request per sign-in, to confirm Steam's answer).
-- Limits: at most 200 sign-ins in progress (10 minutes each), 3 wrong join codes per sign-in and 20 wrong join codes per hour in total, 20 devices per Steam account. Sign-in requests count against the per-address limit for requests without a token.
-- On start the service logs `api: Anmeldung per Steam an, öffentliche Adresse <address>` and creates `team.key` in the data directory (mode `0600`).
+- Limits: at most 2000 sign-ins in progress (10 minutes each; when full, the oldest unconfirmed one is dropped, never one Steam already confirmed), 3 wrong join codes per sign-in, 5 wrong join codes per Steam account in 24 hours (then that account gets no code check for 24 hours) and 100 wrong join codes per hour in total, 20 devices per Steam account. Starting a sign-in counts against the per-address limit for requests without a token; the further steps of a sign-in already started (Steam's return, the final page, fetching the token) only count against a small limit of that sign-in (30 requests), so others cannot block a sign-in in progress.
+- The sign-in sets a cookie binding it to the browser that started it: `__Host-rc_login` (`Path=/`, `Secure`, no `Domain`) for `https://`, `rc_login` for `http://127.0.0.1`/`localhost`. Several cookies of that name in one request are rejected.
+- On start the service logs `api: Anmeldung per Steam an, öffentliche Adresse <address>` and creates `team.key` in the data directory or at `RC_API_TEAM_KEY_FILE` (mode `0600`).
 
 Managing members (run as the service user, like `token`):
 
@@ -258,4 +260,4 @@ What the service stores about members (table names in `rust-companion.sqlite`):
 - `api_team_reports`: per member and Rust server only the latest team report from the app: the server name, the time, the member's own in-game name, and the SteamIDs of the reported team members **only as HMAC-SHA-256** with `team.key` (no names of other members, no positions). It is used to find out who is in a team with whom: two members count as a team on a Rust server only if each one's latest report contains the other and both are younger than 30 days. A member's SteamID is only returned to the member and to members they are in such a team with.
 - Not stored, never logged: join code, tokens, Steam's sign-in answer. The log names members only by internal number (`Nutzer #3`, `Gerät #7`).
 
-Devices of Steam accounts can use the tracker list (`/api/v1/tracker...`) only while the member is in a team with the Rust+ account of the service (its main account, on its active server); otherwise `403 no_team`. With Piscord this is the account linked via `!rust link`; the service reads its team every 15 seconds (also without Piscord while sign-in is on). Device tokens from `token add` keep full access as before.
+Devices of Steam accounts can use the tracker list (`/api/v1/tracker...`) only while the member is in a team with the Rust+ account of the service (its main account, on its active server); otherwise `403 no_team`, and `GET /api/v1/info` shows them neither the active Rust server nor the Battlemetrics server. With Piscord this is the account linked via `!rust link`; the service reads its team every 15 seconds (also without Piscord while sign-in is on). Device tokens from `token add` keep full access as before.

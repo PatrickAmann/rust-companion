@@ -191,6 +191,14 @@ export function createApiServer(opts: {
   const teamByUser = buckets(limits.teamReportsPerUser, now);
   let rejected = 0;
   let rejectedLogged = -Infinity;
+  let rejectedTimer: NodeJS.Timeout | undefined;
+  function flushRejected(): void {
+    rejectedTimer = undefined;
+    if (rejected === 0) return;
+    log('api', `${rejected} Anfrage(n) ohne gültiges Geräte-Token abgelehnt`);
+    rejected = 0;
+    rejectedLogged = now();
+  }
   /** Anfragen, deren Rumpf ganz gelesen wurde */
   const consumed = new WeakSet<http.IncomingMessage>();
   /** Hat die Anfrage einen Rumpf, der nicht (ganz) gelesen wurde? Dann schließt die Verbindung nach der Antwort. */
@@ -297,13 +305,19 @@ export function createApiServer(opts: {
     return m ? { id: m.bmId, name: m.name } : null;
   };
 
-  function info(device: string) {
-    const server = tracker.active();
-    const mapping = bmServer();
+  /**
+   * `/info`; `hidden` (RCP-0052, Nacharbeit): Gerät eines Nutzers ohne Team-Beziehung zum Bot. Dann weder der aktive
+   * Rust-Server noch die BM-Zuordnung, und `missing` sagt nichts darüber (leer).
+   */
+  function info(device: string, hidden = false) {
+    const server = hidden ? undefined : tracker.active();
+    const mapping = hidden ? null : bmServer();
     const missing: string[] = [];
-    if (!server) missing.push('rustServer');
-    if (!tracker.enabled) missing.push('battlemetrics');
-    else if (server && !mapping) missing.push('bmServer');
+    if (!hidden) {
+      if (!server) missing.push('rustServer');
+      if (!tracker.enabled) missing.push('battlemetrics');
+      else if (server && !mapping) missing.push('bmServer');
+    }
     return {
       name: 'rust-companion',
       version,
@@ -522,7 +536,10 @@ export function createApiServer(opts: {
     }
     const id = found.m![1];
     const device = label(who);
-    if (name === 'info') return send(res, 200, info(who.name));
+    if (name === 'info') {
+      const hidden = who.userId !== null && !account?.teams.withBot(who.userId);
+      return send(res, 200, info(who.name, hidden));
+    }
     if (name === 'me') return send(res, 200, me(who));
     if (name === 'team') return send(res, 200, teamView(userOf(who).id, relayParam(url.searchParams)));
     if (name === 'device') {
@@ -551,50 +568,45 @@ export function createApiServer(opts: {
 
   const seconds = (ms: number) => String(Math.max(1, Math.ceil(ms / 1000)));
 
-  /** Wege ohne Token (RCP-0052): Anmeldung per Steam; belasten den Eimer der Adresse wie Anfragen ohne Token */
+  /**
+   * Wege ohne Token (RCP-0052): Anmeldung per Steam. Anfragen zu einem bekannten, laufenden Vorgang (`state` im
+   * Rücksprung, in `done` und im Token-Abruf) zählen nur gegen dessen eigene kleine Grenze: ein begonnener Vorgang kommt
+   * zu Ende, auch wenn andere den gemeinsamen Eimer der Adresse leeren. Alles andere belastet den Eimer der Adresse wie
+   * Anfragen ohne Token.
+   */
   async function publicRoute(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
     const { login } = account!;
     const isPage = url.pathname.startsWith('/auth/');
-    const wait = byAddress.take(req.socket.remoteAddress ?? '');
-    if (wait) {
-      if (isPage) {
-        return sendPage(res, {
-          kind: 'page',
-          status: 429,
-          text: 'Zu viele Anfragen. Bitte später erneut versuchen.',
-          headers: { 'Retry-After': seconds(wait) },
-        });
-      }
-      return send(
-        res,
-        429,
-        { error: 'rate_limited', text: 'zu viele Anfragen' },
-        {
-          ...AUTH_HEADERS,
-          'Retry-After': seconds(wait),
-        },
-      );
-    }
+    const reject = (status: number, code: string, text: string, headers: Record<string, string>) =>
+      isPage
+        ? sendPage(res, { kind: 'page', status, text: `${text}.`, headers })
+        : send(res, status, { error: code, text }, { ...AUTH_HEADERS, ...headers });
     const method = req.method ?? 'GET';
     const allowed = PUBLIC[url.pathname]!;
     if (method !== allowed) {
-      if (isPage) {
-        return sendPage(res, {
-          kind: 'page',
-          status: 405,
-          text: 'Methode nicht erlaubt.',
-          headers: { Allow: allowed },
-        });
+      const wait = byAddress.take(req.socket.remoteAddress ?? '');
+      if (wait) return reject(429, 'rate_limited', 'Zu viele Anfragen', { 'Retry-After': seconds(wait) });
+      return reject(405, 'method_not_allowed', 'Methode nicht erlaubt', { Allow: allowed });
+    }
+    let body: Record<string, unknown> | undefined;
+    let bodyError: HttpError | undefined;
+    let state: string | null = null;
+    if (url.pathname === '/auth/steam/return' || url.pathname === '/auth/done') state = url.searchParams.get('state');
+    if (url.pathname === '/api/v1/auth/token') {
+      try {
+        body = await readJson(req);
+        if (typeof body.state === 'string') state = body.state;
+      } catch (e) {
+        if (!(e instanceof HttpError)) throw e;
+        bodyError = e;
       }
-      return send(
-        res,
-        405,
-        { error: 'method_not_allowed', text: 'Methode nicht erlaubt' },
-        {
-          ...AUTH_HEADERS,
-          Allow: allowed,
-        },
-      );
+    }
+    const gate = state === null ? 'unknown' : login.admit(state);
+    if (gate === 'limited')
+      return reject(429, 'rate_limited', 'Zu viele Anfragen zu dieser Anmeldung', { 'Retry-After': '60' });
+    if (gate === 'unknown') {
+      const wait = byAddress.take(req.socket.remoteAddress ?? '');
+      if (wait) return reject(429, 'rate_limited', 'Zu viele Anfragen', { 'Retry-After': seconds(wait) });
     }
     if (url.pathname === '/auth/steam/start') return sendPage(res, login.start(url.searchParams));
     if (url.pathname === '/auth/steam/return')
@@ -603,16 +615,14 @@ export function createApiServer(opts: {
     if (url.pathname === '/api/v1/auth') {
       return send(res, 200, { name: 'rust-companion', api: API_VERSION, login: { steam: true } }, AUTH_HEADERS);
     }
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(req);
-    } catch (e) {
-      if (e instanceof HttpError) return send(res, e.status, { error: e.code, text: e.text }, AUTH_HEADERS);
-      throw e;
-    }
-    const r = login.token(body);
+    if (bodyError) return send(res, bodyError.status, { error: bodyError.code, text: bodyError.text }, AUTH_HEADERS);
+    const r = login.token(body!);
     return send(res, r.status, r.body, { ...AUTH_HEADERS, ...r.headers });
   }
+
+  /** Antworten auf öffentliche Wege tragen immer die Sicherheits-Kopfzeilen, auch bei 414 und 500 */
+  const isPublic = (raw: string | undefined) =>
+    account !== undefined && /^\/(?:auth\/|api\/v1\/auth(?:[/?]|$))/.test(raw ?? '');
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     // Rumpf, der nicht gelesen wurde: `send` schließt die Verbindung nach der Antwort (`unread`)
@@ -634,11 +644,12 @@ export function createApiServer(opts: {
         const wait = byAddress.take(req.socket.remoteAddress ?? '');
         if (wait) throw new HttpError(429, 'rate_limited', 'zu viele Anfragen', { 'Retry-After': seconds(wait) });
         rejected += 1;
-        const t = now();
-        if (t - rejectedLogged >= 60_000) {
-          log('api', `${rejected} Anfrage(n) ohne gültiges Geräte-Token abgelehnt`);
-          rejected = 0;
-          rejectedLogged = t;
+        const later = rejectedLogged + 60_000 - now();
+        if (later <= 0) flushRejected();
+        else {
+          // die Zahl der folgenden Minute schreibt ein Zeitgeber nach (Nacharbeit RCP-0052)
+          rejectedTimer ??= setTimeout(flushRejected, later);
+          rejectedTimer.unref();
         }
         return send(res, 401, UNAUTHORIZED, { 'WWW-Authenticate': 'Bearer' });
       }
@@ -648,9 +659,11 @@ export function createApiServer(opts: {
       }
       await route(req, res, who);
     } catch (e) {
-      if (e instanceof HttpError) return send(res, e.status, { error: e.code, text: e.text }, e.headers);
+      const extra = isPublic(req.url) ? AUTH_HEADERS : {};
+      if (e instanceof HttpError)
+        return send(res, e.status, { error: e.code, text: e.text }, { ...extra, ...e.headers });
       log('api', `Anfrage fehlgeschlagen: ${e instanceof Error ? e.name : 'Fehler'}`);
-      send(res, 500, { error: 'internal', text: 'interner Fehler' });
+      send(res, 500, { error: 'internal', text: 'interner Fehler' }, extra);
     }
   }
 
@@ -676,6 +689,9 @@ export function createApiServer(opts: {
       });
     },
     close() {
+      clearTimeout(rejectedTimer);
+      flushRejected();
+      account?.login.close();
       return new Promise((resolve) => {
         if (!server.listening) return resolve();
         server.close(() => resolve());

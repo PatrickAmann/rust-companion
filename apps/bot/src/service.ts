@@ -9,7 +9,7 @@ import { createApiServer } from './api.js';
 import { ConfigError, loadConfig, type Config } from './config.js';
 import { createLogin } from './login.js';
 import { steamOpenId } from './steam-openid.js';
-import { createTeams, loadTeamKey } from './teams.js';
+import { createTeams, loadTeamKey, loadTeamKeyFile } from './teams.js';
 import { createUserStore } from './users.js';
 import { openDb } from '@rust-companion/core/db/index.js';
 import { log } from '@rust-companion/core/log.js';
@@ -111,11 +111,11 @@ const timeTimer = withChat ? setInterval(() => void timeTick(), TIME_INTERVAL_MS
 function accountOf(login: NonNullable<Config['login']>) {
   let key: Buffer;
   try {
-    key = loadTeamKey(config.dataDir);
+    key = login.teamKeyFile ? loadTeamKeyFile(login.teamKeyFile) : loadTeamKey(config.dataDir);
   } catch (e) {
     const code = (e as { code?: unknown }).code;
     process.stderr.write(
-      `Konfigurationsfehler: team.key im Datenordner nicht nutzbar (${typeof code === 'string' ? code : 'Fehler'})\n`,
+      `Konfigurationsfehler: team.key nicht nutzbar (${typeof code === 'string' ? code : 'Fehler'})\n`,
     );
     process.exit(2);
   }

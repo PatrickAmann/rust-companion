@@ -75,9 +75,10 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
     expect(startReply.headers.get('location')).not.toContain(verifier);
     const cookie = startReply.headers.get('set-cookie')!;
     expect(cookie).toMatch(
-      /^rc_login=[A-Za-z0-9_-]{43}; Path=\/rc\/auth\/; Max-Age=600; HttpOnly; SameSite=Lax; Secure$/,
+      // Nacharbeit nach Review: bei https `__Host-` mit Path=/ (keine Domain), gegen Cookies einer Nachbar-Subdomain
+      /^__Host-rc_login=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=600; HttpOnly; SameSite=Lax; Secure$/,
     );
-    expect(startReply.headers.get('location')).not.toContain(cookie.split(';')[0]!.slice('rc_login='.length));
+    expect(startReply.headers.get('location')).not.toContain(cookie.split(';')[0]!.slice('__Host-rc_login='.length));
 
     const s = {
       state,
@@ -90,7 +91,7 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
     expect(ret.status).toBe(302);
     expect(ret.headers.get('location')).toBe(`${PUBLIC}/auth/done?state=${state}`);
     expect(securityHeaders(ret.headers)).toEqual(AUTH_HEADERS);
-    expect(ret.headers.get('set-cookie')).toMatch(/^rc_login=; Path=\/rc\/auth\/; Max-Age=0;/);
+    expect(ret.headers.get('set-cookie')).toMatch(/^__Host-rc_login=; Path=\/; Max-Age=0;/);
     // Rückfrage bei Steam mit allen openid-Feldern der Antwort
     expect(h.steam.calls).toHaveLength(1);
     expect(Object.fromEntries(h.steam.calls[0]!)).toMatchObject({
@@ -301,11 +302,17 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
     expect((await h.call('GET', '/auth/steam/start?challenge=kurz')).status).toBe(400);
     expect((await h.call('POST', '/api/v1/auth/token', { body: { state: 'x' } })).status).toBe(400);
     expect((await h.call('POST', '/api/v1/auth/token', { raw: 'kein json' })).status).toBe(400);
-    // höchstens 3 offene Vorgänge (Test-Grenze; Standard 200)
-    for (let i = 0; i < 3; i++) await start(h);
+    // höchstens 3 offene Vorgänge (Test-Grenze; Standard 2000): unbestätigte werden verdrängt, bestätigte nie
+    h.time.t += 10 * MIN;
+    const kept: Awaited<ReturnType<typeof start>>[] = [];
+    for (let i = 0; i < 3; i++) {
+      const s = await start(h);
+      expect((await back(h, s, ALICE)).status).toBe(302);
+      kept.push(s);
+    }
     const full = await h.call('GET', `/auth/steam/start?challenge=${challengeOf(newVerifier())}`);
     expect([full.status, full.headers.get('retry-after')]).toEqual([503, '60']);
-    h.time.t += 10 * MIN;
+    expect((await redeem(h, kept[0]!, { joinCode: JOIN })).status).toBe(200);
     expect((await h.call('GET', `/auth/steam/start?challenge=${challengeOf(newVerifier())}`)).status).toBe(302);
   });
 

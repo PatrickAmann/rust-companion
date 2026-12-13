@@ -92,7 +92,11 @@ export interface Teams {
  * melden binnen 15 min neu).
  */
 export function loadTeamKey(dataDir: string): Buffer {
-  const file = path.join(dataDir, 'team.key');
+  return loadTeamKeyFile(path.join(dataDir, 'team.key'));
+}
+
+/** Wie `loadTeamKey`, mit eigenem Pfad (`RC_API_TEAM_KEY_FILE`); der Ordner muss bestehen */
+export function loadTeamKeyFile(file: string): Buffer {
   try {
     writeFileSync(file, randomBytes(KEY_BYTES), { mode: 0o600, flag: 'wx' });
   } catch (e) {

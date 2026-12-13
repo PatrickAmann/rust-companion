@@ -13,7 +13,7 @@ export interface Config {
    * Anmeldung per Steam (RCP-0052): nur mit `RC_API_LISTEN`, `RC_API_PUBLIC_URL` und `RC_API_JOIN_CODE`.
    * Der Beitrittscode ist ein Geheimnis: nie im Log, nie in einer Fehlermeldung.
    */
-  login?: { publicUrl: PublicUrl; joinCode: string };
+  login?: { publicUrl: PublicUrl; joinCode: string; teamKeyFile?: string };
   /** gesetzt, wenn genau eine der beiden Variablen der Anmeldung fehlt (Name der fehlenden) */
   loginMissing?: 'RC_API_PUBLIC_URL' | 'RC_API_JOIN_CODE';
 }
@@ -71,7 +71,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       `RC_API_JOIN_CODE muss ${JOIN_CODE_MIN} bis ${JOIN_CODE_MAX} druckbare Zeichen haben (der Wert steht hier bewusst nicht)`,
     );
   }
-  const login = publicUrl && joinCode ? { publicUrl, joinCode } : undefined;
+  const teamKeyFile = env.RC_API_TEAM_KEY_FILE?.trim() || undefined;
+  if (teamKeyFile !== undefined && (!apiListen || !teamKeyFile.startsWith('/') || teamKeyFile.endsWith('/'))) {
+    throw new ConfigError(
+      `RC_API_TEAM_KEY_FILE muss ein absoluter Dateipfad sein und gilt nur mit RC_API_LISTEN, ist aber "${teamKeyFile}"`,
+    );
+  }
+  const login = publicUrl && joinCode ? { publicUrl, joinCode, ...(teamKeyFile && { teamKeyFile }) } : undefined;
   const loginMissing =
     login || (!publicUrl && !joinCode) ? undefined : publicUrl ? 'RC_API_JOIN_CODE' : 'RC_API_PUBLIC_URL';
   return {

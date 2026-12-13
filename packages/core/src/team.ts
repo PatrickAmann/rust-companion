@@ -181,7 +181,11 @@ export function createTeam(opts: {
   }
 
   /** Übernimmt einen Stand; meldet Änderungen gegenüber dem vorigen Stand desselben Servers */
-  async function process(relayId: string, raw: unknown): Promise<void> {
+  /**
+   * `asked`: SteamID der Verbindung beim Absenden der Anfrage bzw. beim Eintreffen des Broadcasts (RCP-0052). Hat sie
+   * sich bis zum Übernehmen geändert (Wechsel des Haupt-Accounts), bleibt der Stand ohne SteamID: kein Mischstand.
+   */
+  async function process(relayId: string, raw: unknown, asked: string | undefined): Promise<void> {
     const parsed = parse(raw);
     if (!parsed) return;
     const at = now();
@@ -190,7 +194,8 @@ export function createTeam(opts: {
     const lines = prev ? await events(prev, parsed.members, parsed.leader, at) : [];
     // Ein Serverwechsel während der Auswertung macht das Ergebnis hinfällig
     if (epoch !== started) return;
-    snap = { relayId, at, leader: parsed.leader, members: parsed.members, steamId: servers.playerId() };
+    const steamId = servers.playerId() === asked ? asked : undefined;
+    snap = { relayId, at, leader: parsed.leader, members: parsed.members, steamId };
     const channelId = channelFor('team');
     if (lines.length === 0 || channelId === undefined) return;
     try {
@@ -288,6 +293,7 @@ export function createTeam(opts: {
     let why: string | undefined;
     if (servers.connected()) {
       let teamInfo: unknown;
+      const asked = servers.playerId();
       try {
         teamInfo = (await servers.request({ getTeamInfo: {} })).teamInfo;
       } catch (e) {
@@ -295,7 +301,7 @@ export function createTeam(opts: {
       }
       // Der Server kann während der Abfrage gewechselt haben: dann kommt der nächste Tick
       if (servers.active()?.relayId !== server.relayId) return;
-      if (teamInfo) await process(server.relayId, teamInfo);
+      if (teamInfo) await process(server.relayId, teamInfo, asked);
       else why = 'Server antwortet nicht';
     } else {
       why =
@@ -330,13 +336,14 @@ export function createTeam(opts: {
     broadcast(b) {
       const teamInfo = (b.teamChanged as { teamInfo?: unknown } | undefined)?.teamInfo;
       const relayId = servers.active()?.relayId;
+      const asked = servers.playerId();
       if (!teamInfo || !relayId) return;
       queue = queue
         .then(async () => {
           // Gehört zu dem Server, der beim Eintreffen aktiv war
           if (servers.active()?.relayId !== relayId) return;
           dropForeign(relayId);
-          await process(relayId, teamInfo);
+          await process(relayId, teamInfo, asked);
           await updateCard(undefined);
         })
         .catch((e: unknown) => log('team', `Broadcast fehlgeschlagen: ${String(e)}`));
