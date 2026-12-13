@@ -422,9 +422,17 @@ describe('RCP-0034 Grenze Easy Anti-Cheat', () => {
     expect(prefs).toContain('sandbox: true');
     expect(prefs).toContain('nodeIntegration: false');
     expect(prefs).toContain('webSecurity: true');
-    // sonst öffnet nur das Login-Fenster ein Fenster
+    // sonst öffnen nur die beiden Login-Fenster (Kopplung, Anmeldung am Companion-Server, RCP-0052) ein Fenster
     const openers = files.filter((f) => /new BrowserWindow\(/.test(read(f))).map((f) => path.basename(f));
-    expect(openers.sort()).toEqual(['index.ts', 'login.ts']);
+    expect(openers.sort()).toEqual(['companion-login.ts', 'index.ts', 'login.ts']);
+    for (const login of ['login.ts', 'companion-login.ts']) {
+      const code = read(path.join(root, 'apps/desktop/src/main', login));
+      for (const p of ['contextIsolation: true', 'sandbox: true', 'nodeIntegration: false', 'webSecurity: true']) {
+        expect(code, login).toContain(p);
+      }
+      expect(code, login).not.toContain('preload');
+      expect(code, login).not.toContain('persist:');
+    }
     // eine Oberfläche, eine CSP: die Minimap lädt dieselbe `index.html`
     expect(files.filter((f) => f.endsWith('.html')).map((f) => path.basename(f))).toEqual(['index.html']);
     const html = read(path.join(root, 'apps/desktop/src/renderer/index.html'));

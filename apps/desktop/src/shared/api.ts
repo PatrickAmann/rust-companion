@@ -481,6 +481,21 @@ export interface DesktopApi {
   removeCompanion(): Promise<ActionResult>;
   /** Fragt den hinterlegten Server sofort erneut (Info und Trackerliste) */
   checkCompanion(): Promise<ActionResult>;
+  /**
+   * Anmeldung per Steam am Server unter `address` (RCP-0052): öffnet das Anmelde-Fenster und löst danach das
+   * Geräte-Token ein. `device`: Name dieses Geräts am Server (leer: „Desktop-App“); `joinCode`: Beitrittscode, nur
+   * bei der ersten Anmeldung nötig (sonst leer). Fehlt der Code oder ist er falsch, steht `joinCode` in der Antwort
+   * und im Stand; dann geht es mit `companionJoin` weiter, ohne neue Anmeldung bei Steam. Nur im Hauptfenster.
+   */
+  companionLogin(address: string, device: string, joinCode: string): Promise<CompanionLoginResult>;
+  /** Beitrittscode zur laufenden Anmeldung nachreichen (nur im Hauptfenster) */
+  companionJoin(joinCode: string): Promise<CompanionLoginResult>;
+  /** Laufende Anmeldung verwerfen (nach einer Nachfrage nach dem Beitrittscode) */
+  companionCancel(): Promise<ActionResult>;
+  /** Abmelden: widerruft dieses Gerät am Server und löscht das Token in der App (nur im Hauptfenster) */
+  companionLogout(): Promise<ActionResult>;
+  /** Widerruft ein anderes eigenes Gerät am Server (Nummer aus `CompanionState.account.devices`; nur Hauptfenster) */
+  revokeCompanionDevice(id: number): Promise<ActionResult>;
   /** Verlauf eines getrackten Spielers (BM-Spieler-ID); `null`: nicht getrackt oder Modul aus */
   trackerHistory(playerId: string): Promise<TrackerHistory | null>;
   /** Prüft den Battlemetrics-Token und hinterlegt ihn; er kommt nie zurück an die Oberfläche */
@@ -614,6 +629,11 @@ export const CHANNELS = {
   setCompanion: 'rc:companion-set',
   removeCompanion: 'rc:companion-remove',
   checkCompanion: 'rc:companion-check',
+  companionLogin: 'rc:companion-login',
+  companionJoin: 'rc:companion-join',
+  companionCancel: 'rc:companion-cancel',
+  companionLogout: 'rc:companion-logout',
+  revokeCompanionDevice: 'rc:companion-revoke',
   setBmToken: 'rc:bm-token-set',
   removeBmToken: 'rc:bm-token-remove',
   openBmTokens: 'rc:bm-token-open',
@@ -1328,6 +1348,11 @@ export interface TrackerRemoteState {
   missing: CompanionMissing[];
   /** Mehr Einträge, als der Server schickt (über 500) */
   truncated: boolean;
+  /**
+   * Der Server gibt die Liste nicht heraus (403 `no_team`, RCP-0052): per Steam angemeldet, aber auf seinem aktiven
+   * Rust-Server nicht im Team mit seinem Rust+-Account. `groups` und `online` sind dann leer.
+   */
+  noTeam: boolean;
 }
 
 /** Was dem Companion-Server fehlt: aktiver Rust-Server, Battlemetrics-Token, Zuordnung des BM-Servers */
@@ -1357,6 +1382,79 @@ export interface CompanionState {
   checkedAt: number | null;
   problem: string | null;
   rejected: boolean;
+  /** Anmeldung per Steam (RCP-0052): läuft gerade?, Nachfrage nach dem Beitrittscode */
+  login: CompanionLoginState;
+  /** Wie die App am Server angemeldet ist; `null` ohne Server */
+  account: CompanionAccountState | null;
+}
+
+/** Laufende Anmeldung per Steam (RCP-0052); Prüfwert und Beitrittscode bleiben im Hauptprozess */
+export interface CompanionLoginState {
+  /** `window`: Anmelde-Fenster offen; `redeem`: Token wird eingelöst */
+  busy: 'window' | 'redeem' | null;
+  /** Der Server verlangt den Beitrittscode: Restversuche und Text; `null`: keine Nachfrage offen */
+  joinCode: { attemptsLeft: number; text: string } | null;
+  /** Adresse der laufenden Anmeldung */
+  address: string | null;
+}
+
+export type CompanionLoginResult = ActionResult & { joinCode?: { attemptsLeft: number } };
+
+export interface CompanionAccountState {
+  /** `steam`: per Steam angemeldet (RCP-0052); `token`: Geräte-Token von Hand (RCP-0051, „Erweitert“) */
+  via: 'steam' | 'token';
+  /** Angemeldete SteamID, gekürzt (z. B. „7656…0001“); `null` bei Token von Hand */
+  steamId: string | null;
+  /** Steam-Name aus der Rust+-Kopplung der App, nur wenn sie dieselbe SteamID hat */
+  name: string | null;
+  /** In der App ist ein Rust+-Account gekoppelt */
+  linked: boolean;
+  /** Angemeldet ist ein anderer Steam-Account als der gekoppelte Rust+-Account: die App meldet kein Team */
+  wrongAccount: boolean;
+  /** Eigene Geräte am Server (`null`: noch nicht abgefragt) */
+  devices: CompanionDeviceState[] | null;
+  /** Darf dieses Gerät die Trackerliste des Servers lesen (Team-Beziehung zum Bot)? `null`: unbekannt */
+  trackerAllowed: boolean | null;
+  /** „Dein Team am Companion-Server“; `null` bei Token von Hand */
+  team: CompanionTeamState | null;
+}
+
+export interface CompanionDeviceState {
+  id: number;
+  name: string;
+  createdAt: number;
+  lastUsed: number | null;
+  current: boolean;
+}
+
+export interface CompanionTeamState {
+  /** Aktiver Rust-Server der App; `null`: keiner */
+  server: string | null;
+  /** Zeitpunkt der eigenen Meldung am Server (eigene Uhr); `null`: noch keine */
+  reportedAt: number | null;
+  /** Die eigene Meldung ist jünger als 30 Tage */
+  valid: boolean;
+  /** Warum die App gerade nicht meldet (keine Verbindung, anderer Account …); `null`: meldet */
+  problem: string | null;
+  /** Mitglieder der eigenen Rust+-Teamliste; `uses`: steht mit dir am Server in einer Team-Beziehung */
+  members: CompanionTeamMember[];
+  /** Team-Beziehung laut Server, aber nicht (mehr) in der eigenen Teamliste (endet mit deren nächster Meldung) */
+  others: { name: string; bot: boolean; lastSeen: number | null }[];
+  /** Letzter Abruf des Stands am Server (eigene Uhr) */
+  fetchedAt: number | null;
+}
+
+export interface CompanionTeamMember {
+  name: string;
+  /** Du selbst */
+  self: boolean;
+  leader: boolean;
+  online: boolean;
+  /** Nutzt den Companion-Server (Team-Beziehung besteht) */
+  uses: boolean;
+  /** Der Rust+-Account des Servers (Bot) */
+  bot: boolean;
+  lastSeen: number | null;
 }
 
 export interface TrackerWeek {

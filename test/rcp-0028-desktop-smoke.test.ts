@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionJoin|companionLogin|companionLogout|copyBaseCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteRule|deleteScene|devices|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|searchBmServers|setAutoServer|setAutomationOptions|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -1820,6 +1820,172 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const state = db.select().from(rustState).all();
       db.$client.close();
       expect(state.some((r) => r.key.startsWith('desktopServer') || r.value.includes(token))).toBe(false);
+    },
+    120_000,
+  );
+
+  // RCP-0052: Anmeldung per Steam am unechten Companion-Server (im Speicher, ohne Fenster, ohne Netz)
+  it.skipIf(!!packagedApp)(
+    '[RCP-0052] Anmeldung mit Beitrittscode, Team am Server, Gerät widerrufen, Tracker ohne Team, anderer Account, Abmelden',
+    async () => {
+      const dataDir = tmp();
+      const { cdp } = await paired(dataDir);
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const nav = (view: string) => click(`nav button[data-view=${view}]`);
+      // ohne Animation: sonst entsteht das helle Bild, bevor die Ansicht angekommen ist
+      const scroll = (sel: string) =>
+        cdp.eval(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ behavior: "instant" })`);
+      const address = 'https://probe.invalid';
+      const joinCode = 'probe-beitritt-2026';
+      const reports = () =>
+        cdp.eval<{ server: Record<string, string>; members: Record<string, string>[]; leader: string }[]>(
+          'window.rc.probe("state").then((s) => s.companionReports)',
+        );
+      const login = async (device: string) => {
+        await typeInto(cdp, '[data-testid=companion-address-input]', address);
+        await typeInto(cdp, '[data-testid=companion-device-input]', device);
+        await click('[data-testid=companion-login]');
+      };
+
+      // vor der Anmeldung: Adresse, Gerät, Beitrittscode (Passwortfeld), Hinweis, was an den Server geht
+      await nav('settings');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-login]")', 'Mit Steam anmelden');
+      expect(await text('[data-testid=companion-state]')).toBe('nicht hinterlegt');
+      expect(await count('[data-testid=companion] [data-testid=skeleton]')).toBe(0);
+      expect(await text('[data-testid=companion-login]')).toBe('Mit Steam anmelden');
+      expect(await cdp.eval('document.querySelector("[data-testid=companion-join-input]").type')).toBe('password');
+      expect(await text('[data-testid=companion-login-hint]')).toContain(
+        'die SteamIDs und Namen der Mitglieder deines Teams aus Rust+',
+      );
+      expect(await cdp.eval('document.querySelector("[data-testid=companion-advanced]").open')).toBe(false);
+      // die übrigen Abschnitte laden noch (Höhe ändert sich): erst danach hinscrollen
+      await cdp.waitFor('document.querySelectorAll("[data-testid=skeleton]").length === 0', 'Einstellungen geladen');
+      await new Promise((r) => setTimeout(r, 300));
+      await scroll('[data-testid=companion]');
+      await shots(cdp, 'companion-vor-anmeldung');
+
+      // Server ohne Anmeldung per Steam: Hinweis auf „Erweitert“
+      expect(await cdp.eval('window.rc.probe("companion", "noSteam")')).toBe(true);
+      await login('Probe-PC');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=companion-note]")?.innerText.includes("keine Anmeldung per Steam")',
+        'Hinweis ohne Steam',
+      );
+      expect(await cdp.eval('window.rc.probe("companion", "steam")')).toBe(true);
+
+      // erste Anmeldung: Nachfrage nach dem Beitrittscode, ein falscher, dann der richtige
+      await login('Probe-PC');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-join]")', 'Nachfrage Beitrittscode');
+      expect(await text('[data-testid=companion-join-text]')).toContain('verlangt bei der ersten Anmeldung');
+      expect(await cdp.eval('document.querySelector("[data-testid=companion-join-code]").type')).toBe('password');
+      await typeInto(cdp, '[data-testid=companion-join-code]', 'falsch-123');
+      await click('[data-testid=companion-join-submit]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=companion-join-text]")?.innerText === "Beitrittscode falsch. Noch 2 Versuche."',
+        'falscher Code',
+      );
+      expect(await cdp.eval('document.querySelector("[data-testid=companion-join-code]").value')).toBe('');
+      await scroll('[data-testid=companion]');
+      await shots(cdp, 'companion-beitrittscode');
+      await typeInto(cdp, '[data-testid=companion-join-code]', joinCode);
+      await click('[data-testid=companion-join-submit]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=companion-state]")?.innerText === "angemeldet"',
+        'angemeldet',
+      );
+      expect(await text('[data-testid=companion-note]')).toBe(
+        'Angemeldet als Probe-Spieler (7656…0001), Gerät „Probe-PC“.',
+      );
+      expect(await text('[data-testid=companion-steam]')).toBe('Probe-Spieler (SteamID 7656…0001)');
+
+      // Team am Server: du, Dresh (Bot des Servers, nutzt ihn), Kalle (nutzt ihn nicht)
+      await cdp.waitFor(
+        'document.querySelectorAll("[data-testid=companion-team-member]").length === 3 && document.querySelector("[data-testid=companion-report]")?.innerText.startsWith("vor")',
+        'Team gemeldet',
+      );
+      expect(
+        await cdp.eval(
+          '[...document.querySelectorAll("[data-testid=companion-team-member]")].map((m) => m.dataset.uses + " " + m.querySelector(".sel").innerText)',
+        ),
+      ).toEqual(['true Probe-Spieler', 'true Dresh <b>Fumble</b>', 'false Kalle']);
+      expect(await text('[data-testid=companion-team-member]:nth-child(2)')).toContain('Bot des Servers');
+      expect(await count('[data-testid=companion-team] b')).toBe(0);
+      expect(await text('[data-testid=companion-tracker]')).toMatch(/^freigegeben/);
+      expect(await count('[data-testid=companion-device-row]')).toBe(2);
+      await scroll('[data-testid=companion-team]');
+      await shots(cdp, 'companion-team');
+      // was an den Server ging: nur Server, SteamIDs und Namen des eigenen Teams, Leader
+      const sent = await reports();
+      expect(sent).toHaveLength(1);
+      expect(Object.keys(sent[0]!).sort()).toEqual(['leader', 'members', 'server']);
+      expect(Object.keys(sent[0]!.server).sort()).toEqual(['name', 'relay']);
+      for (const m of sent[0]!.members) expect(Object.keys(m).sort()).toEqual(['name', 'steamId']);
+      expect(sent[0]!.members.map((m) => m.name)).toEqual(['Probe-Spieler', 'Dresh <b>Fumble</b>', 'Kalle']);
+
+      // anderes Gerät widerrufen (mit Bestätigung)
+      await click('[data-testid=companion-device-revoke]');
+      await click('[data-testid=companion-device-revoke-confirm]');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=companion-device-row]").length === 1', 'widerrufen');
+      expect(await text('[data-testid=companion-note]')).toBe('Gerät „Laptop“ am Companion-Server widerrufen.');
+
+      // Tracker: Liste des Servers; aus dem Team entfernt: Erklärung statt Liste, kein Rückfall
+      await nav('tracker');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 2', 'Liste vom Server');
+      expect(await cdp.eval('window.rc.probe("companion", "kicked")')).toBe(true);
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-remote-noteam]")', 'kein gemeinsames Team');
+      expect(await count('[data-testid=tracker-group]')).toBe(0);
+      expect(await count('[data-testid=add-input]')).toBe(0);
+      expect(await text('[data-testid=tracker-remote-noteam]')).toContain('nicht mit ihm im selben Team');
+      expect(await text('[data-testid=tracker-sub]')).toContain('kein gemeinsames Team');
+      await cdp.eval('document.querySelector(".content").scrollTop = 0');
+      await shots(cdp, 'companion-tracker-ohne-team');
+      expect(await cdp.eval('window.rc.probe("companion", "team")')).toBe(true);
+      await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 2', 'wieder im Team');
+
+      // Abmelden: Gerät am Server widerrufen, Token in der App gelöscht
+      await nav('settings');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-logout]")', 'Abmelden');
+      await click('[data-testid=companion-logout]');
+      await click('[data-testid=companion-logout-confirm]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=companion-state]")?.innerText === "nicht hinterlegt"',
+        'abgemeldet',
+      );
+
+      // ein anderer Steam-Account als der gekoppelte: angemeldet, aber keine Team-Meldung, klare Erklärung
+      expect(await cdp.eval('window.rc.probe("companion", "other")')).toBe(true);
+      await login('Probe-PC');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-join]")', 'Code für den anderen Account');
+      await typeInto(cdp, '[data-testid=companion-join-code]', joinCode);
+      await click('[data-testid=companion-join-submit]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-wrong-account]")', 'anderer Account');
+      expect(await text('[data-testid=companion-wrong-account]')).toContain('Die App meldet deshalb kein Team');
+      expect(await text('[data-testid=companion-steam]')).toBe('SteamID 7656…0077');
+      expect(await text('[data-testid=companion-team-problem]')).toContain('anderer Steam-Account');
+      await scroll('[data-testid=companion]');
+      await shots(cdp, 'companion-anderer-account');
+      expect(await reports()).toHaveLength(1);
+      await click('[data-testid=companion-logout]');
+      await click('[data-testid=companion-logout-confirm]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=companion-state]")?.innerText === "nicht hinterlegt"',
+        'wieder abgemeldet',
+      );
+
+      const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(logText).toContain('companion: Per Steam angemeldet');
+      expect(logText).toContain('companion: Team gemeldet (3 Mitglieder)');
+      expect(logText).toContain('companion: Abgemeldet');
+      for (const secret of [joinCode, 'falsch-123', 'rc_probe-steam', 'probe.invalid']) {
+        expect(logText).not.toContain(secret);
+      }
+      expect(logText.split('\n').filter((l) => l.includes('companion:') && /7656\d/.test(l))).toEqual([]);
+      const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
+      const state = db.select().from(rustState).all();
+      db.$client.close();
+      expect(state.some((r) => r.key.startsWith('desktopServer') || r.value.includes('rc_probe-steam'))).toBe(false);
     },
     120_000,
   );

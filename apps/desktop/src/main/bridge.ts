@@ -75,7 +75,8 @@ export interface BridgeDeps {
    */
   tracker?: TrackerBridge;
   /** Companion-Server (RCP-0051); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
-  companion?: Pick<DesktopCompanion, 'state' | 'set' | 'remove' | 'check'>;
+  companion?: Pick<DesktopCompanion, 'state' | 'set' | 'remove' | 'check'> &
+    Partial<Pick<DesktopCompanion, 'login' | 'joinCode' | 'cancelLogin' | 'logout' | 'revokeDevice'>>;
   /** Öffnet die Token-Seite von Battlemetrics; nimmt bewusst keine Adresse entgegen */
   openBmTokens?: () => boolean;
   /** Eigener Steam-Web-API-Schlüssel (RCP-0047); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
@@ -498,6 +499,41 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
       CHANNELS.checkCompanion,
       guard(() => companion.check()),
     );
+    // Anmeldung per Steam (RCP-0052): nur aus dem Hauptfenster; Beitrittscode und Gerätename gehen nur hinein
+    const { login, joinCode, cancelLogin, logout, revokeDevice } = companion;
+    if (login && joinCode && cancelLogin && logout && revokeDevice) {
+      const main =
+        <T>(fn: (...args: unknown[]) => T) =>
+        (event: unknown, ...args: unknown[]): T => {
+          if (!deps.trusted(event) || deps.viewer(event) !== 'main') throw new Error('Aufruf nicht erlaubt');
+          return fn(...args);
+        };
+      const short = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
+      ipc.handle(
+        CHANNELS.companionLogin,
+        main((address, device, code) =>
+          short(address, 400) && short(device, 200) && short(code, 200) ? login(address, device, code) : BAD_INPUT,
+        ),
+      );
+      ipc.handle(
+        CHANNELS.companionJoin,
+        main((code) => (short(code, 200) ? joinCode(code) : BAD_INPUT)),
+      );
+      ipc.handle(
+        CHANNELS.companionCancel,
+        main(() => cancelLogin()),
+      );
+      ipc.handle(
+        CHANNELS.companionLogout,
+        main(() => logout()),
+      );
+      ipc.handle(
+        CHANNELS.revokeCompanionDevice,
+        main((id) =>
+          typeof id === 'number' && Number.isInteger(id) && id > 0 && id < 2 ** 31 ? revokeDevice(id) : BAD_INPUT,
+        ),
+      );
+    }
   }
   const steamKey = deps.steamKey;
   if (steamKey) {

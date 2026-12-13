@@ -1100,9 +1100,10 @@ function RemoteTracker(props: {
   prefill?: { text: string; n: number };
 }) {
   const { state, remote, now, run, selected } = props;
-  const loaded = remote.fetchedAt !== null;
+  const loaded = remote.fetchedAt !== null && !remote.noTeam;
   const sub = [
     'Companion-Server',
+    remote.noTeam ? 'kein gemeinsames Team' : null,
     state.at !== null ? `${state.online.length} getrackt online` : null,
     state.at !== null ? `${state.stale ? 'letzter Stand' : 'Stand'} ${age(state.at, now)}` : null,
     remote.problem ? 'nicht aktuell' : state.reason,
@@ -1130,20 +1131,41 @@ function RemoteTracker(props: {
           </div>
         </div>
       ) : null}
+      {remote.noTeam ? (
+        <div className="panel warnpanel" role="status" data-testid="tracker-remote-noteam">
+          <div className="line flat">
+            <div className="grow">
+              <div className="sel warn">Die Trackerliste des Companion-Servers gilt für dich nicht</div>
+              <div className="k">
+                Der Server gibt seine Liste nur an Mitglieder des Teams seines Rust+-Accounts heraus. Du bist auf dessen
+                aktivem Rust-Server gerade nicht mit ihm im selben Team, oder deine App hat das Team noch nicht gemeldet
+                (sie meldet es mit Verbindung zu Rust+ von selbst). Sobald ihr im Spiel im selben Team seid, erscheint
+                die Liste hier. Die eigene Liste dieser App gilt solange nicht; sie bleibt gespeichert. Trackerlisten je
+                Team folgen in einem späteren Schritt.
+              </div>
+            </div>
+            <button type="button" className="btn sm" data-testid="tracker-noteam-settings" onClick={props.goSettings}>
+              Team am Server ansehen
+            </button>
+          </div>
+        </div>
+      ) : null}
       <div className="cols2">
         <div className="stack wide">
-          <AddPlayer
-            key={`server|${props.prefill?.n ?? 0}`}
-            state={state}
-            now={now}
-            run={run}
-            notify={props.setNotice}
-            goSteamKey={props.goSteamKey}
-            prefill={props.prefill?.text}
-          />
+          {remote.noTeam ? null : (
+            <AddPlayer
+              key={`server|${props.prefill?.n ?? 0}`}
+              state={state}
+              now={now}
+              run={run}
+              notify={props.setNotice}
+              goSteamKey={props.goSteamKey}
+              prefill={props.prefill?.text}
+            />
+          )}
           {!loaded ? (
             <div className="panel">
-              {remote.problem ? (
+              {remote.problem || remote.noTeam ? (
                 <div className="k" data-testid="tracker-remote-none">
                   Keine Liste vom Server.
                 </div>
@@ -1244,7 +1266,7 @@ function RemoteTracker(props: {
               Getrackte Spieler online
             </h2>
             {!loaded ? (
-              remote.problem ? (
+              remote.problem || remote.noTeam ? (
                 <div className="k">—</div>
               ) : (
                 <SkelLines rows={3} />

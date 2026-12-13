@@ -3,11 +3,12 @@ import type {
   AppInfo,
   AppState,
   AutoServerState,
+  CompanionAccountState,
   CompanionState,
   NotifySettings,
   UpdateState,
 } from '../../shared/api.js';
-import { DATE, Notice, Skel, STAMP, type Actions } from '../ui.js';
+import { DATE, duration, Notice, Skel, SkelLines, STAMP, type Actions } from '../ui.js';
 import { onChangedReload } from '../changed.js';
 import { missingText } from './TrackerView.js';
 
@@ -258,21 +259,32 @@ function Battlemetrics() {
   );
 }
 
+/** „vor 3 min“, „vor 2 h 5 min“ */
+const ago = (at: number, now: number): string => {
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  return s < 90 ? `vor ${s} s` : `vor ${duration(now - at)}`;
+};
+
 /**
- * Companion-Server (RCP-0051): Adresse und Geräte-Token hinterlegen, prüfen, ersetzen, entfernen. Die Oberfläche
- * sieht Adresse und Stand, nie das Token.
+ * Companion-Server (RCP-0051, RCP-0052): Anmeldung per Steam (mit Beitrittscode beim ersten Mal), eigene Geräte,
+ * „Dein Team am Companion-Server“; das Geräte-Token von Hand bleibt unter „Erweitert“. Die Oberfläche sieht Adresse
+ * und Stand, nie das Token, den Prüfwert der Anmeldung oder den Beitrittscode.
  */
 function Companion() {
   const [state, setState] = useState<CompanionState>();
   const [address, setAddress] = useState<string>();
   const [token, setToken] = useState('');
+  const [device, setDevice] = useState('');
+  const [join, setJoin] = useState('');
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<'remove' | 'logout' | number>();
   const [note, setNote] = useState<Notice>();
+  const [now, setNow] = useState(Date.now());
   const load = () =>
     window.rc.companion().then(
       (s) => {
         setState(s);
+        setNow(Date.now());
         // die Adresse steht im Feld, bis der Nutzer sie ändert (sie ist kein Geheimnis)
         setAddress((a) => a ?? s.address ?? '');
       },
@@ -280,59 +292,138 @@ function Companion() {
     );
   useEffect(() => {
     void load();
-    // Stand und Grund ändern sich mit jedem Abruf im Hintergrund
+    // Stand, Grund, Geräte und Team ändern sich mit jedem Abruf im Hintergrund
     return onChangedReload(load);
   }, []);
   const fail = (e: unknown) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
-  const save = () => {
+  /** Führt eine Aktion aus und lädt danach neu; `ok` räumt die Felder auf */
+  const act = (
+    run: () => Promise<{ ok: boolean; text?: string; joinCode?: unknown }>,
+    fallback: string,
+    ok?: () => void,
+  ) => {
     setNote(undefined);
+    setConfirm(undefined);
     setBusy(true);
-    window.rc
-      .setCompanion(address ?? '', token)
+    run()
       .then((r) => {
-        setNote({ ok: r.ok, text: r.text ?? 'Server hinterlegt.' });
-        // das Feld leeren: das Token steht danach nur noch in der Datenbank; die Adresse so, wie sie gespeichert ist
-        if (r.ok) {
-          setToken('');
-          setAddress(undefined);
-        }
+        // die Nachfrage nach dem Beitrittscode zeigt ihren Text selbst
+        if (!r.joinCode) setNote({ ok: r.ok, text: r.text ?? fallback });
+        if (r.ok) ok?.();
       }, fail)
       .finally(() => {
         setBusy(false);
         void load();
       });
   };
-  const check = () => {
-    setNote(undefined);
-    setBusy(true);
-    window.rc
-      .checkCompanion()
-      .then((r) => setNote({ ok: r.ok, text: r.text ?? 'Abgefragt.' }), fail)
-      .finally(() => {
-        setBusy(false);
-        void load();
-      });
-  };
-  const remove = () => {
-    setConfirm(false);
-    window.rc
-      .removeCompanion()
-      .then((r) => setNote({ ok: r.ok, text: r.text ?? 'Server entfernt.' }), fail)
-      .finally(() => {
-        setAddress('');
-        void load();
-      });
-  };
+  const save = () =>
+    act(
+      () => window.rc.setCompanion(address ?? '', token),
+      'Server hinterlegt.',
+      () => {
+        // das Feld leeren: das Token steht danach nur noch in der Datenbank; die Adresse so, wie sie gespeichert ist
+        setToken('');
+        setAddress(undefined);
+      },
+    );
+  const login = () =>
+    // Beitrittscode: das Feld wird geleert, sobald er unterwegs ist (er steht danach nirgends mehr)
+    act(
+      () => {
+        const code = join;
+        setJoin('');
+        return window.rc.companionLogin(address ?? '', device, code);
+      },
+      'Angemeldet.',
+      () => setAddress(undefined),
+    );
+  const sendJoin = () =>
+    act(
+      () => {
+        const code = join;
+        setJoin('');
+        return window.rc.companionJoin(code);
+      },
+      'Angemeldet.',
+      () => setAddress(undefined),
+    );
   const has = state?.configured ?? false;
+  const account = state?.account ?? null;
+  const steam = account?.via === 'steam';
+  const asking = state?.login.joinCode ?? null;
+  const loginBusy = state?.login.busy ?? null;
+  const removeButtons = (label: string) =>
+    confirm === 'remove' ? (
+      <>
+        <button
+          type="button"
+          className="btn sm danger"
+          disabled={busy}
+          data-testid="companion-remove-confirm"
+          onClick={() => {
+            act(
+              () => window.rc.removeCompanion(),
+              'Server entfernt.',
+              () => setAddress(''),
+            );
+          }}
+        >
+          Wirklich entfernen
+        </button>
+        <button type="button" className="btn sm" onClick={() => setConfirm(undefined)}>
+          Abbrechen
+        </button>
+      </>
+    ) : (
+      <button
+        type="button"
+        className="btn sm"
+        disabled={busy}
+        data-testid="companion-remove"
+        onClick={() => setConfirm('remove')}
+      >
+        {label}
+      </button>
+    );
+  const tokenForm = (
+    <form
+      className="tform"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+    >
+      <input
+        className="input"
+        type="password"
+        value={token}
+        maxLength={400}
+        autoComplete="off"
+        spellCheck={false}
+        placeholder={has ? 'Neues Geräte-Token, um das alte zu ersetzen' : 'Geräte-Token (rc_…)'}
+        aria-label="Geräte-Token"
+        data-testid="companion-token"
+        onChange={(e) => setToken(e.target.value)}
+      />
+      <button
+        type="submit"
+        className="btn sm pri"
+        disabled={busy || !token.trim() || !(address ?? '').trim()}
+        data-testid="companion-save"
+      >
+        {busy ? 'Prüfe …' : has ? 'Ersetzen' : 'Prüfen und speichern'}
+      </button>
+    </form>
+  );
   return (
     <div className="panel" data-testid="companion">
       <h2>Companion-Server</h2>
       <div className="k">
-        Freiwillig. Ein eigener Companion-Server (der Bot von rust-companion mit eingeschalteter API) beobachtet
-        getrackte Spieler rund um die Uhr, auch wenn diese App nicht läuft. „Spieler &amp; Tracker“ zeigt dann die Liste
-        und den Verlauf des Servers: eine Liste für das ganze Team, dieselbe wie !rust tracked in Piscord.
+        Freiwillig. Ein eigener Companion-Server (der Bot von rust-companion mit eingeschalteter API) ist die zentrale
+        Stelle für dein Team: er beobachtet getrackte Spieler rund um die Uhr, auch wenn diese App nicht läuft, und
+        erkennt, wer aus deinem Team ihn ebenfalls nutzt. Die Adresse bekommst du von dem, der den Server betreibt.
       </div>
-      {state === undefined || address === undefined ? (
+      {state === undefined ? (
         <div className="skelcol top-gap" data-testid="skeleton">
           <Skel w="lg" />
           <Skel w="md" />
@@ -349,13 +440,23 @@ function Companion() {
                   ? 'Token abgelehnt'
                   : state.problem
                     ? 'nicht erreichbar'
-                    : 'hinterlegt'}
+                    : steam
+                      ? 'angemeldet'
+                      : 'hinterlegt'}
             </span>
             {has ? (
               <>
                 <span>Adresse</span>
                 <span className="sel" data-testid="companion-address">
                   {state.address}
+                </span>
+                <span>Angemeldet als</span>
+                <span className="sel" data-testid="companion-steam">
+                  {steam
+                    ? account?.name
+                      ? `${account.name} (SteamID ${account.steamId ?? '—'})`
+                      : `SteamID ${account?.steamId ?? '—'}`
+                    : 'Geräte-Token von Hand (ohne Steam-Account)'}
                 </span>
                 <span>Gerät</span>
                 <span className="sel" data-testid="companion-device">
@@ -392,62 +493,284 @@ function Companion() {
                 </div>
               ))
             : null}
-          <form
-            className="tform"
-            onSubmit={(e) => {
-              e.preventDefault();
-              save();
-            }}
-          >
-            <input
-              className="input"
-              value={address}
-              maxLength={300}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="Adresse, z. B. rc.example.org"
-              aria-label="Adresse des Companion-Servers"
-              data-testid="companion-address-input"
-              onChange={(e) => setAddress(e.target.value)}
-            />
-            <input
-              className="input"
-              type="password"
-              value={token}
-              maxLength={400}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={has ? 'Neues Geräte-Token, um das alte zu ersetzen' : 'Geräte-Token (rc_…)'}
-              aria-label="Geräte-Token"
-              data-testid="companion-token"
-              onChange={(e) => setToken(e.target.value)}
-            />
-            <button
-              type="submit"
-              className="btn sm pri"
-              disabled={busy || !token.trim() || !address.trim()}
-              data-testid="companion-save"
-            >
-              {busy ? 'Prüfe …' : has ? 'Ersetzen' : 'Prüfen und speichern'}
-            </button>
-          </form>
-          {has ? (
+          {account?.wrongAccount ? (
+            <div className="panel warnpanel inset" role="status" data-testid="companion-wrong-account">
+              <div className="sel warn">Anderer Steam-Account angemeldet</div>
+              <div className="k">
+                Am Companion-Server bist du mit SteamID {account.steamId} angemeldet, in der App ist ein anderer
+                Rust+-Account gekoppelt. Die App meldet deshalb kein Team, und der Server erkennt dein Team nicht. Melde
+                dich ab und mit dem Steam-Account an, den du in der App gekoppelt hast, oder koppele in der App den
+                passenden Rust+-Account.
+              </div>
+            </div>
+          ) : null}
+          {!steam ? (
+            <>
+              <h2 className="sub2">Mit Steam anmelden</h2>
+              <form
+                className="tform"
+                data-testid="companion-login-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  login();
+                }}
+              >
+                <input
+                  className="input"
+                  value={address ?? state.address ?? ''}
+                  maxLength={300}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="Adresse, z. B. rc.example.org"
+                  aria-label="Adresse des Companion-Servers"
+                  data-testid="companion-address-input"
+                  onChange={(e) => setAddress(e.target.value)}
+                />
+                <input
+                  className="input"
+                  value={device}
+                  maxLength={32}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="Name dieses Geräts (sonst „Desktop-App“)"
+                  aria-label="Name dieses Geräts"
+                  data-testid="companion-device-input"
+                  onChange={(e) => setDevice(e.target.value)}
+                />
+                {asking ? null : (
+                  <input
+                    className="input"
+                    type="password"
+                    value={join}
+                    maxLength={128}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="Beitrittscode (nur beim ersten Mal)"
+                    aria-label="Beitrittscode"
+                    data-testid="companion-join-input"
+                    onChange={(e) => setJoin(e.target.value)}
+                  />
+                )}
+                <button
+                  type="submit"
+                  className="btn sm pri"
+                  disabled={busy || loginBusy !== null || asking !== null || !(address ?? '').trim()}
+                  data-testid="companion-login"
+                >
+                  {loginBusy === 'window'
+                    ? 'Anmeldung im Fenster …'
+                    : loginBusy === 'redeem'
+                      ? 'Prüfe …'
+                      : 'Mit Steam anmelden'}
+                </button>
+              </form>
+              {asking ? (
+                <div className="panel warnpanel inset" data-testid="companion-join">
+                  <div className="sel warn" data-testid="companion-join-text">
+                    {asking.text}
+                  </div>
+                  <form
+                    className="tform"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      sendJoin();
+                    }}
+                  >
+                    <input
+                      className="input"
+                      type="password"
+                      value={join}
+                      maxLength={128}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="Beitrittscode"
+                      aria-label="Beitrittscode"
+                      data-testid="companion-join-code"
+                      onChange={(e) => setJoin(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="btn sm pri"
+                      disabled={busy || loginBusy !== null || !join.trim()}
+                      data-testid="companion-join-submit"
+                    >
+                      Weiter
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={busy || loginBusy !== null}
+                      data-testid="companion-join-cancel"
+                      onClick={() => {
+                        setJoin('');
+                        act(() => window.rc.companionCancel(), 'Anmeldung verworfen.');
+                      }}
+                    >
+                      Abbrechen
+                    </button>
+                  </form>
+                  <div className="m">
+                    Noch {asking.attemptsLeft} Versuch{asking.attemptsLeft === 1 ? '' : 'e'} ohne neue Anmeldung bei
+                    Steam. Den Code brauchst du nur einmal je Steam-Account; die App speichert ihn nicht.
+                  </div>
+                </div>
+              ) : null}
+              <div className="m" data-testid="companion-login-hint">
+                Ein eigenes Fenster zeigt die Anmeldung bei Steam (die App sieht dein Passwort nicht). Danach meldet die
+                App dem Companion-Server den Namen und die Kennung des aktiven Rust-Servers und die SteamIDs und Namen
+                der Mitglieder deines Teams aus Rust+, beim Anmelden, bei jeder Änderung des Teams und sonst alle 15
+                Minuten. Das ist neu: bisher verließ keine SteamID aus Rust+ die App. Nie gehen an den Server: dein
+                Rust+-Token, Spieler-Token, Positionen und Spieler außerhalb deines Teams.
+              </div>
+            </>
+          ) : null}
+          {steam ? (
+            <>
+              <div className="acts">
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={busy}
+                  data-testid="companion-check"
+                  onClick={() => act(() => window.rc.checkCompanion(), 'Abgefragt.')}
+                >
+                  Jetzt abfragen
+                </button>
+                {confirm === 'logout' ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn sm danger"
+                      disabled={busy}
+                      data-testid="companion-logout-confirm"
+                      onClick={() =>
+                        act(
+                          () => window.rc.companionLogout(),
+                          'Abgemeldet.',
+                          () => setAddress(''),
+                        )
+                      }
+                    >
+                      Wirklich abmelden
+                    </button>
+                    <button type="button" className="btn sm" onClick={() => setConfirm(undefined)}>
+                      Abbrechen
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={busy}
+                    data-testid="companion-logout"
+                    onClick={() => setConfirm('logout')}
+                  >
+                    Abmelden
+                  </button>
+                )}
+              </div>
+              <CompanionDevices
+                account={account!}
+                now={now}
+                busy={busy}
+                confirm={typeof confirm === 'number' ? confirm : undefined}
+                setConfirm={setConfirm}
+                revoke={(id) => act(() => window.rc.revokeCompanionDevice(id), 'Gerät widerrufen.')}
+              />
+              <CompanionTeam account={account!} now={now} />
+            </>
+          ) : has ? (
             <div className="acts">
-              <button type="button" className="btn sm" disabled={busy} data-testid="companion-check" onClick={check}>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={busy}
+                data-testid="companion-check"
+                onClick={() => act(() => window.rc.checkCompanion(), 'Abgefragt.')}
+              >
                 Jetzt abfragen
               </button>
-              {confirm ? (
+              {removeButtons('Server entfernen')}
+            </div>
+          ) : null}
+          {note ? (
+            <div className={`m ${note.ok ? 'ok' : 'warn'}`} role="status" data-testid="companion-note">
+              {note.text}
+            </div>
+          ) : null}
+          <details className="adv" data-testid="companion-advanced" open={has && !steam ? true : undefined}>
+            <summary>Erweitert: Geräte-Token von Hand</summary>
+            {steam ? (
+              <>
+                <div className="acts">{removeButtons('Nur in der App entfernen')}</div>
+                <div className="m">
+                  Löscht Adresse und Token nur in der App, ohne das Gerät am Server zu widerrufen (wenn der Server
+                  dauerhaft weg ist). Sonst „Abmelden“.
+                </div>
+              </>
+            ) : (
+              <>
+                {tokenForm}
+                <div className="m">
+                  Für Server ohne Anmeldung per Steam: das Geräte-Token legt, wer den Server betreibt, auf dem Host an
+                  („node dist/main.js token add &lt;Name&gt;“); es wird dort nur einmal angezeigt. Es gilt ohne
+                  Steam-Account und ohne Team-Meldung. In der App liegt es nur in der Datenbank im Datenordner, nie im
+                  Log, und wird hier nicht wieder angezeigt. Beim Speichern prüft eine Anfrage, ob der Server das Token
+                  annimmt.
+                </div>
+              </>
+            )}
+          </details>
+          <div className="m">
+            Nur verschlüsselt über HTTPS (unverschlüsselt nur zu 127.0.0.1 und localhost), keine Weiterleitungen. Das
+            Geräte-Token liegt nur in der Datenbank im Datenordner, nie im Log. Ohne Server arbeitet die App wie bisher
+            mit ihrer eigenen Trackerliste; die bleibt auch mit Server gespeichert.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Eigene Geräte am Server (RCP-0052): dieses Gerät, andere mit „Widerrufen“ */
+function CompanionDevices(props: {
+  account: CompanionAccountState;
+  now: number;
+  busy: boolean;
+  confirm: number | undefined;
+  setConfirm: (c: number | undefined) => void;
+  revoke: (id: number) => void;
+}) {
+  const { account, now, busy, confirm } = props;
+  return (
+    <>
+      <h2 className="sub2">Deine Geräte am Server</h2>
+      {account.devices === null ? (
+        <SkelLines rows={2} />
+      ) : (
+        <div className="loglist" data-testid="companion-devices">
+          {account.devices.map((d) => (
+            <div className="line" key={d.id} data-testid="companion-device-row" data-device={d.id}>
+              <div className="grow">
+                <span className="sel">{d.name}</span>{' '}
+                {d.current ? <span className="badge acc">dieses Gerät</span> : null}
+                <div className="m">
+                  angemeldet {DATE.format(d.createdAt)}
+                  {d.lastUsed !== null ? ` · zuletzt benutzt ${ago(d.lastUsed, now)}` : ' · noch nicht benutzt'}
+                </div>
+              </div>
+              {d.current ? null : confirm === d.id ? (
                 <>
                   <button
                     type="button"
                     className="btn sm danger"
                     disabled={busy}
-                    data-testid="companion-remove-confirm"
-                    onClick={remove}
+                    data-testid="companion-device-revoke-confirm"
+                    onClick={() => props.revoke(d.id)}
                   >
-                    Wirklich entfernen
+                    Wirklich widerrufen
                   </button>
-                  <button type="button" className="btn sm" onClick={() => setConfirm(false)}>
+                  <button type="button" className="btn sm" onClick={() => props.setConfirm(undefined)}>
                     Abbrechen
                   </button>
                 </>
@@ -456,26 +779,89 @@ function Companion() {
                   type="button"
                   className="btn sm"
                   disabled={busy}
-                  data-testid="companion-remove"
-                  onClick={() => setConfirm(true)}
+                  data-testid="companion-device-revoke"
+                  onClick={() => props.setConfirm(d.id)}
                 >
-                  Server entfernen
+                  Widerrufen
                 </button>
               )}
             </div>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** „Dein Team am Companion-Server“ (RCP-0052): wer aus der eigenen Rust+-Teamliste den Server nutzt */
+function CompanionTeam(props: { account: CompanionAccountState; now: number }) {
+  const { account, now } = props;
+  const team = account.team;
+  return (
+    <div data-testid="companion-team">
+      <h2 className="sub2">Dein Team am Companion-Server</h2>
+      {team === null ? null : (
+        <>
+          <div className="kv wide">
+            <span>Rust-Server</span>
+            <span className="sel">{team.server ?? '—'}</span>
+            <span>Deine Meldung</span>
+            <span
+              className={team.reportedAt !== null && team.valid ? undefined : 'warn'}
+              data-testid="companion-report"
+            >
+              {team.reportedAt !== null
+                ? `${ago(team.reportedAt, now)}${team.valid ? '' : ' (über 30 Tage alt, gilt nicht mehr)'}`
+                : 'noch keine'}
+            </span>
+            <span>Trackerliste</span>
+            <span className={account.trackerAllowed === false ? 'warn' : undefined} data-testid="companion-tracker">
+              {account.trackerAllowed === null
+                ? '—'
+                : account.trackerAllowed
+                  ? 'freigegeben (gemeinsames Team mit dem Rust+-Account des Servers)'
+                  : 'nicht freigegeben (kein gemeinsames Team mit dem Rust+-Account des Servers)'}
+            </span>
+          </div>
+          {team.problem ? (
+            <div className="m warn" role="status" data-testid="companion-team-problem">
+              {team.problem}
+            </div>
           ) : null}
-          {note ? (
-            <div className={`m ${note.ok ? 'ok' : 'warn'}`} role="status" data-testid="companion-note">
-              {note.text}
+          {team.members.length === 0 ? (
+            <div className="k top-gap" data-testid="companion-team-empty">
+              Noch kein Team-Stand aus Rust+ (die App braucht eine Verbindung zum aktiven Server).
+            </div>
+          ) : (
+            <div className="loglist">
+              {team.members.map((m, i) => (
+                <div className="line" key={i} data-testid="companion-team-member" data-uses={m.uses}>
+                  <div className="grow">
+                    <span className="sel">{m.name}</span> {m.self ? <span className="badge acc">du</span> : null}{' '}
+                    {m.leader ? <span className="badge">Leader</span> : null}{' '}
+                    {m.bot ? <span className="badge acc">Bot des Servers</span> : null}
+                    {m.lastSeen !== null && !m.self ? (
+                      <div className="m">zuletzt gesehen {ago(m.lastSeen, now)}</div>
+                    ) : null}
+                  </div>
+                  <span className={`badge ${m.uses ? 'on' : ''}`} data-testid="companion-team-uses">
+                    {m.uses ? 'nutzt den Companion-Server' : 'nutzt den Companion-Server nicht'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {team.others.length > 0 ? (
+            <div className="m top-gap" data-testid="companion-team-others">
+              Laut Server noch im Team, aber nicht mehr in deiner Teamliste:{' '}
+              {team.others.map((o) => `${o.name}${o.bot ? ' (Bot des Servers)' : ''}`).join(', ')}. Das endet mit deren
+              nächster Meldung.
             </div>
           ) : null}
           <div className="m">
-            Das Geräte-Token legt, wer den Server betreibt, auf dem Host an („node dist/main.js token add
-            &lt;Name&gt;“); es wird dort nur einmal angezeigt. In der App liegt es nur in der Datenbank im Datenordner,
-            nie im Log, und wird hier nicht wieder angezeigt. Beim Speichern prüft eine Anfrage, ob der Server das Token
-            annimmt. Nur verschlüsselt über HTTPS (unverschlüsselt nur zu 127.0.0.1 und localhost), keine
-            Weiterleitungen. Entfernen stellt den bisherigen Betrieb wieder her: die eigene Trackerliste der App und ihr
-            Verlauf bleiben dafür gespeichert.
+            „Nutzt den Companion-Server“ heißt: dieses Mitglied ist am Server angemeldet, und ihr meldet euch
+            gegenseitig als Team (eine einseitige Meldung genügt nie). Der Bot des Servers ist sein eigener
+            Rust+-Account; er meldet sein Team selbst.
           </div>
         </>
       )}
@@ -975,8 +1361,9 @@ export function SettingsView(props: {
                 Entfernen löscht Token, Zugangsdaten und Türcodes von diesem PC und meldet den Push-Empfang bei
                 Facepunch ab. Server, Geräte, Protokoll, Statistik, Marker, Basen, Kameralisten und der
                 Battlemetrics-Token bleiben auf diesem PC. Auch ein hinterlegter Steam-Schlüssel und ein hinterlegter
-                Companion-Server (Adresse und Geräte-Token) bleiben, ebenso die Kampf-Daten aus dem Log des Rust-Clients
-                (Tode mit Name und SteamID der Gegner, Treffer); die löschst du unten unter „Rust-Client auf diesem PC“.
+                Companion-Server (Adresse, Geräte-Token, Anmeldung per Steam) bleiben, er bekommt dann aber keine
+                Team-Meldung mehr; ebenso bleiben die Kampf-Daten aus dem Log des Rust-Clients (Tode mit Name und
+                SteamID der Gegner, Treffer); die löschst du unten unter „Rust-Client auf diesem PC“.
               </div>
             </>
           ) : (

@@ -6,14 +6,26 @@
 // Das Geräte-Token ist ein Geheimnis wie der Battlemetrics-Token: nur in der Datenbank (`rust_state`
 // `desktopServerToken`, zusammen mit der Adresse), nie im Log, nie in einer Antwort an die Oberfläche; Löschen mit
 // `secure_delete` und geleertem WAL. Ins Log gehen nur feste Texte mit Art und Statuscode, keine Adresse, keine Namen.
+//
+// RCP-0052: Anmeldung per Steam (Anmelde-Fenster, Beitrittscode, Token einlösen), Abmelden, eigene Geräte und die
+// Team-Meldung. Prüfwert (`verifier`) und Beitrittscode bleiben im Speicher des Hauptprozesses und gehen nur an den
+// Server; die angemeldete SteamID steht mit dem Token in `desktopServerToken`. An den Server gehen nur Relay-ID und
+// Name des aktiven Rust-Servers und SteamIDs und Namen der Mitglieder des eigenen Teams aus Rust+ (`teamReport`);
+// nie Rust+-Token, Spieler-Token, Positionen oder SteamIDs außerhalb des eigenen Teams. SteamIDs nie ins Log.
+import { createHash, randomBytes } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
 import { rustState } from '@rust-companion/core/db/schema.js';
 import type { Log } from '@rust-companion/core/log.js';
+import { printable } from '@rust-companion/core/rustplus/ports.js';
 import type {
   ActionResult,
   BmSearchResult,
+  CompanionAccountState,
+  CompanionLoginResult,
   CompanionState,
+  CompanionTeamState,
+  TeamMemberSummary,
   TrackerAddResult,
   TrackerHistory,
   TrackerOnline,
@@ -27,10 +39,18 @@ import {
   infoToWire,
   parseInfo,
   parseList,
+  STEAM_ID_RE,
+  steamStartUrl,
+  TEAM_MEMBERS_MAX,
+  type CompanionAccountApi,
   type CompanionApi,
   type CompanionChange,
   type CompanionInfo,
   type CompanionList,
+  type CompanionMe,
+  type CompanionPublicApi,
+  type CompanionTeam,
+  type CompanionTeamReport,
 } from './companion-api.js';
 import { scrubWal, secureDelete, type Store } from './settings.js';
 import {
@@ -55,13 +75,59 @@ export const INFO_MS = 10 * 60_000;
 /** Ab diesem Alter ist der Stand „Letzter Stand“; Login/Logout meldet die App nur zwischen Abrufen mit kürzerem Abstand */
 export const STALE_MS = 5 * 60_000;
 const RECENT_LOGIN_MS = 30 * 60_000;
+/** Team-Meldung ohne Änderung höchstens so oft (RCP-0052) */
+export const REPORT_MS = 15 * 60_000;
+/** Erster Wiederholversuch nach einer gescheiterten Meldung; verdoppelt sich bis `REPORT_MS` */
+export const REPORT_RETRY_MS = 60_000;
+/** Stand „Dein Team am Companion-Server“ und eigene Geräte: so oft fragt die App nach */
+export const TEAM_VIEW_MS = 60_000;
+/** Eine Anmeldung mit offener Nachfrage nach dem Beitrittscode gilt am Server 10 min ab Start */
+export const PENDING_MS = 10 * 60_000;
+/** Name des Geräts am Server, wenn der Nutzer keinen einträgt (der Rechnername geht nicht hinaus) */
+export const DEFAULT_DEVICE = 'Desktop-App';
+/** Relay-ID, wie der Server sie annimmt */
+const RELAY_RE = /^[\x21-\x7e]{1,128}$/;
 
 const OFF = 'Kein Companion-Server hinterlegt.';
+const NO_STEAM =
+  'Dieser Companion-Server bietet keine Anmeldung per Steam an (der Betreiber hat sie nicht eingeschaltet). Ein Geräte-Token von Hand geht unter „Erweitert“.';
+const WRONG_ACCOUNT =
+  'Am Companion-Server ist ein anderer Steam-Account angemeldet als der Rust+-Account, den du in der App gekoppelt hast. Die App meldet deshalb kein Team. Melde dich ab und mit dem Steam-Account an, der in der App gekoppelt ist (oder koppele in der App den passenden Rust+-Account).';
+const WRONG_ACCOUNT_SHORT =
+  'Keine Team-Meldung: am Companion-Server ist ein anderer Steam-Account angemeldet als der in der App gekoppelte.';
+/** Warum die Trackerliste des Servers nicht gilt (403 `no_team`) */
+export const NO_TEAM_TEXT =
+  'Die Trackerliste des Companion-Servers gilt nur für das Team seines Rust+-Accounts. Du bist auf dessen aktivem Rust-Server (noch) nicht mit ihm im selben Team, oder deine App hat das Team noch nicht gemeldet.';
 const CHANGED = 'Der Companion-Server wurde inzwischen geändert. Bitte erneut versuchen.';
 const NOT_HERE =
   'Mit Companion-Server gilt dessen Trackerliste: Gruppen umbenennen oder entfernen geht dort nicht (nur Gruppe je Spieler ändern).';
 
-type Config = { address: string; token: string };
+/** `via`: Token von Hand (RCP-0051) oder per Steam angemeldet (RCP-0052, dann mit `steamId`) */
+type Config = { address: string; token: string; via: 'token' | 'steam'; steamId: string | null };
+/** Anmeldung mit offener Nachfrage nach dem Beitrittscode; `verifier` ist ein Geheimnis (nur im Speicher) */
+type Pending = {
+  address: string;
+  state: string;
+  verifier: string;
+  device: string;
+  at: number;
+  attemptsLeft: number;
+  text: string;
+  generation: number;
+};
+
+/**
+ * Zugang für die Anmeldung per Steam (RCP-0052); ohne Angabe gibt es sie nicht. `window` öffnet das Anmelde-Fenster
+ * mit `startUrl` und liefert `state`, sobald es `<adresse>/auth/done` erreicht; `null`: geschlossen.
+ */
+export interface CompanionLoginPorts {
+  public(address: string): CompanionPublicApi;
+  account(address: string, token: string): CompanionAccountApi;
+  window(address: string, startUrl: string): Promise<string | null>;
+}
+
+/** SteamID gekürzt für die Anzeige: „7656…0001“ */
+export const shortSteamId = (id: string): string => `${id.slice(0, 4)}…${id.slice(-4)}`;
 type Cache = {
   address: string;
   info: CompanionInfo | null;
@@ -104,7 +170,42 @@ export function problemText(e: unknown): string {
 
 /** Art des Fehlers fürs Log: feste Texte und Statuscode */
 const kindOf = (e: unknown): string =>
-  e instanceof CompanionError ? `${e.kind}${e.detail.status ? ` (HTTP ${e.detail.status})` : ''}` : 'Fehler';
+  e instanceof CompanionError
+    ? `${e.kind}${e.detail.status ? ` (HTTP ${e.detail.status})` : ''}${e.kind === 'refused' && e.detail.code ? ` ${e.detail.code}` : ''}`
+    : 'Fehler';
+const refusedAs = (e: unknown, code: string): boolean =>
+  e instanceof CompanionError && e.kind === 'refused' && e.detail.code === code;
+
+/**
+ * Rumpf der Team-Meldung aus dem Team-Stand von Rust+ (RCP-0052): nur SteamID und Name je Mitglied, der Leader und
+ * Relay-ID und Name des Servers. Ein Spieler ohne Team meldet nur sich selbst; die eigene SteamID steht immer darin.
+ */
+export function teamReport(
+  server: { relayId: string; name: string },
+  self: { steamId: string; steamName: string },
+  team: TeamMemberSummary[],
+): { body: CompanionTeamReport; signature: string } | undefined {
+  if (!RELAY_RE.test(server.relayId) || !STEAM_ID_RE.test(self.steamId)) return undefined;
+  const members: { steamId: string; name: string }[] = [];
+  const seen = new Set<string>();
+  const add = (steamId: string, name: string) => {
+    if (seen.has(steamId) || !STEAM_ID_RE.test(steamId)) return;
+    seen.add(steamId);
+    // `parseTeam` setzt die SteamID als Namen ein, wenn Rust+ keinen liefert: dann leer
+    members.push({ steamId, name: name === steamId ? '' : printable(name, 64) });
+  };
+  const own = team.find((m) => m.steamId === self.steamId);
+  add(self.steamId, own?.name ?? self.steamName);
+  for (const m of team) add(m.steamId, m.name);
+  members.splice(TEAM_MEMBERS_MAX);
+  const leaderId = team.find((m) => m.leader)?.steamId;
+  const leader = leaderId && members.some((m) => m.steamId === leaderId) ? leaderId : null;
+  const signature = `${server.relayId}|${[...members.map((m) => m.steamId)].sort().join(',')}|${leader ?? ''}`;
+  return {
+    body: { server: { relay: server.relayId, name: printable(server.name, 200) }, members, leader },
+    signature,
+  };
+}
 
 export interface DesktopCompanion {
   /** Ist ein Server hinterlegt? Ohne Anfrage */
@@ -131,6 +232,17 @@ export interface DesktopCompanion {
   alarmLines(relayId: string, at: number): string[];
   /** Getrackte Spieler des Servers (nur BM-ID und Name), für „Zuweisen …“ in den Kämpfen */
   trackedPlayers(): { id: string; name: string }[];
+  /** Anmeldung per Steam (RCP-0052): Fenster, danach Token einlösen; bei `join_code` Nachfrage */
+  login(address: string, device: string, joinCode: string): Promise<CompanionLoginResult>;
+  /** Beitrittscode zur offenen Anmeldung nachreichen */
+  joinCode(code: string): Promise<CompanionLoginResult>;
+  cancelLogin(): ActionResult;
+  /** Widerruft dieses Gerät am Server und löscht das Token in der App */
+  logout(): Promise<ActionResult>;
+  /** Widerruft ein anderes eigenes Gerät am Server */
+  revokeDevice(id: number): Promise<ActionResult>;
+  /** Neuer Team-Stand aus Rust+ (`overview.onTeam`): Grundlage der Team-Meldung */
+  team(relayId: string, members: TeamMemberSummary[]): void;
   stop(): void;
 }
 
@@ -146,6 +258,12 @@ export function createCompanion(opts: {
   onEvent: (e: TrackerEvent) => void;
   onChange: () => void;
   offset?: Offset;
+  /** Anmeldung per Steam (RCP-0052); ohne Angabe gibt es sie nicht */
+  login?: CompanionLoginPorts;
+  /** Der in der App gekoppelte Rust+-Account (Vergleich mit der angemeldeten SteamID) */
+  self?: () => { steamId: string; steamName: string } | undefined;
+  /** Bestätigte Verbindung zu Rust+ (`link.ts`): nur dann meldet die App ihr Team */
+  connected?: () => boolean;
 }): DesktopCompanion {
   const { db, store, now, log, onChange } = opts;
   let stopped = false;
@@ -161,6 +279,23 @@ export function createCompanion(opts: {
   let rejected = false;
   /** Vorige Liste dieses Laufs (für Login/Logout); nach einem Neustart erst ab dem zweiten Abruf */
   let previous: { list: CompanionList; at: number } | undefined;
+  /** Der Server gibt die Trackerliste nicht heraus: kein gemeinsames Team mit seinem Rust+-Account (RCP-0052) */
+  let noTeam = false;
+  // --- Anmeldung per Steam und Team-Meldung (RCP-0052) ---
+  let loginBusy: 'window' | 'redeem' | null = null;
+  let pending: Pending | undefined;
+  let me: { value: CompanionMe; at: number } | undefined;
+  let teamView: { relayId: string; value: CompanionTeam; at: number } | undefined;
+  /** Letzter Team-Stand aus Rust+ (je Server) */
+  let lastTeam: { relayId: string; members: TeamMemberSummary[] } | undefined;
+  let reported: { signature: string; at: number } | undefined;
+  let reportPause = { until: -Infinity, fails: 0 };
+  let reportProblem: string | null = null;
+  /** Der Server hat die Meldung abgelehnt, weil die eigene SteamID fehlt (422 `wrong_account`) */
+  let serverWrong = false;
+  let accountBusy = false;
+  let lastMe = -Infinity;
+  let lastView = -Infinity;
   secureDelete(db, log);
   const scrub = () => scrubWal(db, log, 'companion');
   const bad = (text: string): { ok: false; text: string } => ({ ok: false, text });
@@ -169,11 +304,15 @@ export function createCompanion(opts: {
     if (!opts.api) return undefined;
     const raw = store.read<unknown>(SECRET_KEY, null);
     if (!raw || typeof raw !== 'object') return undefined;
-    const { address, token } = raw as Record<string, unknown>;
+    const { address, token, via, steamId } = raw as Record<string, unknown>;
     if (typeof address !== 'string' || typeof token !== 'string') return undefined;
     const parsed = parseCompanionAddress(address);
     if (!parsed.ok || parsed.address !== address || !COMPANION_TOKEN_RE.test(token)) return undefined;
-    return { address, token };
+    // per Steam nur mit gültiger SteamID; ohne Zugang für die Anmeldung gilt es wie ein Token von Hand
+    if (via === 'steam' && typeof steamId === 'string' && STEAM_ID_RE.test(steamId)) {
+      return { address, token, via: 'steam', steamId };
+    }
+    return { address, token, via: 'token', steamId: null };
   }
 
   /** Letzte Antworten; was nicht (mehr) zur Adresse passt oder unlesbar ist, gilt als nicht vorhanden */
@@ -213,14 +352,25 @@ export function createCompanion(opts: {
   };
 
   /** Merkt einen gescheiterten Abruf; ins Log nur, wenn sich die Art ändert */
-  function failed(e: unknown): void {
-    problem = problemText(e);
+  function failed(e: unknown, list = true): void {
+    // kein gemeinsames Team (RCP-0052): der Server ist erreichbar, gibt die Liste aber nicht heraus; das sagt nur
+    // ein Abruf der Liste (`list`), nicht einer der Anmeldung
+    if (list) noTeam = refusedAs(e, 'no_team');
+    if (noTeam) previous = undefined;
+    problem = refusedAs(e, 'no_team') ? null : problemText(e);
     rejected = e instanceof CompanionError && e.kind === 'unauthorized';
     if (e instanceof CompanionError && e.kind === 'limited') {
       pausedUntil = Math.max(pausedUntil, now() + (e.detail.retryMs ?? POLL_MS));
     }
     const kind = kindOf(e);
-    if (kind !== problemKind) log('companion', `Abruf fehlgeschlagen: ${kind}`);
+    if (kind !== problemKind) {
+      log(
+        'companion',
+        refusedAs(e, 'no_team')
+          ? 'Trackerliste nicht freigegeben (kein gemeinsames Team)'
+          : `Abruf fehlgeschlagen: ${kind}`,
+      );
+    }
     problemKind = kind;
   }
 
@@ -229,6 +379,318 @@ export function createCompanion(opts: {
     problem = null;
     problemKind = null;
     rejected = false;
+    noTeam = false;
+  }
+
+  /** Offene Nachfrage nach dem Beitrittscode, solange der Vorgang am Server gilt */
+  const pendingNow = (): boolean => pending !== undefined && now() - pending.at < PENDING_MS && now() >= pending.at;
+
+  /** Vergisst alles über die Anmeldung und das Team des bisherigen Servers (neuer Server, entfernt, abgemeldet) */
+  function resetAccount(): void {
+    me = undefined;
+    teamView = undefined;
+    reported = undefined;
+    reportPause = { until: -Infinity, fails: 0 };
+    reportProblem = null;
+    serverWrong = false;
+    lastMe = -Infinity;
+    lastView = -Infinity;
+    noTeam = false;
+  }
+
+  /** Warum die App gerade kein Team meldet (ohne Anfrage); `undefined`: sie darf melden */
+  function planProblem(c: Config): string | undefined {
+    if (c.via !== 'steam') return 'Mit einem Token von Hand meldet die App kein Team.';
+    const self = opts.self?.();
+    if (!self) return 'In der App ist kein Rust+-Account gekoppelt; ohne ihn meldet die App kein Team.';
+    if (self.steamId !== c.steamId) return WRONG_ACCOUNT_SHORT;
+    const active = opts.active();
+    if (!active) return 'In der App ist kein Rust-Server aktiv.';
+    if (!(opts.connected?.() ?? false)) {
+      return 'Keine Verbindung zu Rust+: die App meldet ihr Team, sobald sie verbunden ist.';
+    }
+    if (lastTeam?.relayId !== active.relayId) return 'Warte auf den ersten Team-Stand aus Rust+.';
+    return undefined;
+  }
+
+  /** Meldet das Team, wenn es sich geändert hat oder die letzte Meldung 15 min her ist (nur per Steam angemeldet) */
+  async function report(c: Config, api: CompanionAccountApi, gone: () => boolean): Promise<boolean> {
+    if (planProblem(c) !== undefined || !c.steamId) return false;
+    const active = opts.active()!;
+    const self = opts.self!()!;
+    const plan = teamReport(active, self, lastTeam!.members);
+    if (!plan) {
+      reportProblem = 'Die Kennung des Rust-Servers hat eine unerwartete Form; die App meldet kein Team.';
+      return false;
+    }
+    const t = now();
+    if (reported && reported.signature === plan.signature && t >= reported.at && t - reported.at < REPORT_MS) {
+      return false;
+    }
+    if (t < reportPause.until) return false;
+    try {
+      const view = await api.reportTeam(plan.body);
+      if (gone()) return false;
+      const at = now();
+      if (reported?.signature !== plan.signature) {
+        log(
+          'companion',
+          `Team gemeldet (${plan.body.members.length} Mitglied${plan.body.members.length === 1 ? '' : 'er'})`,
+        );
+      }
+      reported = { signature: plan.signature, at };
+      teamView = { relayId: active.relayId, value: view, at };
+      lastView = at;
+      reportPause = { until: -Infinity, fails: 0 };
+      reportProblem = null;
+      serverWrong = false;
+      return true;
+    } catch (e) {
+      if (gone()) return false;
+      if (e instanceof CompanionError && e.kind === 'unauthorized') throw e;
+      if (refusedAs(e, 'wrong_account')) {
+        if (!serverWrong) log('companion', 'Team-Meldung abgelehnt: anderer Account');
+        serverWrong = true;
+        reportPause = { until: now() + REPORT_MS, fails: reportPause.fails };
+        reportProblem = WRONG_ACCOUNT_SHORT;
+        return true;
+      }
+      if (e instanceof CompanionError && e.kind === 'limited') {
+        reportPause = { until: now() + (e.detail.retryMs ?? REPORT_RETRY_MS), fails: reportPause.fails };
+      } else {
+        const fails = reportPause.fails + 1;
+        reportPause = { until: now() + Math.min(REPORT_RETRY_MS * 2 ** (fails - 1), REPORT_MS), fails };
+        if (fails === 1) log('companion', `Team-Meldung fehlgeschlagen: ${kindOf(e)}`);
+      }
+      reportProblem = `Team-Meldung fehlgeschlagen: ${problemText(e)} Die App versucht es später erneut.`;
+      return true;
+    }
+  }
+
+  /** Eigene Geräte, Team-Meldung und Stand des Teams am Server (nur per Steam angemeldet) */
+  async function accountTick(): Promise<void> {
+    const c = config();
+    const ports = opts.login;
+    if (stopped || !c || c.via !== 'steam' || !ports || accountBusy) return;
+    if (now() < pausedUntil) return;
+    accountBusy = true;
+    const mine = generation;
+    const gone = () => mine !== generation || stopped;
+    const api = ports.account(c.address, c.token);
+    let touched = false;
+    try {
+      // erst melden: `me` sagt danach schon, ob die Trackerliste freigegeben ist
+      const before = reported;
+      if (await report(c, api, gone)) {
+        touched = true;
+        lastMe = -Infinity;
+        // eine neue Meldung kann die Trackerliste freigeben: gleich neu abrufen
+        if (noTeam && reported !== before) void tick(true);
+      }
+      if (gone()) return;
+      const t = now();
+      if (t - lastMe >= TEAM_VIEW_MS || t < lastMe) {
+        lastMe = t;
+        const value = await api.me();
+        if (gone()) return;
+        me = { value, at: now() };
+        touched = true;
+      }
+      const active = opts.active();
+      const v = now();
+      if (active && (teamView?.relayId !== active.relayId || v - lastView >= TEAM_VIEW_MS || v < lastView)) {
+        lastView = v;
+        const value = await api.team(active.relayId);
+        if (gone()) return;
+        teamView = { relayId: active.relayId, value, at: now() };
+        touched = true;
+      }
+    } catch (e) {
+      if (!gone()) {
+        failed(e, false);
+        touched = true;
+      }
+    } finally {
+      accountBusy = false;
+      if (touched && !stopped) onChange();
+    }
+  }
+
+  /** „Dein Team am Companion-Server“ aus der eigenen Rust+-Teamliste und den Teilnehmern laut Server */
+  function teamState(c: Config): CompanionTeamState {
+    const active = opts.active();
+    const view = active && teamView?.relayId === active.relayId ? teamView : undefined;
+    const mates = view?.value.teammates ?? [];
+    const own = active && lastTeam?.relayId === active.relayId ? lastTeam.members : [];
+    const self = opts.self?.();
+    const wrong = serverWrong || (self !== undefined && self.steamId !== c.steamId);
+    const report = view?.value.report ?? null;
+    return {
+      server: active?.name ?? null,
+      reportedAt: report && view ? Math.max(0, view.at - report.ageMs) : null,
+      valid: report?.valid ?? false,
+      problem: planProblem(c) ?? reportProblem,
+      members: own.map((m) => {
+        const mate = mates.find((t) => t.steamId === m.steamId);
+        const isSelf = m.steamId === self?.steamId;
+        return {
+          name: m.name,
+          self: isSelf,
+          leader: m.leader,
+          online: m.online,
+          uses: isSelf ? !wrong && report !== null : mate !== undefined,
+          bot: mate?.bot ?? false,
+          lastSeen: mate?.lastSeen ?? null,
+        };
+      }),
+      others: mates
+        .filter((t) => !own.some((m) => m.steamId === t.steamId))
+        .map((t) => ({ name: t.name, bot: t.bot, lastSeen: t.lastSeen })),
+      fetchedAt: view?.at ?? null,
+    };
+  }
+
+  function accountState(c: Config): CompanionAccountState {
+    const self = opts.self?.();
+    if (c.via !== 'steam' || !c.steamId) {
+      return {
+        via: 'token',
+        steamId: null,
+        name: null,
+        linked: self !== undefined,
+        wrongAccount: false,
+        devices: null,
+        trackerAllowed: null,
+        team: null,
+      };
+    }
+    return {
+      via: 'steam',
+      steamId: shortSteamId(c.steamId),
+      name: self?.steamId === c.steamId ? printable(self.steamName, 64) || null : null,
+      linked: self !== undefined,
+      wrongAccount: serverWrong || (self !== undefined && self.steamId !== c.steamId),
+      devices: me ? me.value.devices.map((d) => ({ ...d })) : null,
+      trackerAllowed: noTeam ? false : (me?.value.tracker.allowed ?? null),
+      team: teamState(c),
+    };
+  }
+
+  /** Löscht Adresse, Token und letzten Stand in der App; `false`, wenn nichts hinterlegt war */
+  function forget(): boolean {
+    // auch ohne hinterlegten Server: eine laufende Prüfung speichert danach nichts mehr
+    generation++;
+    pending = undefined;
+    const rows = db
+      .select()
+      .from(rustState)
+      .where(inArray(rustState.key, [SECRET_KEY, CACHE_KEY]))
+      .all();
+    if (rows.length === 0) return false;
+    // die Zeilen löschen (nicht nur leeren) und das WAL leeren, damit der Klartext nicht in der Datei bleibt
+    db.delete(rustState).where(eq(rustState.key, SECRET_KEY)).run();
+    db.delete(rustState).where(eq(rustState.key, CACHE_KEY)).run();
+    scrub();
+    cache = undefined;
+    previous = undefined;
+    problem = null;
+    problemKind = null;
+    rejected = false;
+    pausedUntil = -Infinity;
+    resetAccount();
+    return true;
+  }
+
+  function removeAll(): ActionResult {
+    if (!forget()) return bad(OFF);
+    log('companion', 'Server entfernt');
+    onChange();
+    return {
+      ok: true,
+      text: 'Companion-Server entfernt. Die App zeigt wieder ihre eigene Trackerliste und fragt Battlemetrics selbst (mit eigenem Token).',
+    };
+  }
+
+  /** Löst das Token mit der Antwort des Anmelde-Fensters ein; bei `join_code` bleibt der Vorgang offen */
+  async function redeem(flow: Omit<Pending, 'attemptsLeft' | 'text'>, joinCode: string): Promise<CompanionLoginResult> {
+    const ports = opts.login!;
+    let issued;
+    try {
+      issued = await ports.public(flow.address).exchange({
+        state: flow.state,
+        verifier: flow.verifier,
+        device: flow.device,
+        ...(joinCode ? { joinCode } : {}),
+      });
+    } catch (e) {
+      if (stopped) return bad('Die App wird beendet.');
+      if (flow.generation !== generation) return bad(CHANGED);
+      if (refusedAs(e, 'join_code') && e instanceof CompanionError) {
+        const left = e.detail.attemptsLeft ?? 0;
+        log('companion', joinCode ? 'Anmeldung: Beitrittscode abgelehnt' : 'Anmeldung: Beitrittscode verlangt');
+        if (left <= 0) {
+          pending = undefined;
+          return bad('Beitrittscode falsch. Dieser Anmeldevorgang ist verbraucht; bitte erneut mit Steam anmelden.');
+        }
+        const text = joinCode
+          ? `Beitrittscode falsch. Noch ${left} Versuch${left === 1 ? '' : 'e'}.`
+          : 'Dieser Companion-Server verlangt bei der ersten Anmeldung einen Beitrittscode. Du bekommst ihn von dem, der den Server betreibt.';
+        pending = { ...flow, attemptsLeft: left, text };
+        return { ok: false, text, joinCode: { attemptsLeft: left } };
+      }
+      log('companion', `Anmeldung fehlgeschlagen: ${kindOf(e)}`);
+      // Netz und Grenze: ein offener Vorgang bleibt für einen neuen Versuch mit dem Code
+      if (e instanceof CompanionError && (e.kind === 'unreachable' || e.kind === 'timeout' || e.kind === 'limited')) {
+        if (pending) pending = { ...pending, text: problemText(e) };
+        return bad(
+          e.kind === 'limited'
+            ? 'Der Companion-Server nimmt gerade keine weiteren Versuche an. Bitte später erneut versuchen.'
+            : `${problemText(e)} Nicht angemeldet.`,
+        );
+      }
+      pending = undefined;
+      if (refusedAs(e, 'login_failed')) {
+        return bad('Die Anmeldung ist ungültig oder abgelaufen. Bitte noch einmal mit Steam anmelden.');
+      }
+      if (refusedAs(e, 'blocked')) return bad('Dieser Steam-Account ist am Companion-Server gesperrt.');
+      if (refusedAs(e, 'too_many_devices')) {
+        return bad(
+          'Für diesen Steam-Account sind am Companion-Server schon zu viele Geräte angemeldet. Widerrufe eines (von einem anderen Gerät aus) und melde dich dann erneut an.',
+        );
+      }
+      return bad(`${problemText(e)} Nicht angemeldet.`);
+    }
+    pending = undefined;
+    if (stopped) return bad('Die App wird beendet.');
+    if (flow.generation !== generation) return bad(CHANGED);
+    generation++;
+    store.write(SECRET_KEY, { address: flow.address, token: issued.token, via: 'steam', steamId: issued.steamId });
+    // ein ersetztes Token soll nicht im WAL stehen bleiben
+    scrub();
+    cache = { address: flow.address, info: null, infoAt: null, list: null, listAt: null };
+    saveCache();
+    previous = undefined;
+    problem = null;
+    problemKind = null;
+    rejected = false;
+    pausedUntil = -Infinity;
+    lastFetch = -Infinity;
+    resetAccount();
+    log('companion', 'Per Steam angemeldet');
+    // Team-Meldung, Geräte und danach die Trackerliste gleich, nicht erst im nächsten Takt
+    void accountTick().then(() => tick(true));
+    onChange();
+    const self = opts.self?.();
+    const who =
+      self?.steamId === issued.steamId
+        ? `${printable(self.steamName, 64)} (${shortSteamId(issued.steamId)})`
+        : shortSteamId(issued.steamId);
+    const hint = !self
+      ? ' In der App ist kein Rust+-Account gekoppelt: ohne ihn meldet die App kein Team.'
+      : self.steamId !== issued.steamId
+        ? ` ${WRONG_ACCOUNT}`
+        : '';
+    return { ok: true, text: `Angemeldet als ${who}, Gerät „${issued.device}“.${hint}` };
   }
 
   /**
@@ -279,6 +741,7 @@ export function createCompanion(opts: {
     const c = config();
     const make = opts.api;
     if (stopped || !c || !make) return;
+    if (c.via === 'steam') void accountTick();
     if (busy) {
       if (force) again = true;
       return;
@@ -391,6 +854,12 @@ export function createCompanion(opts: {
             : null,
         problem: c ? problem : null,
         rejected: c !== undefined && rejected,
+        login: {
+          busy: loginBusy,
+          joinCode: pendingNow() ? { attemptsLeft: pending!.attemptsLeft, text: pending!.text } : null,
+          address: pendingNow() ? pending!.address : null,
+        },
+        account: c ? accountState(c) : null,
       };
     },
 
@@ -424,7 +893,7 @@ export function createCompanion(opts: {
       if (stopped) return bad('Die App wird beendet.');
       if (generation !== before) return bad('Der Server wurde inzwischen geändert und deshalb nicht gespeichert.');
       generation++;
-      store.write(SECRET_KEY, { address: parsed.address, token });
+      store.write(SECRET_KEY, { address: parsed.address, token, via: 'token' });
       // ein ersetztes Token soll nicht im WAL stehen bleiben
       scrub();
       cache = {
@@ -441,6 +910,8 @@ export function createCompanion(opts: {
       rejected = false;
       pausedUntil = -Infinity;
       lastFetch = -Infinity;
+      pending = undefined;
+      resetAccount();
       log('companion', 'Server hinterlegt');
       void tick(true);
       onChange();
@@ -450,37 +921,15 @@ export function createCompanion(opts: {
       };
     },
 
-    remove() {
-      // auch ohne hinterlegten Server: eine laufende Prüfung speichert danach nichts mehr
-      generation++;
-      const rows = db
-        .select()
-        .from(rustState)
-        .where(inArray(rustState.key, [SECRET_KEY, CACHE_KEY]))
-        .all();
-      if (rows.length === 0) return bad(OFF);
-      // die Zeilen löschen (nicht nur leeren) und das WAL leeren, damit der Klartext nicht in der Datei bleibt
-      db.delete(rustState).where(eq(rustState.key, SECRET_KEY)).run();
-      db.delete(rustState).where(eq(rustState.key, CACHE_KEY)).run();
-      scrub();
-      cache = undefined;
-      previous = undefined;
-      problem = null;
-      problemKind = null;
-      rejected = false;
-      pausedUntil = -Infinity;
-      log('companion', 'Server entfernt');
-      onChange();
-      return {
-        ok: true,
-        text: 'Companion-Server entfernt. Die App zeigt wieder ihre eigene Trackerliste und fragt Battlemetrics selbst (mit eigenem Token).',
-      };
-    },
+    remove: removeAll,
 
     async check() {
       const c = current();
       if (!c) return bad(OFF);
       c.infoAt = null;
+      lastMe = -Infinity;
+      lastView = -Infinity;
+      reportPause = { until: -Infinity, fails: reportPause.fails };
       pausedUntil = Math.min(pausedUntil, now());
       await tick(true);
       return problem ? bad(problem) : { ok: true, text: 'Companion-Server erreichbar.' };
@@ -494,7 +943,8 @@ export function createCompanion(opts: {
       if (!c) return local;
       const t = now();
       if (open && (t < lastFetch || t - lastFetch >= OPEN_MIN_MS)) void tick(true);
-      const s = listState();
+      // ohne gemeinsames Team gilt die Liste nicht (auch nicht der letzte Stand)
+      const s = noTeam ? undefined : listState();
       const info = current()?.info ?? null;
       const list = s?.list;
       const groups = (list?.groups ?? []).map((g) => ({
@@ -542,6 +992,7 @@ export function createCompanion(opts: {
           server: info?.server ?? null,
           missing: info?.missing ?? [],
           truncated: list?.truncated ?? false,
+          noTeam,
         },
       };
     },
@@ -599,7 +1050,7 @@ export function createCompanion(opts: {
       const server = sameServer();
       const s = listState();
       // nur, wenn der Server denselben Rust-Server beobachtet (Name gleich), sonst passen die Gegner nicht
-      if (!server || server.relayId !== relayId || !s) return [];
+      if (!server || server.relayId !== relayId || !s || noTeam) return [];
       if (!s.list.battlemetrics.server) return [];
       if (s.at === null || s.list.stale || now() - s.at > STALE_MS) return ['Battlemetrics: keine aktuellen Daten'];
       const parts: string[] = [];
@@ -623,14 +1074,152 @@ export function createCompanion(opts: {
     },
 
     trackedPlayers() {
+      if (noTeam) return [];
       const seen = new Map<string, string>();
       for (const m of listState()?.list.groups.flatMap((g) => g.members) ?? [])
         if (!seen.has(m.id)) seen.set(m.id, m.name);
       return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
     },
 
+    async login(rawAddress, rawDevice, rawJoinCode) {
+      const ports = opts.login;
+      if (!ports || !opts.api) return bad('Die Anmeldung per Steam steht in dieser App nicht zur Verfügung.');
+      if (loginBusy) return bad('Eine Anmeldung läuft bereits.');
+      const parsed = parseCompanionAddress(rawAddress);
+      if (!parsed.ok) return bad(parsed.text);
+      if (config()?.via === 'steam') return bad('Du bist bereits per Steam angemeldet. Bitte zuerst abmelden.');
+      const device = printable(rawDevice, 32) || DEFAULT_DEVICE;
+      const joinCode = rawJoinCode.trim();
+      if (joinCode.length > 128) return bad('Der Beitrittscode ist zu lang.');
+      pending = undefined;
+      loginBusy = 'window';
+      onChange();
+      const before = generation;
+      try {
+        let offered: { steam: boolean };
+        try {
+          offered = await ports.public(parsed.address).auth();
+        } catch (e) {
+          log('companion', `Anmeldung nicht möglich: ${kindOf(e)}`);
+          return bad(`${problemText(e)} Nicht angemeldet.`);
+        }
+        if (stopped) return bad('Die App wird beendet.');
+        if (!offered.steam) return bad(NO_STEAM);
+        // Prüfwert: 32 Zufallsbytes, nur im Speicher; an den Server geht erst sein Hash, beim Einlösen er selbst
+        const verifier = randomBytes(32).toString('base64url');
+        const challenge = createHash('sha256').update(verifier, 'utf8').digest('base64url');
+        log('companion', 'Anmeldung per Steam gestartet');
+        const state = await ports.window(parsed.address, steamStartUrl(parsed.address, challenge));
+        if (stopped) return bad('Die App wird beendet.');
+        if (state === null) return bad('Anmeldung abgebrochen (Fenster geschlossen).');
+        if (generation !== before) return bad(CHANGED);
+        loginBusy = 'redeem';
+        onChange();
+        return await redeem({ address: parsed.address, state, verifier, device, at: now(), generation }, joinCode);
+      } finally {
+        loginBusy = null;
+        onChange();
+      }
+    },
+
+    async joinCode(raw) {
+      if (!pendingNow()) {
+        pending = undefined;
+        return bad('Keine Anmeldung offen (oder abgelaufen). Bitte erneut mit Steam anmelden.');
+      }
+      if (loginBusy) return bad('Eine Anmeldung läuft bereits.');
+      const code = raw.trim();
+      if (!code)
+        return {
+          ok: false,
+          text: 'Bitte den Beitrittscode eingeben.',
+          joinCode: { attemptsLeft: pending!.attemptsLeft },
+        };
+      if (code.length > 128) return bad('Der Beitrittscode ist zu lang.');
+      loginBusy = 'redeem';
+      onChange();
+      try {
+        return await redeem(pending!, code);
+      } finally {
+        loginBusy = null;
+        onChange();
+      }
+    },
+
+    cancelLogin() {
+      const had = pending !== undefined;
+      pending = undefined;
+      onChange();
+      return had ? { ok: true, text: 'Anmeldung verworfen.' } : bad('Keine Anmeldung offen.');
+    },
+
+    async logout() {
+      const c = config();
+      if (!c) return bad(OFF);
+      if (c.via !== 'steam') return removeAll();
+      const ports = opts.login;
+      if (!ports) return bad('Die Anmeldung per Steam steht in dieser App nicht zur Verfügung.');
+      const api = ports.account(c.address, c.token);
+      const mine = generation;
+      let text = 'Abgemeldet: dieses Gerät ist am Companion-Server widerrufen und das Token in der App gelöscht.';
+      try {
+        const id = me?.value.device.id ?? (await api.me()).device.id;
+        if (mine !== generation) return bad(CHANGED);
+        await api.revokeDevice(id);
+      } catch (e) {
+        if (mine !== generation || stopped) return bad(CHANGED);
+        if ((e instanceof CompanionError && e.kind === 'unauthorized') || refusedAs(e, 'not_found')) {
+          text = 'Abgemeldet. Das Gerät war am Companion-Server schon ungültig; das Token in der App ist gelöscht.';
+        } else {
+          log('companion', `Abmelden fehlgeschlagen: ${kindOf(e)}`);
+          return bad(
+            `${problemText(e)} Nicht abgemeldet: das Token bleibt in der App. Ist der Server dauerhaft weg, entferne ihn unter „Erweitert“ nur in der App (das Gerät bleibt dann am Server gültig, bis du es von einem anderen Gerät aus widerrufst).`,
+          );
+        }
+      }
+      if (mine !== generation) return bad(CHANGED);
+      forget();
+      log('companion', 'Abgemeldet');
+      onChange();
+      return { ok: true, text };
+    },
+
+    async revokeDevice(id) {
+      const c = config();
+      const ports = opts.login;
+      if (!c || c.via !== 'steam' || !ports) return bad('Nicht per Steam angemeldet.');
+      const device = me?.value.devices.find((d) => d.id === id);
+      if (!device) return bad('Dieses Gerät steht nicht (mehr) in der Liste.');
+      if (device.current) return bad('Das ist dieses Gerät: dafür „Abmelden“.');
+      const mine = generation;
+      try {
+        await ports.account(c.address, c.token).revokeDevice(id);
+        if (mine !== generation) return bad(CHANGED);
+        log('companion', 'Anderes Gerät widerrufen');
+        return { ok: true, text: `Gerät „${device.name}“ am Companion-Server widerrufen.` };
+      } catch (e) {
+        if (mine !== generation) return bad(CHANGED);
+        if (refusedAs(e, 'not_found')) return bad('Das Gerät ist am Companion-Server nicht (mehr) aktiv.');
+        if (e instanceof CompanionError && e.kind === 'limited') {
+          return bad('Der Companion-Server nimmt gerade keine weiteren Änderungen an. Bitte kurz warten.');
+        }
+        return bad(problemText(e));
+      } finally {
+        if (mine === generation) {
+          lastMe = -Infinity;
+          void accountTick();
+        }
+      }
+    },
+
+    team(relayId, members) {
+      lastTeam = { relayId, members };
+      if (config()?.via === 'steam') void accountTick();
+    },
+
     stop() {
       stopped = true;
+      pending = undefined;
     },
   };
 }

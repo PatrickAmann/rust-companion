@@ -21,7 +21,13 @@ import { createAutoServer, type AutoServer } from './autoserver.js';
 import { createFights, type DesktopFights } from './fights.js';
 import { createBases, type ClipboardPort, type DesktopBases } from './bases.js';
 import type { CompanionApi } from './companion-api.js';
-import { createCompanion, trackerBridge, type DesktopCompanion, type TrackerBridge } from './companion.js';
+import {
+  createCompanion,
+  trackerBridge,
+  type CompanionLoginPorts,
+  type DesktopCompanion,
+  type TrackerBridge,
+} from './companion.js';
 import { createCameras, type CameraRecord, type DesktopCameras, type ThumbCache } from './cameras.js';
 import { createDeviceOwners } from './deviceowners.js';
 import { createDevices, type DesktopDevices } from './devices.js';
@@ -145,6 +151,8 @@ export function createDesktopCore(opts: {
   steamApi?: SteamWebApi;
   /** Companion-Server unter der Adresse des Nutzers (RCP-0051); ohne Angabe gibt es ihn nicht (kein Netz in Tests) */
   companionApi?: (address: string, token: string) => CompanionApi;
+  /** Anmeldung per Steam am Companion-Server und Team-Meldung (RCP-0052); ohne Angabe gibt es sie nicht */
+  companionLogin?: CompanionLoginPorts;
   /** Globale Hotkeys (RCP-0042); ohne Angabe gibt es keine */
   hotkeys?: HotkeyPort;
   /** Zwischenablage für Türcodes (RCP-0043); ohne Angabe lässt sich nichts kopieren */
@@ -220,6 +228,12 @@ export function createDesktopCore(opts: {
         log('app', `Team-Ereignisse fehlgeschlagen: ${String(e)}`);
       }
       stats.team(relayId, team);
+      // Team-Meldung an den Companion-Server (RCP-0052): nur SteamIDs und Namen, nur per Steam angemeldet
+      try {
+        companion.team(relayId, team);
+      } catch (e) {
+        log('app', `Companion-Server (Team) fehlgeschlagen: ${String(e)}`);
+      }
       try {
         automation.team(relayId, team);
       } catch (e) {
@@ -302,6 +316,12 @@ export function createDesktopCore(opts: {
     active: () => servers.active(),
     onEvent: (e) => activity.tracker(e),
     onChange,
+    login: opts.companionLogin,
+    self: () => {
+      const row = account();
+      return row ? { steamId: row.steamId, steamName: row.steamName } : undefined;
+    },
+    connected: () => link.connected(),
   });
   // Battlemetrics-Modul des Kerns ohne Chat (RCP-0041): eigene Quelle, unabhängig von der Rust+-Verbindung
   const tracker: DesktopTracker = createTracker({

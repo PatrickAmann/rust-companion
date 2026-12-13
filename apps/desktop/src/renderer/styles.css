@@ -2802,3 +2802,16 @@ nav button .navdot {
 .assignform .ttl {
   margin-bottom: 0;
 }
+/* RCP-0052: Companion-Server, „Erweitert“ und Nachfrage im Abschnitt */
+details.adv {
+  margin-top: 12px;
+}
+details.adv > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.panel.warnpanel.inset {
+  margin: 10px 0 4px;
+  padding: 10px 12px;
+}

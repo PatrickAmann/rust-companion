@@ -1,5 +1,5 @@
-// Zugang zur API des Companion-Servers (RCP-0051, Abschnitt D): nur die Endpunkte des Trackers, mit dem Geräte-Token
-// des Nutzers. Der Server ist aus Sicht der App fremd: jede Antwort wird streng geprüft (Typen, Längen, Anzahl), Texte
+// Zugang zur API des Companion-Servers (RCP-0051, Abschnitt D): die Endpunkte des Trackers mit dem Geräte-Token des
+// Nutzers; seit RCP-0052 dazu die Anmeldung per Steam (ohne Token), eigene Geräte und die Team-Meldung. Der Server ist aus Sicht der App fremd: jede Antwort wird streng geprüft (Typen, Längen, Anzahl), Texte
 // gehen durch `printable`. Das Token steht nur in der Kopfzeile `Authorization`; dieses Modul kennt kein Log und gibt
 // von Fehlern nur Art, Statuscode und die Fehlerkennung des Servers weiter, nie Adresse, Token oder Meldungen von
 // `fetch`. Keine Weiterleitungen (das Token ginge sonst an einen anderen Host), 10 s Frist, Antwort höchstens 1 MiB.
@@ -44,7 +44,8 @@ export type CompanionErrorKind =
 export class CompanionError extends Error {
   constructor(
     readonly kind: CompanionErrorKind,
-    readonly detail: { status?: number; code?: string; text?: string; retryMs?: number } = {},
+    /** `attemptsLeft`: Restversuche für den Beitrittscode (RCP-0052, nur bei `join_code`) */
+    readonly detail: { status?: number; code?: string; text?: string; retryMs?: number; attemptsLeft?: number } = {},
   ) {
     super(kind);
     this.name = 'CompanionError';
@@ -119,6 +120,82 @@ export interface CompanionChange {
   result: 'tracked' | 'already' | 'untracked' | 'regrouped';
   text: string;
   player: { id: string; name: string; group: string | null } | null;
+}
+
+/** SteamID64, wie der Server sie annimmt und liefert (RCP-0052) */
+export const STEAM_ID_RE = /^7656\d{13}$/;
+/** Höchstzahl der Mitglieder einer Team-Meldung (wie der Server) */
+export const TEAM_MEMBERS_MAX = 64;
+
+/** Eigenes Gerät am Server (`GET /api/v1/me`, RCP-0052) */
+export interface CompanionDevice {
+  id: number;
+  name: string;
+  createdAt: number;
+  lastUsed: number | null;
+  /** Das Gerät, mit dem die App fragt */
+  current: boolean;
+}
+
+export interface CompanionMe {
+  /** `null`: Token von der Kommandozeile (kein Steam-Account) */
+  steamId: string | null;
+  device: { id: number; name: string };
+  devices: CompanionDevice[];
+  teams: { server: string; reportedAt: number; ageMs: number; valid: boolean; members: number; teammates: number }[];
+  tracker: { allowed: boolean };
+}
+
+export interface CompanionTeammate {
+  steamId: string;
+  name: string;
+  lastSeen: number | null;
+  /** Der Rust+-Account des Servers selbst (Bot) */
+  bot: boolean;
+  leader: boolean;
+}
+
+/** Stand der eigenen Team-Meldung und die Teilnehmer mit Team-Beziehung (`GET`/`PUT /api/v1/team`) */
+export interface CompanionTeam {
+  server: string | null;
+  report: { at: number; ageMs: number; valid: boolean; members: number } | null;
+  validDays: number;
+  teammates: CompanionTeammate[];
+}
+
+/** Rumpf von `PUT /api/v1/team`: genau das und nichts sonst geht an den Server */
+export interface CompanionTeamReport {
+  server: { relay: string; name: string };
+  members: { steamId: string; name: string }[];
+  /** `null`: kein Leader (wird als `"0"` gesendet) */
+  leader: string | null;
+}
+
+/** Antwort auf `POST /api/v1/auth/token`; `token` ist ein Geheimnis */
+export interface CompanionIssued {
+  token: string;
+  steamId: string;
+  device: string;
+}
+
+/** Wege mit dem Geräte-Token eines per Steam angemeldeten Nutzers (RCP-0052) */
+export interface CompanionAccountApi {
+  me(): Promise<CompanionMe>;
+  revokeDevice(id: number): Promise<{ id: number; name: string }>;
+  reportTeam(report: CompanionTeamReport): Promise<CompanionTeam>;
+  team(relay: string): Promise<CompanionTeam>;
+}
+
+/** Wege ohne Token: gibt es die Anmeldung per Steam, Token einlösen (RCP-0052) */
+export interface CompanionPublicApi {
+  /** `steam: false`: der Server bietet keine Anmeldung per Steam an (401 wie jeder Pfad ohne Token) */
+  auth(): Promise<{ steam: boolean }>;
+  exchange(input: { state: string; verifier: string; device: string; joinCode?: string }): Promise<CompanionIssued>;
+}
+
+/** Adresse, unter der die Anmeldung per Steam beginnt (Schritt 1); `challenge` = base64url(sha256(verifier)) */
+export function steamStartUrl(address: string, challenge: string): string {
+  return `${address}/auth/steam/start?challenge=${encodeURIComponent(challenge)}`;
 }
 
 /** Was die App vom Companion-Server braucht; jede Methode wirft `CompanionError` */
@@ -320,11 +397,96 @@ export function parseChange(v: unknown): CompanionChange {
   return { result, text: str(o.text, TEXT_MAX), player };
 }
 
+const steamId = (v: unknown): string => (typeof v === 'string' && STEAM_ID_RE.test(v) ? v : invalid());
+const id = (v: unknown): number => int(v, 1, 2 ** 31);
+
+export function parseMe(v: unknown): CompanionMe {
+  const o = obj(v);
+  const device = obj(o.device);
+  const devices = array(o.devices, 100).map((d): CompanionDevice => {
+    const x = obj(d);
+    return {
+      id: id(x.id),
+      name: str(x.name, 32, true),
+      createdAt: time(x.createdAt),
+      lastUsed: timeOrNull(x.lastUsed),
+      current: bool(x.current),
+    };
+  });
+  if (new Set(devices.map((d) => d.id)).size !== devices.length) return invalid();
+  return {
+    steamId: o.steamId === null ? null : steamId(o.steamId),
+    device: { id: id(device.id), name: str(device.name, 32, true) },
+    devices,
+    teams: array(o.teams, 100).map((t) => {
+      const x = obj(t);
+      return {
+        server: str(x.server, NAME_MAX, true),
+        reportedAt: time(x.reportedAt),
+        ageMs: int(x.ageMs, 0, TIME_MAX),
+        valid: bool(x.valid),
+        members: int(x.members, 0, 1000),
+        teammates: int(x.teammates, 0, 100_000),
+      };
+    }),
+    tracker: { allowed: bool(obj(o.tracker).allowed) },
+  };
+}
+
+export function parseTeam(v: unknown): CompanionTeam {
+  const o = obj(v);
+  let report: CompanionTeam['report'] = null;
+  if (o.report !== null) {
+    const r = obj(o.report);
+    report = {
+      at: time(r.at),
+      ageMs: int(r.ageMs, 0, TIME_MAX),
+      valid: bool(r.valid),
+      members: int(r.members, 0, 1000),
+    };
+  }
+  const teammates = array(o.teammates, 1000).map((t): CompanionTeammate => {
+    const x = obj(t);
+    return {
+      steamId: steamId(x.steamId),
+      name: str(x.name, 64, true),
+      lastSeen: timeOrNull(x.lastSeen),
+      bot: bool(x.bot),
+      leader: bool(x.leader),
+    };
+  });
+  if (new Set(teammates.map((t) => t.steamId)).size !== teammates.length) return invalid();
+  return {
+    server: strOrNull(o.server, NAME_MAX),
+    report,
+    validDays: int(o.validDays, 1, 3650),
+    teammates,
+  };
+}
+
+export function parseIssued(v: unknown): CompanionIssued {
+  const o = obj(v);
+  const token = typeof o.token === 'string' && COMPANION_TOKEN_RE.test(o.token) ? o.token : invalid();
+  return { token, steamId: steamId(o.steamId), device: str(o.device, 32) };
+}
+
+export function parseAuth(v: unknown): { steam: boolean } {
+  const o = obj(v);
+  if (o.name !== 'rust-companion') return invalid();
+  const api = int(o.api, 0, 1000);
+  if (api !== COMPANION_API) throw new CompanionError('incompatible', { code: String(api) });
+  const login = o.login === undefined ? undefined : obj(o.login);
+  return { steam: login !== undefined && bool(login.steam) };
+}
+
 /** Fehlerkennung und Text eines abgelehnten Aufrufs; anderes gilt als unlesbar */
-function parseRefusal(v: unknown): { code: string; text: string } {
+function parseRefusal(v: unknown): { code: string; text: string; attemptsLeft?: number } {
   const o = obj(v);
   const code = typeof o.error === 'string' && /^[a-z_]{1,40}$/.test(o.error) ? o.error : invalid();
-  return { code, text: str(o.text, TEXT_MAX, true) };
+  const left = o.attemptsLeft;
+  const attemptsLeft =
+    typeof left === 'number' && Number.isInteger(left) && left >= 0 && left <= 100 ? { attemptsLeft: left } : {};
+  return { code, text: str(o.text, TEXT_MAX, true), ...attemptsLeft };
 }
 
 // --- Abruf ---
@@ -351,23 +513,27 @@ async function readLimited(res: Response): Promise<string | null> {
 }
 
 /**
- * Zugang zum Server unter `address` (geprüft mit `parseCompanionAddress`) mit diesem Geräte-Token. Ein Token anderer
- * Form oder eine ungeprüfte Adresse gehen nicht hinaus.
+ * Anfragen an den Server unter `address`; mit `token` in der Kopfzeile `Authorization`, mit `null` ohne (Anmeldung).
+ * Eine ungeprüfte Adresse oder ein Token anderer Form gehen nicht hinaus.
  */
-export function companionApi(address: string, token: string, fetchImpl: typeof fetch = fetch): CompanionApi {
+function requester(
+  address: string,
+  token: string | null,
+  fetchImpl: typeof fetch,
+): (method: string, path: string, body?: unknown) => Promise<unknown> {
   const checked = parseCompanionAddress(address);
-  const usable = checked.ok && checked.address === address && COMPANION_TOKEN_RE.test(token);
+  const usable = checked.ok && checked.address === address && (token === null || COMPANION_TOKEN_RE.test(token));
 
-  async function call(method: string, path: string, body?: unknown): Promise<unknown> {
+  return async function call(method: string, path: string, body?: unknown): Promise<unknown> {
     if (!usable) throw new CompanionError('invalid', { code: 'Form' });
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), method === 'GET' ? TIMEOUT_MS : WRITE_TIMEOUT_MS);
     try {
       const headers: Record<string, string> = {
         Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
         'User-Agent': 'rust-companion-desktop',
       };
+      if (token !== null) headers.Authorization = `Bearer ${token}`;
       if (body !== undefined) headers['Content-Type'] = 'application/json';
       let res: Response;
       try {
@@ -424,7 +590,20 @@ export function companionApi(address: string, token: string, fetchImpl: typeof f
     } finally {
       clearTimeout(timer);
     }
-  }
+  };
+}
+
+/**
+ * Zugang zum Server unter `address` (geprüft mit `parseCompanionAddress`) mit diesem Geräte-Token. Ein Token anderer
+ * Form oder eine ungeprüfte Adresse gehen nicht hinaus. Dazu die Wege eines per Steam angemeldeten Nutzers (RCP-0052).
+ */
+export function companionApi(
+  address: string,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): CompanionApi & CompanionAccountApi {
+  // ein leeres Token gilt nie (sonst fragte die App ohne Token)
+  const call = requester(address, token || 'x', fetchImpl);
 
   const player = (id: string): string => (BM_ID_RE.test(id) ? id : invalid());
 
@@ -439,5 +618,48 @@ export function companionApi(address: string, token: string, fetchImpl: typeof f
     untrack: async (playerId) => parseChange(await call('DELETE', `/api/v1/tracker/${player(playerId)}`)),
     regroup: async (playerId, group) =>
       parseChange(await call('PATCH', `/api/v1/tracker/${player(playerId)}`, { group })),
+    me: async () => parseMe(await call('GET', '/api/v1/me')),
+    async revokeDevice(deviceId) {
+      if (!Number.isInteger(deviceId) || deviceId < 1) return invalid();
+      const o = obj(await call('DELETE', `/api/v1/me/devices/${deviceId}`));
+      const d = obj(o.device);
+      if (o.result !== 'revoked') return invalid();
+      return { id: id(d.id), name: str(d.name, 32, true) };
+    },
+    async reportTeam(report) {
+      // genau diese Felder; was der Aufrufer sonst mitgibt, geht nicht hinaus
+      const body = {
+        server: { relay: report.server.relay, name: report.server.name },
+        members: report.members.map((m) => ({ steamId: m.steamId, name: m.name })),
+        leader: report.leader ?? '0',
+      };
+      return parseTeam(await call('PUT', '/api/v1/team', body));
+    },
+    team: async (relay) => parseTeam(await call('GET', `/api/v1/team?relay=${encodeURIComponent(relay)}`)),
+  };
+}
+
+/** Wege ohne Token am Server unter `address` (RCP-0052): Anmeldung per Steam anbieten?, Token einlösen */
+export function companionPublicApi(address: string, fetchImpl: typeof fetch = fetch): CompanionPublicApi {
+  const call = requester(address, null, fetchImpl);
+  return {
+    async auth() {
+      try {
+        return parseAuth(await call('GET', '/api/v1/auth'));
+      } catch (e) {
+        // ohne Anmeldung antwortet der Server wie auf jeden Pfad ohne Token
+        if (e instanceof CompanionError && e.kind === 'unauthorized') return { steam: false };
+        throw e;
+      }
+    },
+    exchange: async (input) =>
+      parseIssued(
+        await call('POST', '/api/v1/auth/token', {
+          state: input.state,
+          verifier: input.verifier,
+          device: input.device,
+          ...(input.joinCode ? { joinCode: input.joinCode } : {}),
+        }),
+      ),
   };
 }

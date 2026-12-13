@@ -1,9 +1,18 @@
 // Probe-Daten statt Facepunch, Google und Relay: für den Rauchtest und zum Entwickeln der Oberfläche ohne Steam.
 // Der Hauptprozess nutzt sie nur ungepackt und nur mit RC_DESKTOP_FAKE=1.
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { BattlemetricsError, type Battlemetrics } from '@rust-companion/core/battlemetrics/ports.js';
-import { CompanionError, type CompanionApi, type CompanionList } from './companion-api.js';
+import {
+  CompanionError,
+  type CompanionAccountApi,
+  type CompanionApi,
+  type CompanionList,
+  type CompanionTeam,
+  type CompanionTeamReport,
+} from './companion-api.js';
+import type { CompanionLoginPorts } from './companion.js';
 import type { SteamNames } from './steamname.js';
 import type { SteamWebApi } from './steamweb.js';
 import {
@@ -138,6 +147,8 @@ export interface FakePorts {
   steamApi: SteamWebApi;
   /** Unechter Companion-Server (RCP-0051): im Speicher, kein Port; Adresse `FAKE_COMPANION.address` */
   companion: (address: string, token: string) => CompanionApi;
+  /** Anmeldung am unechten Companion-Server (RCP-0052): ohne Fenster und ohne Steam */
+  companionLogin: CompanionLoginPorts;
   /** Auslöser für Probe-Ereignisse (Rauchtest, Entwicklung) */
   probe: {
     /** Alarm-Push des Probe-Servers; `false`, solange niemand zuhört */
@@ -170,10 +181,16 @@ export interface FakePorts {
     steamApiRequests(): number;
     /** Schaltet das Limit (HTTP 429) der unechten Community-Seite oder Web API an; `null`: beide aus */
     steamLimit(which: 'community' | 'api' | null): boolean;
-    /** Unechter Companion-Server: erreichbar (`ok`), nicht erreichbar (`down`) oder Token abgelehnt (`rejected`) */
+    /**
+     * Unechter Companion-Server: erreichbar (`ok`), nicht erreichbar (`down`) oder Token abgelehnt (`rejected`);
+     * RCP-0052: Anmeldung per Steam an/aus (`steam`/`noSteam`), wer sich anmeldet (`self`/`other`), Dresh meldet
+     * dich nicht mehr bzw. wieder als Teammitglied (`kicked`/`team`). `false` bei unbekanntem Wert.
+     */
     companion(mode: FakeCompanionMode): boolean;
     /** Zahl der Anfragen an den unechten Companion-Server */
     companionRequests(): number;
+    /** Rümpfe der Team-Meldungen an den unechten Companion-Server (RCP-0052), älteste zuerst */
+    companionReports(): CompanionTeamReport[];
   };
   stop(): void;
 }
@@ -613,6 +630,7 @@ export async function createFakePorts(
   const probe: FakePorts['probe'] = {
     companion: (mode) => companion.mode(mode),
     companionRequests: () => companion.requests(),
+    companionReports: () => companion.reports(),
     releaseRequests: () => releaseRequests,
     bm: () => bm.toggle(),
     bmRequests: () => bm.requests(),
@@ -683,6 +701,7 @@ export async function createFakePorts(
     steamNames: steam.names,
     steamApi: steamApi.api,
     companion: companion.api,
+    companionLogin: companion.login,
     probe,
     stop: () => server.close(),
   };
@@ -1030,21 +1049,75 @@ export const FAKE_COMPANION = {
   device: 'probe-laptop',
   version: '0.6.0',
   bm: { id: '9000001', name: 'Probe-Server | Solo/Duo | Monthly [EU]' },
+  /** Beitrittscode der Anmeldung per Steam (RCP-0052) */
+  joinCode: 'probe-beitritt-2026',
+  /** Rust+-Account des Servers (Bot): Dresh aus dem Probe-Team, auf dem Probe-Server; meldet sich auch selbst an */
+  bot: '76561190000000002',
+  botName: 'Dresh <b>Fumble</b>',
+  relay: 'probe-relay-1',
+  /** Ein anderer Steam-Account als der in der App gekoppelte (`probe('companion', 'other')`) */
+  other: '76561190000000077',
 };
-export type FakeCompanionMode = 'ok' | 'down' | 'rejected';
+const FAKE_COMPANION_MODES = ['ok', 'down', 'rejected', 'steam', 'noSteam', 'self', 'other', 'kicked', 'team'] as const;
+export type FakeCompanionMode = (typeof FAKE_COMPANION_MODES)[number];
+/** Mitglieder des Probe-Teams (wie `teamInfo` in `createFakePorts`); so meldet der Bot sein Team */
+const FAKE_TEAM = [FAKE_STEAM_ID, '76561190000000002', '76561190000000003'];
 
 /**
  * Companion-Server im Speicher: Trackerliste in zwei Gruppen, Verlauf aus `fakeObserved`, Tracken nach BM-ID oder
  * Namen mit denselben Antworten wie der echte Server (nicht gefunden, mehrdeutig, schon getrackt).
  */
 export function createFakeCompanion(now: () => number = Date.now): {
-  api: (address: string, token: string) => CompanionApi;
+  api: (address: string, token: string) => CompanionApi & CompanionAccountApi;
+  login: CompanionLoginPorts;
   mode(mode: FakeCompanionMode): boolean;
   requests(): number;
+  reports(): CompanionTeamReport[];
 } {
   const t0 = now();
-  let mode: FakeCompanionMode = 'ok';
+  let mode: 'ok' | 'down' | 'rejected' = 'ok';
   let requests = 0;
+  // --- Anmeldung per Steam und Team (RCP-0052) ---
+  let steamLogin = true;
+  let loginAs = FAKE_STEAM_ID;
+  let kicked = false;
+  const flows = new Map<string, { challenge: string; steamId: string; wrong: number }>();
+  type Device = { id: number; name: string; createdAt: number; lastUsed: number | null; revoked: boolean };
+  const users = new Map<string, { devices: Device[] }>();
+  /** Geräte-Token der Steam-Nutzer: Token → SteamID und Gerät */
+  const sessions = new Map<string, { steamId: string; device: Device }>();
+  const teamReports = new Map<
+    string,
+    Map<string, { at: number; name: string; members: Set<string>; leader: string }>
+  >();
+  const sent: CompanionTeamReport[] = [];
+  let nextDevice = 2;
+  /** Teilnehmer mit Team-Beziehung: nur der Bot (Dresh), solange beide sich gegenseitig melden */
+  const teammates = (steamId: string, relay: string) => {
+    const mine = teamReports.get(steamId)?.get(relay);
+    const botHas = !kicked && FAKE_TEAM.includes(steamId) && steamId !== FAKE_COMPANION.bot;
+    if (relay !== FAKE_COMPANION.relay || !mine || !mine.members.has(FAKE_COMPANION.bot) || !botHas) return [];
+    return [
+      {
+        steamId: FAKE_COMPANION.bot,
+        name: FAKE_COMPANION.botName,
+        lastSeen: now() - 15_000,
+        bot: true,
+        leader: mine.leader === FAKE_COMPANION.bot,
+      },
+    ];
+  };
+  const teamView = (steamId: string, relay: string): CompanionTeam => {
+    const mine = teamReports.get(steamId)?.get(relay);
+    return {
+      server: mine?.name ?? null,
+      report: mine
+        ? { at: mine.at, ageMs: Math.max(0, now() - mine.at), valid: true, members: mine.members.size }
+        : null,
+      validDays: 30,
+      teammates: teammates(steamId, relay),
+    };
+  };
   const known = [
     ...FAKE_BM_PLAYERS.map((p) => ({ id: p.id, name: p.name, minutes: p.minutes, online: true })),
     ...[FAKE_BM_GUEST, FAKE_BM_OFFLINE, FAKE_BM_NAMESAKE].map((p) => ({ ...p, minutes: null, online: false })),
@@ -1098,94 +1171,253 @@ export function createFakeCompanion(now: () => number = Date.now): {
       truncated: false,
     };
   };
-  return {
-    api(address, token) {
-      const check = () => {
-        requests++;
-        if (mode === 'down' || address !== FAKE_COMPANION.address) throw new CompanionError('unreachable');
-        if (mode === 'rejected' || !token.startsWith('rc_probe')) {
-          throw new CompanionError('unauthorized', { status: 401 });
+  const reachable = (address: string) => {
+    requests++;
+    if (mode === 'down' || address !== FAKE_COMPANION.address) throw new CompanionError('unreachable');
+  };
+  const refused = (status: number, code: string, text: string, more: { attemptsLeft?: number } = {}) =>
+    new CompanionError('refused', { status, code, text, ...more });
+  const api = (address: string, token: string): CompanionApi & CompanionAccountApi => {
+    const check = () => {
+      reachable(address);
+      const session = sessions.get(token);
+      if (mode === 'rejected' || !token.startsWith('rc_probe') || session?.device.revoked) {
+        throw new CompanionError('unauthorized', { status: 401 });
+      }
+      if (session) session.device.lastUsed = now();
+    };
+    /** Trackerliste: Steam-Nutzer nur mit Team-Beziehung zum Bot auf dessen aktivem Server */
+    const access = () => {
+      check();
+      const session = sessions.get(token);
+      if (
+        session &&
+        session.steamId !== FAKE_COMPANION.bot &&
+        teammates(session.steamId, FAKE_COMPANION.relay).length === 0
+      ) {
+        throw refused(
+          403,
+          'no_team',
+          'Kein gemeinsames Team mit dem Rust+-Account des Servers auf dessen aktivem Rust-Server',
+        );
+      }
+    };
+    const user = () => {
+      check();
+      const session = sessions.get(token);
+      if (!session) throw refused(403, 'no_user', 'Token von der Kommandozeile gehört keinem Steam-Account');
+      return session;
+    };
+    return {
+      async me() {
+        const { steamId, device } = user();
+        const reports = [...(teamReports.get(steamId)?.entries() ?? [])];
+        return {
+          steamId,
+          device: { id: device.id, name: device.name },
+          devices: (users.get(steamId)?.devices ?? [])
+            .filter((d) => !d.revoked)
+            .map((d) => ({
+              id: d.id,
+              name: d.name,
+              createdAt: d.createdAt,
+              lastUsed: d.lastUsed,
+              current: d === device,
+            })),
+          teams: reports.map(([relay, r]) => ({
+            server: r.name,
+            reportedAt: r.at,
+            ageMs: Math.max(0, now() - r.at),
+            valid: true,
+            members: r.members.size,
+            teammates: teammates(steamId, relay).length,
+          })),
+          tracker: { allowed: steamId === FAKE_COMPANION.bot || teammates(steamId, FAKE_COMPANION.relay).length > 0 },
+        };
+      },
+      async revokeDevice(id) {
+        const { steamId } = user();
+        const d = users.get(steamId)?.devices.find((x) => x.id === id && !x.revoked);
+        if (!d) throw refused(404, 'not_found', 'kein eigenes, aktives Gerät mit dieser Nummer');
+        d.revoked = true;
+        return { id: d.id, name: d.name };
+      },
+      async reportTeam(body) {
+        const { steamId } = user();
+        sent.push(JSON.parse(JSON.stringify(body)) as CompanionTeamReport);
+        if (!body.members.some((m) => m.steamId === steamId)) {
+          throw refused(
+            422,
+            'wrong_account',
+            'Deine SteamID steht nicht in der Meldung: in der App ist ein anderer Steam-Account gekoppelt als angemeldet',
+          );
         }
-      };
-      return {
-        async info() {
-          check();
-          return {
-            version: FAKE_COMPANION.version,
-            api: 1,
-            device: FAKE_COMPANION.device,
-            piscord: true,
-            server: FAKE_SERVER,
-            battlemetrics: { enabled: true, server: FAKE_COMPANION.bm },
-            missing: [],
-          };
+        const relays = teamReports.get(steamId) ?? new Map();
+        relays.set(body.server.relay, {
+          at: now(),
+          name: body.server.name,
+          members: new Set(body.members.map((m) => m.steamId)),
+          leader: body.leader ?? '0',
+        });
+        teamReports.set(steamId, relays);
+        return teamView(steamId, body.server.relay);
+      },
+      async team(relay) {
+        const { steamId } = user();
+        return teamView(steamId, relay);
+      },
+      async info() {
+        check();
+        return {
+          version: FAKE_COMPANION.version,
+          api: 1,
+          device: sessions.get(token)?.device.name ?? FAKE_COMPANION.device,
+          piscord: true,
+          server: FAKE_SERVER,
+          battlemetrics: { enabled: true, server: FAKE_COMPANION.bm },
+          missing: [],
+        };
+      },
+      async tracker() {
+        access();
+        return list();
+      },
+      async history(id) {
+        access();
+        const p = known.find((k) => k.id === id);
+        if (!p || !rows.some((r) => r.id === id))
+          throw new CompanionError('refused', { status: 404, code: 'not_found' });
+        return {
+          id,
+          name: p.name,
+          from: now() - 90 * DAY_MS,
+          keepDays: 90,
+          gapMs: 300_000,
+          battlemetrics: FAKE_COMPANION.bm,
+          reason: null,
+          sections: fakeObserved(now()),
+          truncated: false,
+        };
+      },
+      async track(ref, group) {
+        access();
+        const wanted = ref.trim().toLowerCase();
+        let p = /^\d+$/.test(wanted)
+          ? known.find((k) => k.id === wanted)
+          : known.find((k) => k.name.toLowerCase() === wanted);
+        if (!p && !/^\d+$/.test(wanted)) {
+          const partial = known.filter((k) => k.name.toLowerCase().includes(wanted));
+          if (partial.length > 1) {
+            throw refuse('ambiguous', `mehrdeutig: ${partial.map((k, i) => `${i + 1}. ${k.name}`).join(', ')}`);
+          }
+          p = partial[0];
+        }
+        if (!p) throw new CompanionError('refused', { status: 404, code: 'not_found', text: 'nicht gefunden' });
+        const name = groupName(group);
+        if (rows.some((r) => r.id === p.id && r.group === name)) {
+          return { result: 'already', text: `schon getrackt: ${p.name} (${name})`, player: player(p, name) };
+        }
+        rows.push({ id: p.id, group: name });
+        return { result: 'tracked', text: `getrackt: ${p.name} (Gruppe ${name})`, player: player(p, name) };
+      },
+      async untrack(id) {
+        access();
+        const p = known.find((k) => k.id === id);
+        if (!p || !rows.some((r) => r.id === id))
+          throw new CompanionError('refused', { status: 404, code: 'not_found' });
+        for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.id === id) rows.splice(i, 1);
+        return { result: 'untracked', text: `nicht mehr getrackt: ${p.name}`, player: player(p, null) };
+      },
+      async regroup(id, group) {
+        access();
+        const p = known.find((k) => k.id === id);
+        const at = rows.findIndex((r) => r.id === id);
+        if (!p || at < 0) throw new CompanionError('refused', { status: 404, code: 'not_found' });
+        const name = groupName(group);
+        for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.id === id) rows.splice(i, 1);
+        rows.splice(Math.min(at, rows.length), 0, { id, group: name });
+        return { result: 'regrouped', text: `Gruppe von ${p.name}: ${name}`, player: player(p, name) };
+      },
+    };
+  };
+  return {
+    api,
+    login: {
+      public: (address) => ({
+        async auth() {
+          reachable(address);
+          return { steam: steamLogin };
         },
-        async tracker() {
-          check();
-          return list();
-        },
-        async history(id) {
-          check();
-          const p = known.find((k) => k.id === id);
-          if (!p || !rows.some((r) => r.id === id))
-            throw new CompanionError('refused', { status: 404, code: 'not_found' });
-          return {
-            id,
-            name: p.name,
-            from: now() - 90 * DAY_MS,
-            keepDays: 90,
-            gapMs: 300_000,
-            battlemetrics: FAKE_COMPANION.bm,
-            reason: null,
-            sections: fakeObserved(now()),
-            truncated: false,
-          };
-        },
-        async track(ref, group) {
-          check();
-          const wanted = ref.trim().toLowerCase();
-          let p = /^\d+$/.test(wanted)
-            ? known.find((k) => k.id === wanted)
-            : known.find((k) => k.name.toLowerCase() === wanted);
-          if (!p && !/^\d+$/.test(wanted)) {
-            const partial = known.filter((k) => k.name.toLowerCase().includes(wanted));
-            if (partial.length > 1) {
-              throw refuse('ambiguous', `mehrdeutig: ${partial.map((k, i) => `${i + 1}. ${k.name}`).join(', ')}`);
+        async exchange({ state, verifier, device, joinCode }) {
+          reachable(address);
+          if (!steamLogin) throw new CompanionError('unauthorized', { status: 401 });
+          const flow = flows.get(state);
+          const failed = refused(403, 'login_failed', 'Anmeldung ungültig oder abgelaufen; bitte neu anmelden');
+          if (!flow) throw failed;
+          if (createHash('sha256').update(verifier, 'utf8').digest('base64url') !== flow.challenge) {
+            flows.delete(state);
+            throw failed;
+          }
+          if (!users.has(flow.steamId)) {
+            if (!joinCode) {
+              throw refused(403, 'join_code', 'Beitrittscode nötig (nur bei der ersten Anmeldung)', {
+                attemptsLeft: 3 - flow.wrong,
+              });
             }
-            p = partial[0];
+            if (joinCode !== FAKE_COMPANION.joinCode) {
+              flow.wrong += 1;
+              const left = 3 - flow.wrong;
+              if (left <= 0) flows.delete(state);
+              throw refused(
+                403,
+                'join_code',
+                left > 0 ? 'Beitrittscode falsch' : 'Beitrittscode falsch; bitte neu anmelden',
+                {
+                  attemptsLeft: Math.max(0, left),
+                },
+              );
+            }
+            // zugelassen; ein zweites Gerät („Laptop“) gibt es schon, damit „Widerrufen“ etwas zu tun hat
+            users.set(flow.steamId, {
+              devices: [
+                { id: 1, name: 'Laptop', createdAt: now() - 3 * DAY_MS, lastUsed: now() - DAY_MS, revoked: false },
+              ],
+            });
           }
-          if (!p) throw new CompanionError('refused', { status: 404, code: 'not_found', text: 'nicht gefunden' });
-          const name = groupName(group);
-          if (rows.some((r) => r.id === p.id && r.group === name)) {
-            return { result: 'already', text: `schon getrackt: ${p.name} (${name})`, player: player(p, name) };
-          }
-          rows.push({ id: p.id, group: name });
-          return { result: 'tracked', text: `getrackt: ${p.name} (Gruppe ${name})`, player: player(p, name) };
+          flows.delete(state);
+          const d: Device = {
+            id: nextDevice++,
+            name: device.slice(0, 32),
+            createdAt: now(),
+            lastUsed: null,
+            revoked: false,
+          };
+          users.get(flow.steamId)!.devices.push(d);
+          const token = `rc_probe-steam-${d.id}-${randomBytes(12).toString('hex')}`;
+          sessions.set(token, { steamId: flow.steamId, device: d });
+          return { token, steamId: flow.steamId, device: d.name };
         },
-        async untrack(id) {
-          check();
-          const p = known.find((k) => k.id === id);
-          if (!p || !rows.some((r) => r.id === id))
-            throw new CompanionError('refused', { status: 404, code: 'not_found' });
-          for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.id === id) rows.splice(i, 1);
-          return { result: 'untracked', text: `nicht mehr getrackt: ${p.name}`, player: player(p, null) };
-        },
-        async regroup(id, group) {
-          check();
-          const p = known.find((k) => k.id === id);
-          const at = rows.findIndex((r) => r.id === id);
-          if (!p || at < 0) throw new CompanionError('refused', { status: 404, code: 'not_found' });
-          const name = groupName(group);
-          for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.id === id) rows.splice(i, 1);
-          rows.splice(Math.min(at, rows.length), 0, { id, group: name });
-          return { result: 'regrouped', text: `Gruppe von ${p.name}: ${name}`, player: player(p, name) };
-        },
-      };
+      }),
+      account: api,
+      async window(address, startUrl) {
+        // statt Steam: die „Anmeldung“ gelingt sofort für den gewählten Account (`probe('companion', 'self'|'other')`)
+        if (address !== FAKE_COMPANION.address) return null;
+        const challenge = new URL(startUrl).searchParams.get('challenge') ?? '';
+        const state = randomBytes(32).toString('base64url');
+        flows.set(state, { challenge, steamId: loginAs, wrong: 0 });
+        await new Promise((r) => setTimeout(r, 50));
+        return state;
+      },
     },
     mode(next) {
-      mode = next;
+      if (!(FAKE_COMPANION_MODES as readonly string[]).includes(next)) return false;
+      if (next === 'ok' || next === 'down' || next === 'rejected') mode = next;
+      if (next === 'steam' || next === 'noSteam') steamLogin = next === 'steam';
+      if (next === 'self' || next === 'other') loginAs = next === 'self' ? FAKE_STEAM_ID : FAKE_COMPANION.other;
+      if (next === 'kicked' || next === 'team') kicked = next === 'kicked';
       return true;
     },
     requests: () => requests,
+    reports: () => sent.map((r) => JSON.parse(JSON.stringify(r)) as CompanionTeamReport),
   };
 }

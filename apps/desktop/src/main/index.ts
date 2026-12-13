@@ -27,7 +27,8 @@ import { registerBridge } from './bridge.js';
 import { createCameraRecorder } from './camera-record.js';
 import { fileThumbCache } from './cameras.js';
 import { createDesktopCore, type DesktopCore } from './core.js';
-import { companionApi } from './companion-api.js';
+import { companionApi, companionPublicApi } from './companion-api.js';
+import { captureCompanionLogin } from './companion-login.js';
 import { createFakePorts, createFakeRustLog, fakeObserved } from './fake.js';
 import { memoryHotkeys, type HotkeyPort } from './hotkeys.js';
 import { captureLogin } from './login.js';
@@ -501,6 +502,18 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
     steamApi: 'steamApi' in ports ? ports.steamApi : steamWebApi(),
     // Companion-Server (RCP-0051): nur die Adresse, die der Nutzer einträgt; im Probe-Modus im Speicher, ohne Netz
     companionApi: 'companion' in ports ? ports.companion : (address, token) => companionApi(address, token),
+    // Anmeldung per Steam (RCP-0052): eigenes Fenster nur hier; im Probe-Modus gestellt (ohne Fenster, ohne Netz)
+    companionLogin:
+      'companionLogin' in ports
+        ? ports.companionLogin
+        : {
+            public: (address) => companionPublicApi(address),
+            account: (address, token) => companionApi(address, token),
+            window: (address, startUrl) =>
+              mainWindow && !mainWindow.isDestroyed()
+                ? captureCompanionLogin({ parent: mainWindow, address, startUrl })
+                : Promise.resolve(null),
+          },
   });
   core = desktop;
   const area = (d: Electron.Display): Bounds => ({ ...d.workArea });
@@ -610,10 +623,11 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
             // Steam (RCP-0047): Limit der Community-Seite (`community`) oder der Web API (`api`) an- und abschalten
             if (name === 'steamLimit') return ports.probe.steamLimit(arg === 'community' || arg === 'api' ? arg : null);
             // Companion-Server (RCP-0051): erreichbar, nicht erreichbar, Token abgelehnt; danach sofort ein Abruf
+            // RCP-0052: `steam`/`noSteam` (Anmeldung angeboten?), `self`/`other` (wer sich bei „Steam“ anmeldet),
+            // `kicked`/`team` (Dresh meldet dich nicht mehr/wieder als Teammitglied)
             if (name === 'companion') {
-              if (arg !== 'ok' && arg !== 'down' && arg !== 'rejected') return false;
-              ports.probe.companion(arg);
-              return desktop.companion.tick(true).then(() => true);
+              if (typeof arg !== 'string' || !ports.probe.companion(arg as never)) return false;
+              return desktop.companion.check().then(() => true);
             }
             // Hotkey gedrückt (RCP-0042): `false`, wenn die Kombination nicht angemeldet ist
             if (name === 'hotkey') return typeof arg === 'string' && !!probeHotkeys?.press(arg.slice(0, 40));
@@ -632,6 +646,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
                 steamRequests: ports.probe.steamRequests(),
                 steamApiRequests: ports.probe.steamApiRequests(),
                 companionRequests: ports.probe.companionRequests(),
+                companionReports: ports.probe.companionReports(),
               };
             }
             return null;
