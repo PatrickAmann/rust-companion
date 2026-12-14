@@ -206,9 +206,11 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await text('[data-testid=pair-hint]')).toContain('Server koppeln');
 
       // RCP-0030: Übersicht mit Live-Daten der Probe (Status, Team, Geräte)
-      // ein Klick auf die Server-Kachel öffnet die Übersicht dieses Servers
+      // ein Klick auf die Server-Kachel öffnet die Karte dieses Servers (RCP-0064), die Übersicht liegt im Dock
       await cdp.eval('document.querySelector("[data-testid=server]").click()');
-      await cdp.waitFor('!!document.querySelector("[data-testid=view-overview]")', 'Übersicht nach Klick auf Server');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-map]")', 'Karte nach Klick auf Server');
+      await cdp.eval('document.querySelector("nav button[data-view=overview]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-overview]")', 'Übersicht');
       await cdp.waitFor('document.querySelectorAll("[data-testid=member]").length === 3', 'Team in der Übersicht');
       // geladen: keine Platzhalter mehr
       expect(await cdp.eval('document.querySelectorAll("[data-testid=skeleton]").length')).toBe(0);
@@ -3110,7 +3112,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(seen.some((m) => m.cells > 0)).toBe(true);
       for (const m of seen) {
         expect(m.nodes, JSON.stringify(m)).toBeLessThan(700);
-        expect(m.cells, JSON.stringify(m)).toBeLessThan(400);
+        // RCP-0064: das Kartenfeld füllt die ganze Bühne (rund 1280 × 690 statt 790 × 650), im Ausschnitt liegen mehr Zellen
+        expect(m.cells, JSON.stringify(m)).toBeLessThan(600);
         // die SVG-Ebene deckt nur den sichtbaren Ausschnitt plus Rand, nie das ganze skalierte Bild
         expect(m.svg, JSON.stringify(m)).toBeLessThan(2400);
       }
@@ -3646,13 +3649,20 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
       const nav = (view: string) => click(`nav button[data-view=${view}]`);
 
-      // die elf Bereiche stehen im Dock
-      expect(await count('footer.dock nav button[data-view]')).toBe(11);
+      // zehn Bereiche unter der Titelleiste, „Einstellungen“ und die Version in der Fußleiste
+      expect(await count('.topnav button[data-view]')).toBe(10);
+      expect(await count('footer.dock .footbar nav button[data-view=settings]')).toBe(1);
+      expect(await count('footer.dock .footbar [data-testid=version]')).toBe(1);
+      const navBox = await cdp.eval<number>('document.querySelector(".topnav").getBoundingClientRect().top');
+      const stageBox = await cdp.eval<number>('document.querySelector(".app").getBoundingClientRect().top');
+      expect(navBox).toBeLessThan(stageBox);
 
       // Statusleiste: Kennzahlen des aktiven Servers
       await cdp.waitFor('!!document.querySelector("[data-testid=status-strip]")', 'Statusleiste');
       const strip = (await text('[data-testid=status-strip]')).toLowerCase();
-      for (const label of ['spieler', 'warteschlange', 'karte']) expect(strip).toContain(label);
+      for (const label of ['spieler', 'warteschlange', 'upkeep']) expect(strip).toContain(label);
+      // die Kartengröße steht dort nicht mehr
+      expect(strip).not.toContain('karte');
 
       // „Server“ und „Übersicht“ ohne Lage-Spalte, „Geräte & Kameras“ mit
       await nav('servers');
@@ -3686,6 +3696,59 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await shots(cdp, 'leitstand-tracker');
       await nav('overview');
       await shots(cdp, 'leitstand-uebersicht');
+    },
+    120_000,
+  );
+
+  it.skipIf(!!packagedApp)(
+    '[RCP-0064] Karte als Bühne: füllt den Raum unter der Statusleiste, Felder schweben, Bild hinter den Ansichten',
+    async () => {
+      const { cdp } = await paired(tmp());
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const rect = (sel: string) =>
+        cdp.eval<{ x: number; y: number; w: number; h: number }>(
+          `(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`,
+        );
+
+      // vor dem ersten Öffnen der Karte gibt es kein Bild hinter den Feldern, und nichts fragt danach
+      await click('nav button[data-view=devices]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-devices]")', 'Geräte');
+      expect(await count('[data-testid=stage-image]')).toBe(0);
+
+      // ein Klick auf den Server öffnet die Karte
+      await click('nav button[data-view=servers]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=server]")', 'Server');
+      await click('[data-testid=server]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=map-box]:not(.empty) img")', 'Karte mit Bild');
+      await cdp.waitFor('Number(document.querySelector("[data-testid=map-box]").dataset.zoom) > 0', 'Ausschnitt');
+
+      // die Karte füllt die Bühne: so breit und hoch wie der Raum zwischen Statusleiste und Dock
+      const stage = await rect('.app');
+      const box = await rect('[data-testid=map-box]');
+      expect(Math.abs(box.w - stage.w)).toBeLessThan(2);
+      expect(Math.abs(box.h - stage.h)).toBeLessThan(2);
+      // Lage links und Ebenen rechts schweben darüber
+      const lage = await rect('[data-testid=lage]');
+      expect(lage.x).toBeLessThan(2);
+      expect(lage.x + lage.w).toBeLessThan(300);
+      const side = await rect('.mapside');
+      expect(stage.w - side.x).toBeLessThan(300);
+      // „ganze Karte“ liegt zwischen den Feldern
+      await click('[data-testid=map-fit]');
+      await new Promise((r) => setTimeout(r, 200));
+      const img = await rect('[data-testid=map-box] img');
+      expect(img.x).toBeGreaterThanOrEqual(lage.x + lage.w - 1);
+      expect(img.x + img.w).toBeLessThanOrEqual(side.x + 1);
+      await shots(cdp, 'buehne-karte');
+
+      // danach liegt das Kartenbild hinter den Feldern der anderen Ansichten
+      await click('nav button[data-view=devices]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=stage-image]")', 'Kartenbild hinter dem Feld');
+      await shots(cdp, 'buehne-geraete');
+      await click('nav button[data-view=map]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-map]")', 'Karte');
+      expect(await count('[data-testid=stage-image]')).toBe(0);
     },
     120_000,
   );

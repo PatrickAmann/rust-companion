@@ -30,7 +30,7 @@ export function duration(ms: number): string {
 export interface Actions {
   link: () => void;
   unlink: () => void;
-  /** Macht den Server aktiv und öffnet seine Übersicht */
+  /** Macht den Server aktiv und öffnet seine Karte (RCP-0064) */
   openServer: (id: number) => void;
   reload: () => void;
 }

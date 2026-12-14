@@ -23,8 +23,9 @@ Die App bekommt den Rahmen und die Farben des Leitstands, ohne dass eine der bes
 
 ### A. Rahmen
 
-- **Statusleiste** (Titelleiste): Logo, Server-Knopf wie bisher, daneben für den gezeigten Server Spieler, Warteschlange, Spielzeit mit Rest bis Tag oder Nacht, Alter des Wipes und Kartengröße. Ohne aktiven Server oder ohne Serverinfo steht dort nichts.
-- **Dock** am unteren Rand: die elf Bereiche als eine Zeile (bricht bei schmalem Fenster um), „Einstellungen“ und die Version rechts. Darüber der Schnellzugriff: die ersten vier eigenen Smart Switches zum Schalten, der Upkeep des ersten Tool Cupboards und die nächsten zwei Timer. Ohne Schalter, Tool Cupboard und Timer gibt es die Zeile nicht.
+- **Statusleiste** (Titelleiste): Logo, Server-Knopf wie bisher, daneben für den gezeigten Server Spieler, Warteschlange, Spielzeit mit Rest bis Tag oder Nacht, Alter des Wipes und der Upkeep des ersten Tool Cupboards (unter 24 h hervorgehoben, „verfällt“ rot). Ohne aktiven Server oder ohne Serverinfo steht dort nichts.
+- **Bereichsleiste** direkt unter der Titelleiste: „Server“ und die neun Bereiche des aktiven Servers in einer Zeile (bricht bei schmalem Fenster um, unter 1250 px ohne Symbole).
+- **Unterer Rand:** der Schnellzugriff mit den ersten vier eigenen Smart Switches zum Schalten und den nächsten zwei Timern (ohne Schalter und Timer gibt es die Zeile nicht), darunter die Fußleiste mit „Einstellungen“ und der Version.
 - **Lage-Spalte** links (280 px): jüngster ungelesener Alarm der letzten 10 Minuten (führt zu „Alarme & Timer“), Team mit Zustand und Planquadrat, die letzten fünf Ereignisse des aktiven Servers. Sie fehlt in „Server“, „Übersicht“ (zeigt dasselbe) und „Einstellungen“ und ohne aktiven Server.
 - Jede Ansicht liegt als **Feld** über einer Bühne mit Raster.
 
@@ -40,6 +41,10 @@ Die App bekommt den Rahmen und die Farben des Leitstands, ohne dass eine der bes
 - Keine neue Anfrage an Rust+ und kein neuer Kanal der Brücke: Der Rahmen liest `overview`, `alarms`, `devices` und `events`, die der Hauptprozess ohnehin führt; geschaltet wird über `switchDevice` wie in „Geräte & Kameras“.
 - Minimap-Fenster, Einrichtungs-Assistent, Anmeldefenster.
 
+## Geändert 2026-12-14 (Patrick, nach dem Ansehen)
+
+Die Bereiche standen zuerst im Dock unten. Jetzt: Bereichsleiste oben unter der Titelleiste, Schnellzugriff unten, „Einstellungen“ und Version in einer eigenen Fußleiste. Der Upkeep steht in der Statusleiste statt im Schnellzugriff; die Kartengröße steht dort nicht mehr.
+
 ## Festlegungen
 
 1. **Schrift:** Das Mockup nutzt IBM Plex von Google Fonts. Die Oberfläche lädt nichts aus dem Netz (CSP); gebündelt ist die Schrift nicht. Es bleibt bei der Systemschrift, Beschriftungen in der Festbreitenschrift des Systems (`--mono`).
@@ -50,7 +55,7 @@ Die App bekommt den Rahmen und die Farben des Leitstands, ohne dass eine der bes
 
 ## Offen
 
-- Karte als Startansicht und Karte als echte Bühne hinter den Feldern (Mockup): eigener Schritt, berührt Abfragetakte und den Rauchtest.
+- Karte als Startansicht und Karte als Bühne: umgesetzt mit RCP-0064 (hinter den Feldern nur das Bild, keine laufende Karte).
 - „Übersicht“ auflösen (Inhalt steht in Lage-Spalte und Dock) und „Alarme & Timer“ einordnen.
 - Ansichten einzeln auf das Mockup umbauen: Karte mit Ebenen links, Geräte als Kacheln, Tracker mit Wochenraster neben der Liste, Basen zweispaltig.
 - IBM Plex bündeln (OFL) oder bei der Systemschrift bleiben.

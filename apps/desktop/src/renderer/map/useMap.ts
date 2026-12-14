@@ -1,5 +1,5 @@
 // Abruf der Karte in der Oberfläche: kleiner Stand alle 5 s und bei `rc:changed`, das Bild einmal je Karte.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { MapState } from '../../shared/api.js';
 import { onChangedReload } from '../changed.js';
 
@@ -9,6 +9,31 @@ const IMAGE_RETRY_MS = 5_000;
 
 /** Das zuletzt geladene Bild bleibt je Fenster stehen, damit ein Wechsel der Ansicht es nicht neu holt */
 let cached: { id: string; url: string } | undefined;
+
+/** Server, zu dem das gemerkte Bild gehört (RCP-0064: Bühne hinter den Feldern), und wer darauf wartet */
+let cachedFor: string | undefined;
+const watchers = new Set<() => void>();
+function remember(relayId: string | null | undefined): void {
+  const next = relayId ?? undefined;
+  if (next === undefined || cachedFor === next) return;
+  cachedFor = next;
+  for (const w of watchers) w();
+}
+const subscribe = (w: () => void) => {
+  watchers.add(w);
+  return () => void watchers.delete(w);
+};
+
+/**
+ * Adresse des zuletzt geladenen Kartenbilds, wenn es zum Server `relayId` gehört; sonst `undefined`. Fragt nichts
+ * ab: Das Bild steht da, sobald die Karte in diesem Lauf einmal offen war.
+ */
+export function useStageImage(relayId: string | undefined): string | undefined {
+  const url = useSyncExternalStore(subscribe, () =>
+    cachedFor !== undefined && cachedFor === relayId ? cached?.url : undefined,
+  );
+  return url;
+}
 
 export interface MapHandle {
   data: MapState | undefined;
@@ -64,6 +89,7 @@ export function useMap(): MapHandle {
         const url = URL.createObjectURL(new Blob([new Uint8Array(img.bytes)], { type: img.type }));
         if (cached) URL.revokeObjectURL(cached.url);
         cached = { id, url };
+        cachedFor = undefined;
         setImage(cached);
       },
       () => {
@@ -76,5 +102,11 @@ export function useMap(): MapHandle {
     };
   }, [id, attempt]);
 
-  return { data, error, imageUrl: id && image?.id === id ? image.url : undefined, reload };
+  const imageUrl = id && image?.id === id ? image.url : undefined;
+  const relayId = data?.relayId;
+  useEffect(() => {
+    if (imageUrl) remember(relayId);
+  }, [imageUrl, relayId]);
+
+  return { data, error, imageUrl, reload };
 }

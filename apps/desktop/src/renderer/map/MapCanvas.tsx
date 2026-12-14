@@ -135,6 +135,13 @@ export const MapCanvas = forwardRef<
     layers: LayerFlags;
     /** Minimap: kleinere Werkzeuge, keine Anzeige unter dem Mauszeiger außer dem Planquadrat */
     compact?: boolean;
+    /**
+     * Breite links und rechts, die schwebende Felder verdecken (RCP-0064): „ganze Karte“ passt das Bild in die Mitte
+     * dazwischen ein
+     */
+    pad?: number;
+    /** Höhe oben, die der schwebende Kopf verdeckt (RCP-0064) */
+    padTop?: number;
     /** Ausschnitt beim ersten Zeichnen; ohne Angabe die ganze Karte */
     initialView?: MapViewport | null;
     /** Meldet den Ausschnitt, kurz nachdem ihn der Nutzer (oder das Mitlaufen) geändert hat */
@@ -148,6 +155,8 @@ export const MapCanvas = forwardRef<
   }
 >(function MapCanvas(props, ref) {
   const { state, layers, compact, reload } = props;
+  const pad = props.pad ?? 0;
+  const padTop = props.padTop ?? 0;
   const map = state.map;
   const ctx = useMemo(() => ({ relayId: state.relayId ?? '', wipe: map.wipe }), [state.relayId, map.wipe]);
   // nur die Maße: `map` ist bei jedem Abruf ein neues Objekt, die Rechnung soll davon nicht neu anlaufen
@@ -176,10 +185,13 @@ export const MapCanvas = forwardRef<
 
   const fit = useCallback(
     (box: { w: number; h: number }): View => {
-      const s = Math.min(box.w / geo.width, box.h / geo.height);
-      return { s, tx: (box.w - geo.width * s) / 2, ty: (box.h - geo.height * s) / 2 };
+      // ist der Kasten schmaler als die Felder, gilt wieder die ganze Breite
+      const free = box.w - 2 * pad >= 200 ? box.w - 2 * pad : box.w;
+      const top = box.h - padTop >= 200 ? padTop : 0;
+      const s = Math.min(free / geo.width, (box.h - top) / geo.height);
+      return { s, tx: (box.w - geo.width * s) / 2, ty: top + (box.h - top - geo.height * s) / 2 };
     },
-    [geo],
+    [geo, pad, padTop],
   );
   const limit = useCallback(
     (v: View, box: { w: number; h: number }): View => {

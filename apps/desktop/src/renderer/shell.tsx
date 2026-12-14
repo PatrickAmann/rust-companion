@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react';
 import type { AlarmsState, DeviceSummary, Overview, TeamMemberSummary } from '../shared/api.js';
 import { ago, countdown, useEvents, useNow } from './alarms.js';
-import { upkeep, useDevices } from './devices.js';
+import { useDevices } from './devices.js';
 import { CLOCK, duration, NUMBER } from './ui.js';
 
 const OVERVIEW_POLL_MS = 5_000;
@@ -12,6 +12,7 @@ const OVERVIEW_POLL_MS = 5_000;
 const DOCK_SWITCHES = 4;
 const DOCK_TIMERS = 2;
 const LOG_ROWS = 5;
+const DAY_MS = 24 * 3_600_000;
 
 /** Stand der Übersicht für den Rahmen; `key` ist der gezeigte Server (bei einem Wechsel beginnt der Stand neu) */
 export function useShellOverview(key: number | undefined): Overview | undefined {
@@ -36,17 +37,35 @@ export function useShellOverview(key: number | undefined): Overview | undefined 
   return data;
 }
 
-function Stat(props: { label: string; value: string; note?: string; accent?: boolean }) {
+function Stat(props: { label: string; value: string; note?: string; tone?: 'acc' | 'bad'; title?: string }) {
   return (
-    <span className="stat">
-      <span className="l">{props.label}</span> <b className={props.accent ? 'acc' : undefined}>{props.value}</b>
+    <span className="stat" title={props.title}>
+      <span className="l">{props.label}</span> <b className={props.tone}>{props.value}</b>
       {props.note ? ` · ${props.note}` : ''}
     </span>
   );
 }
 
+/** Upkeep des ersten Tool Cupboards des Servers für die Statusleiste; ohne Tool Cupboard nichts */
+function UpkeepStat(props: { relayId: string | undefined }) {
+  const devices = useDevices(props.relayId);
+  const now = useNow(60_000);
+  const cupboard = devices.data?.devices.find((d) => d.storage?.cupboard);
+  if (!cupboard?.storage) return null;
+  const left = cupboard.storage.protectionExpiry - now;
+  const gone = cupboard.storage.protectionExpiry === 0 || left <= 0;
+  return (
+    <Stat
+      label="Upkeep"
+      value={gone ? 'verfällt' : duration(left)}
+      tone={gone ? 'bad' : left < DAY_MS ? 'acc' : undefined}
+      title={cupboard.name}
+    />
+  );
+}
+
 /** Kennzahlen des aktiven Servers in der Titelleiste; ohne Serverinfo nichts */
-export function StatusStrip(props: { overview: Overview | undefined }) {
+export function StatusStrip(props: { relayId: string | undefined; overview: Overview | undefined }) {
   const now = useNow(60_000);
   const info = props.overview?.info;
   if (!props.overview || props.overview.server === null || !info) return null;
@@ -58,11 +77,11 @@ export function StatusStrip(props: { overview: Overview | undefined }) {
     <div className="statusstrip" data-testid="status-strip">
       <Stat label="Spieler" value={`${NUMBER.format(info.players)}/${NUMBER.format(info.maxPlayers)}`} />
       <Stat label="Warteschlange" value={NUMBER.format(info.queued)} />
-      {clock ? <Stat label="Spielzeit" value={clock} note={rest} accent /> : null}
+      {clock ? <Stat label="Spielzeit" value={clock} note={rest} tone="acc" /> : null}
       {info.wipeAt > 0 && info.wipeAt <= now ? (
         <Stat label="Wipe" value={`vor ${duration(now - info.wipeAt)}`} />
       ) : null}
-      {info.mapSize > 0 ? <Stat label="Karte" value={String(info.mapSize)} /> : null}
+      <UpkeepStat relayId={props.relayId} />
     </div>
   );
 }
@@ -160,16 +179,14 @@ function DockSwitch(props: { device: DeviceSummary; connected: boolean; busy: bo
   );
 }
 
-/** Schnellzugriff im Dock: die ersten Schalter, der Upkeep des ersten Tool Cupboards und die nächsten Timer */
+/** Schnellzugriff im Dock: die ersten Schalter und die nächsten Timer */
 export function DockQuick(props: { relayId: string | undefined; alarms: AlarmsState | undefined }) {
   const devices = useDevices(props.relayId);
   const now = useNow(1000);
   const list = devices.data?.devices ?? [];
   const switches = list.filter((d) => d.kind === 'switch' && !d.foreign).slice(0, DOCK_SWITCHES);
-  const cupboard = list.find((d) => d.storage?.cupboard);
-  const keep = cupboard?.storage ? upkeep(cupboard.storage, now) : null;
   const timers = (props.alarms?.timers ?? []).slice(0, DOCK_TIMERS);
-  if (switches.length === 0 && !keep && timers.length === 0) return null;
+  if (switches.length === 0 && timers.length === 0) return null;
   return (
     <div className="dockquick" data-testid="dock-quick">
       {switches.map((d) => (
@@ -185,12 +202,6 @@ export function DockQuick(props: { relayId: string | undefined; alarms: AlarmsSt
         <span className="dockerr" role="status">
           {devices.notice.text}
         </span>
-      ) : null}
-      {cupboard && keep ? (
-        <div className={`dockinfo ${keep.tone}`}>
-          <span className="cap">{cupboard.name}</span>
-          <span className="val">{keep.text}</span>
-        </div>
       ) : null}
       {timers.map((t) => (
         <div className="dockinfo timer" key={t.id}>

@@ -11,11 +11,21 @@ describe('RCP-0063 Rahmen „Leitstand“', () => {
   const shell = read('renderer/shell.tsx');
   const css = read('renderer/styles.css');
 
-  it('[AK A] die Navigation liegt im Dock und trägt weiter alle elf Bereiche', () => {
+  it('[AK A] die Bereiche stehen unter der Titelleiste, Einstellungen und Version in der Fußleiste', () => {
+    const top = app.slice(
+      app.indexOf('<nav aria-label="Bereiche" className="topnav">'),
+      app.indexOf('<div className="app">'),
+    );
+    expect(top).toContain('item={SERVER_NAV}');
+    expect(top).toContain('ACTIVE_NAV.map');
+    expect(top).not.toContain('SETTINGS_NAV');
     const dock = app.slice(app.indexOf('<footer className="dock">'), app.indexOf('</footer>'));
-    expect(dock).toContain('<nav aria-label="Bereiche">');
     expect(dock).toContain('<DockQuick');
-    expect(app.match(/<nav /g)).toHaveLength(1);
+    const foot = dock.slice(dock.indexOf('<div className="footbar">'));
+    expect(foot).toContain('<nav aria-label="App">');
+    expect(foot).toContain('item={SETTINGS_NAV}');
+    expect(foot).toContain('data-testid="version"');
+    expect(app.match(/<nav /g)).toHaveLength(2);
     const ids = [...app.matchAll(/\{ id: '([a-z]+)', label:/g)].map((m) => m[1]);
     expect(ids).toEqual([
       'servers',

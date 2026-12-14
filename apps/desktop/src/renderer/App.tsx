@@ -31,6 +31,7 @@ import { SettingsView } from './views/SettingsView.js';
 import { StatsView } from './views/StatsView.js';
 import { TrackerView } from './views/TrackerView.js';
 import { onChangedReload } from './changed.js';
+import { useStageImage } from './map/useMap.js';
 import { DockQuick, Lage, StatusStrip, useShellOverview } from './shell.js';
 
 const POLL_MS = 3_000;
@@ -221,7 +222,8 @@ export function App() {
             reload();
           });
       }
-      setView('overview');
+      // RCP-0064: die Karte ist die Startansicht eines Servers
+      setView('map');
     },
   };
 
@@ -229,6 +231,8 @@ export function App() {
   const shown = state?.servers.find((s) => s.id === target) ?? active;
   const current = ALL_NAV.find((n) => n.id === view) ?? SERVER_NAV;
   const overview = useShellOverview(shown?.id);
+  /** Kartenbild hinter den Feldern; die Kartenansicht zeichnet die Karte selbst */
+  const stageImage = useStageImage(view === 'map' ? undefined : shown?.relayId);
   const select = (id: ViewId) => {
     setNotice(undefined);
     setMapFocus(undefined);
@@ -248,9 +252,30 @@ export function App() {
           <span className="n">{active ? active.name : 'Kein Server gekoppelt'}</span>
           <IconChevronDown size={14} stroke={1.75} aria-hidden="true" />
         </button>
-        {shown ? <StatusStrip overview={overview} /> : null}
+        {shown ? <StatusStrip key={shown.id} relayId={shown.relayId} overview={overview} /> : null}
       </header>
+      <nav aria-label="Bereiche" className="topnav">
+        <NavButton item={SERVER_NAV} current={view} onSelect={select} />
+        <span className="grp" aria-hidden="true" />
+        {ACTIVE_NAV.map((item) => (
+          <NavButton
+            key={item.id}
+            item={item}
+            current={view}
+            onSelect={select}
+            count={item.id === 'alarms' && view !== 'alarms' ? alarms.data?.unread : undefined}
+          />
+        ))}
+      </nav>
       <div className="app">
+        {stageImage ? (
+          <div
+            className="stagebg"
+            style={{ backgroundImage: `url(${stageImage})` }}
+            aria-hidden="true"
+            data-testid="stage-image"
+          />
+        ) : null}
         {shown && !NO_LAGE.has(view) ? (
           <Lage overview={overview} alarms={alarms.data} goAlarms={() => select('alarms')} />
         ) : null}
@@ -367,32 +392,21 @@ export function App() {
       </div>
       <footer className="dock">
         {shown ? <DockQuick key={shown.id} relayId={shown.relayId} alarms={alarms.data} /> : null}
-        <nav aria-label="Bereiche">
-          <NavButton item={SERVER_NAV} current={view} onSelect={select} />
-          <span className="grp" aria-hidden="true" />
-          {ACTIVE_NAV.map((item) => (
-            <NavButton
-              key={item.id}
-              item={item}
-              current={view}
-              onSelect={select}
-              count={item.id === 'alarms' && view !== 'alarms' ? alarms.data?.unread : undefined}
-            />
-          ))}
-          <div className="foot">
+        <div className="footbar">
+          <nav aria-label="App">
             <NavButton
               item={SETTINGS_NAV}
               current={view}
               onSelect={select}
               dot={update?.available ? `Version ${update.available.version} ist verfügbar` : undefined}
             />
-            {info && (
-              <div className="version" title={info.dataDir} data-testid="version">
-                Version {info.version}
-              </div>
-            )}
-          </div>
-        </nav>
+          </nav>
+          {info && (
+            <div className="version" title={info.dataDir} data-testid="version">
+              Version {info.version}
+            </div>
+          )}
+        </div>
       </footer>
       {wizard ? (
         <OnboardingWizard

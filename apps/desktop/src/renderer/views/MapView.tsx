@@ -32,6 +32,11 @@ let remembered: { id: string; view: MapViewport } | undefined;
 
 const HOURS_NAMES: Record<MapPathOptions['hours'], string> = { 1: '1 h', 6: '6 h', 24: '24 h', 0: 'Wipe' };
 
+/** Breite der schwebenden Felder links (Lage) und rechts (Ebenen) samt Abstand, wie in `styles.css` (RCP-0064) */
+const STAGE_PAD = 294;
+/** Höhe des schwebenden Kopfs samt Abstand */
+const STAGE_TOP = 76;
+
 export function layerNote(layer: MapLayer, data: MapState & { map: MapInfo }): string {
   const n = gridCount(data.map.mapSize);
   if (layer === 'grid') return `${n} × ${n}`;
@@ -178,6 +183,8 @@ export function MapView(props: {
             state={{ ...data, map }}
             imageUrl={handle.imageUrl}
             layers={data.layers}
+            pad={STAGE_PAD}
+            padTop={STAGE_TOP}
             initialView={
               props.focus ? { ...props.focus, zoom: FOCUS_ZOOM } : remembered?.id === map.id ? remembered.view : null
             }
