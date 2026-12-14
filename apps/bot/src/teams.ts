@@ -7,13 +7,13 @@
 // Team-Beziehung: U und V auf Rust-Server R genau dann, wenn die letzte Meldung von U für R V enthält und die letzte
 // Meldung von V für R U enthält und beide jünger als 30 Tage sind. Der Haupt-Account des Bots ist ein Teilnehmer
 // wie ein Nutzer; seine „Meldung“ ist der Team-Stand des Kerns (`App.team`), höchstens 2 min alt.
-// RCP-0053: Der Haupt-Account ist ein Nutzer (`api_users`, ohne Beitrittscode angelegt vom Kern). Für ihn selbst gilt
+// RCP-0053: Der Haupt-Account ist ein Nutzer (`api_users`, ohne weitere Prüfung angelegt vom Kern). Für ihn selbst gilt
 // der Team-Stand des Bots als seine Meldung, wenn er keine eigene gültige für diesen Server hat; als Teammitglied
 // anderer trägt er seine Nutzer-ID (seine Einträge sind dann für sie sichtbar).
 import { createHmac, randomBytes } from 'node:crypto';
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, gte, isNull, ne } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
 import { apiTeamReports, apiUsers } from '@rust-companion/core/db/schema.js';
 
@@ -22,6 +22,8 @@ const DAY = 24 * 3_600_000;
 export const TEAM_VALID_MS = 30 * DAY;
 /** Stufe „frisch“ (Nacharbeit RCP-0053): Ändern und Entfernen fremder Daten nur, wenn beide Meldungen so jung sind */
 export const TEAM_FRESH_MS = DAY;
+/** RCP-0060: Team-Meldungen zählen für die Zulassung neuer Nutzer höchstens so alt */
+export const ADMIT_REPORT_MS = DAY;
 /** Stand des Bots gilt so lange (Takt 15 s; überbrückt einen Verbindungsabbruch samt Wiederverbinden nach 60 s) */
 export const BOT_STAND_MAX_MS = 2 * 60_000;
 export const TEAM_MEMBERS_MAX = 64;
@@ -92,6 +94,12 @@ export interface Teams {
   active(userId: number): boolean;
   /** Stand des Bots, wenn er höchstens 2 min alt ist */
   botStand(): BotStand | undefined;
+  /**
+   * RCP-0060, Zulassung über das Team: steht die SteamID im Team-Stand des Bots (höchstens 2 min alt) oder in einer
+   * höchstens 24 h alten Meldung (beliebiger Rust-Server) eines zugelassenen, nicht gesperrten Nutzers? Verglichen
+   * wird über den HMAC; die SteamID wird dabei nirgends gespeichert.
+   */
+  admits(steamId: string): boolean;
 }
 
 /**
@@ -312,5 +320,25 @@ export function createTeams(opts: {
     active: (userId) => activeUser(userId) !== undefined,
 
     botStand,
+
+    admits(steamId) {
+      const stand = botStand();
+      if (stand?.members.some((m) => m.steamId === steamId)) return true;
+      const h = hash(steamId);
+      return db
+        .select({ members: apiTeamReports.members })
+        .from(apiTeamReports)
+        .innerJoin(apiUsers, eq(apiUsers.id, apiTeamReports.userId))
+        .where(
+          and(
+            gte(apiTeamReports.reportedAt, now() - ADMIT_REPORT_MS),
+            isNull(apiUsers.blockedAt),
+            ne(apiUsers.admittedBy, 'revoked'),
+            ne(apiUsers.steamId, steamId),
+          ),
+        )
+        .all()
+        .some((r) => r.members.includes(h));
+    },
   };
 }

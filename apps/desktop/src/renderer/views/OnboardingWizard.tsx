@@ -27,7 +27,7 @@ const PATHS: { id: OnboardingPath; icon: Icon; text: string }[] = [
   {
     id: 'team',
     icon: IconUsersGroup,
-    text: 'Mit einem Companion-Server, den jemand aus deinem Kreis betreibt: geteilte Trackerliste, Marker und Basen fürs Team. Adresse und Beitrittscode bekommst du vom Betreiber.',
+    text: 'Mit einem Companion-Server, den jemand aus deinem Kreis betreibt: geteilte Trackerliste, Marker und Basen fürs Team. Die Adresse bekommst du vom Betreiber; Zugang hast du, wenn du im Spiel mit einem Nutzer des Servers im Team bist.',
   },
   {
     id: 'operator',
@@ -256,8 +256,9 @@ export function OnboardingWizard(props: {
           ) : step === 'companion' ? (
             <div className="stack">
               <div className="k">
-                Adresse und Beitrittscode bekommst du von dem, der den Companion-Server betreibt. Den Beitrittscode
-                brauchst du nur beim ersten Anmelden.
+                Die Adresse bekommst du von dem, der den Companion-Server betreibt. Zugang hast du, wenn du im Spiel im
+                Team eines Nutzers des Servers bist; wer sich auf einem neuen Server als Erster anmeldet, wird sein
+                Betreiber.
               </div>
               <div className="m" data-testid="onboarding-companion-data">
                 Was dabei an den Server geht: Name und Kennung des aktiven Rust-Servers und SteamIDs und Namen deines
@@ -274,9 +275,9 @@ export function OnboardingWizard(props: {
                 folgt dem Haupt-Account); die Piscord-Adresse setzt der Betreiber auf dem Host (RC_PISCORD_URL).
               </div>
               <div className="m" data-testid="onboarding-operator-hint">
-                Betreiber wirst du auf dem Host des Companion-Servers: „node dist/main.js user operator &lt;SteamID&gt;“
-                oder die Umgebungsvariable RC_API_OPERATORS=&lt;SteamID&gt;. Danach prüft die App die Rolle hier von
-                selbst neu.
+                Betreiber ist, wer sich auf einem neuen Companion-Server als Erster angemeldet hat; weitere macht der
+                Mensch am Host dazu („node dist/main.js user operator &lt;SteamID&gt;“ oder RC_API_OPERATORS). Die App
+                prüft die Rolle hier von selbst neu.
               </div>
               {status.setup?.role === 'off' ? (
                 <div className="panel warnpanel" data-testid="onboarding-setup-missing">

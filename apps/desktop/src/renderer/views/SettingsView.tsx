@@ -270,7 +270,7 @@ const ago = (at: number, now: number): string => {
 };
 
 /**
- * Companion-Server (RCP-0051, RCP-0052): Anmeldung per Steam (mit Beitrittscode beim ersten Mal), eigene Geräte,
+ * Companion-Server (RCP-0051, RCP-0052): Anmeldung per Steam (RCP-0060: ohne Beitrittscode), eigene Geräte,
  * „Dein Team am Companion-Server“; das Geräte-Token von Hand bleibt unter „Erweitert“. Die Oberfläche sieht Adresse
  * und Stand, nie das Token, den Prüfwert der Anmeldung oder den Beitrittscode. `compact` (Einrichtungs-Assistent,
  * RCP-0058): ohne Geräte, Team, geteilte Basen und „Erweitert“; die stehen weiter in den Einstellungen.
@@ -281,7 +281,6 @@ export function Companion(props: { compact?: boolean }) {
   const [address, setAddress] = useState<string>();
   const [token, setToken] = useState('');
   const [device, setDevice] = useState('');
-  const [join, setJoin] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<'remove' | 'logout' | 'bases' | number>();
   const [note, setNote] = useState<Notice>();
@@ -304,7 +303,7 @@ export function Companion(props: { compact?: boolean }) {
   const fail = (e: unknown) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
   /** Führt eine Aktion aus und lädt danach neu; `ok` räumt die Felder auf */
   const act = (
-    run: () => Promise<{ ok: boolean; text?: string; joinCode?: unknown }>,
+    run: () => Promise<{ ok: boolean; text?: string; refusal?: unknown }>,
     fallback: string,
     ok?: () => void,
   ) => {
@@ -313,8 +312,8 @@ export function Companion(props: { compact?: boolean }) {
     setBusy(true);
     run()
       .then((r) => {
-        // die Nachfrage nach dem Beitrittscode zeigt ihren Text selbst
-        if (!r.joinCode) setNote({ ok: r.ok, text: r.text ?? fallback });
+        // eine abgelehnte Anmeldung (RCP-0060) zeigt ihre Erklärung selbst
+        if (!r.refusal) setNote({ ok: r.ok, text: r.text ?? fallback });
         if (r.ok) ok?.();
       }, fail)
       .finally(() => {
@@ -332,31 +331,17 @@ export function Companion(props: { compact?: boolean }) {
         setAddress(undefined);
       },
     );
-  const login = () =>
-    // Beitrittscode: das Feld wird geleert, sobald er unterwegs ist (er steht danach nirgends mehr)
+  /** RCP-0060: ohne Beitrittscode; `again`: „Erneut anmelden“ nach „Kein Zugang“ mit der Adresse von damals */
+  const login = (again?: string) =>
     act(
-      () => {
-        const code = join;
-        setJoin('');
-        return window.rc.companionLogin(address ?? '', device, code);
-      },
-      'Angemeldet.',
-      () => setAddress(undefined),
-    );
-  const sendJoin = () =>
-    act(
-      () => {
-        const code = join;
-        setJoin('');
-        return window.rc.companionJoin(code);
-      },
+      () => window.rc.companionLogin(again ?? address ?? '', device),
       'Angemeldet.',
       () => setAddress(undefined),
     );
   const has = state?.configured ?? false;
   const account = state?.account ?? null;
   const steam = account?.via === 'steam';
-  const asking = state?.login.joinCode ?? null;
+  const refusal = state?.login.refusal ?? null;
   const loginBusy = state?.login.busy ?? null;
   const removeButtons = (label: string) =>
     confirm === 'remove' ? (
@@ -543,24 +528,10 @@ export function Companion(props: { compact?: boolean }) {
                   data-testid="companion-device-input"
                   onChange={(e) => setDevice(e.target.value)}
                 />
-                {asking ? null : (
-                  <input
-                    className="input"
-                    type="password"
-                    value={join}
-                    maxLength={128}
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder="Beitrittscode (nur beim ersten Mal)"
-                    aria-label="Beitrittscode"
-                    data-testid="companion-join-input"
-                    onChange={(e) => setJoin(e.target.value)}
-                  />
-                )}
                 <button
                   type="submit"
                   className="btn sm pri"
-                  disabled={busy || loginBusy !== null || asking !== null || !(address ?? '').trim()}
+                  disabled={busy || loginBusy !== null || !(address ?? '').trim()}
                   data-testid="companion-login"
                 >
                   {loginBusy === 'window'
@@ -570,59 +541,52 @@ export function Companion(props: { compact?: boolean }) {
                       : 'Mit Steam anmelden'}
                 </button>
               </form>
-              {asking ? (
-                <div className="panel warnpanel inset" data-testid="companion-join">
-                  <div className="sel warn" data-testid="companion-join-text">
-                    {asking.text}
+              {refusal === 'no_access' ? (
+                <div className="panel warnpanel inset" role="status" data-testid="companion-no-access">
+                  <div className="sel warn">Kein Zugang</div>
+                  <div className="k" data-testid="companion-no-access-text">
+                    Du bist im Spiel nicht im Team eines Nutzers dieses Companion-Servers. Lass dich im Spiel ins Team
+                    einladen und melde dich dann erneut an.
                   </div>
-                  <form
-                    className="tform"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      sendJoin();
-                    }}
-                  >
-                    <input
-                      className="input"
-                      type="password"
-                      value={join}
-                      maxLength={128}
-                      autoComplete="off"
-                      spellCheck={false}
-                      placeholder="Beitrittscode"
-                      aria-label="Beitrittscode"
-                      data-testid="companion-join-code"
-                      onChange={(e) => setJoin(e.target.value)}
-                    />
+                  <div className="acts">
                     <button
-                      type="submit"
+                      type="button"
                       className="btn sm pri"
-                      disabled={busy || loginBusy !== null || !join.trim()}
-                      data-testid="companion-join-submit"
+                      disabled={busy || loginBusy !== null}
+                      data-testid="companion-no-access-retry"
+                      onClick={() => login(state?.login.address ?? undefined)}
                     >
-                      Weiter
+                      Erneut anmelden
                     </button>
                     <button
                       type="button"
                       className="btn sm"
                       disabled={busy || loginBusy !== null}
-                      data-testid="companion-join-cancel"
-                      onClick={() => {
-                        setJoin('');
-                        act(() => window.rc.companionCancel(), 'Anmeldung verworfen.');
-                      }}
+                      data-testid="companion-refusal-dismiss"
+                      onClick={() => act(() => window.rc.companionCancel(), 'Hinweis verworfen.')}
                     >
-                      Abbrechen
+                      Schließen
                     </button>
-                  </form>
-                  <div className="m">
-                    Noch {asking.attemptsLeft} Versuch{asking.attemptsLeft === 1 ? '' : 'e'} ohne neue Anmeldung bei
-                    Steam. Den Code brauchst du nur einmal je Steam-Account; die App speichert ihn nicht.
+                  </div>
+                </div>
+              ) : refusal === 'old_server' ? (
+                <div className="panel warnpanel inset" role="status" data-testid="companion-old-server">
+                  <div className="sel warn">
+                    Dieser Companion-Server ist älter und verlangt einen Beitrittscode; aktualisiere den Server.
+                  </div>
+                  <div className="k">
+                    Die App fragt keinen Beitrittscode mehr ab. Wer den Server betreibt, aktualisiert ihn; danach geht
+                    die Anmeldung über das Team im Spiel.
                   </div>
                 </div>
               ) : null}
               <div className="m" data-testid="companion-login-hint">
-                Ein eigenes Fenster zeigt die Anmeldung bei Steam (die App sieht dein Passwort nicht).{' '}
+                Ein eigenes Fenster zeigt die Anmeldung bei Steam (die App sieht dein Passwort nicht); bist du in diesem
+                Lauf der App schon bei Steam angemeldet (etwa beim Koppeln), genügt dort ein Klick.{' '}
+                <span data-testid="companion-login-access">
+                  Zugang bekommst du, wenn du im Spiel im Team eines Nutzers dieses Companion-Servers bist; wer sich auf
+                  einem neuen Server als Erster anmeldet, wird sein Betreiber.
+                </span>{' '}
                 <span data-testid="companion-login-phishing">
                   Dein Steam-Passwort gehört nur dorthin, wenn die Titelzeile des Fensters „Steam – …“ mit einem
                   Steam-Host zeigt (z. B. steamcommunity.com); auf einer „Seite des Companion-Servers“ nie.
@@ -835,6 +799,85 @@ function autoHintText(h: NonNullable<ServerSetupAuto['hint']>): string {
  * Zeitpunkte; Rücksprung und Code des Fensters bleiben im Hauptprozess, der Bot-Code geht nur hinein. Auch im
  * Assistenten (RCP-0058).
  */
+/**
+ * RCP-0060: Angebot „Rust+-Account für Piscord koppeln“ (Betreiber, Piscord verfügbar, kein gültiger Account am
+ * Server). Die Erklärung steht hier; ein Klick öffnet direkt das Facepunch-Fenster, ohne weiteren Hinweis-Dialog.
+ */
+function ServerLinkOfferPanel(props: { busy: boolean; state: ServerSetupState; run: () => void }) {
+  const { state } = props;
+  return (
+    <div className="panel warnpanel inset" role="status" data-testid="server-setup-offer">
+      <div className="sel">Rust+-Account für Piscord koppeln</div>
+      <div className="m">
+        Am Companion-Server ist noch kein gültiger Rust+-Account gekoppelt; ohne ihn zeigt Piscord nichts an. Ein Klick
+        öffnet das Facepunch-Fenster (bist du in diesem Lauf der App schon bei Steam angemeldet, genügt dort ein Klick).
+        Die Anmeldung gilt nur für den Companion-Server: die App gibt ihr Ergebnis einmal an den Server weiter und
+        speichert es nicht; ihre eigene Kopplung verwendet sie dafür nie. Der Server kann danach für diesen Account über
+        Rust+ lesen (Team, Alarme, Geräte, Karte) und zeigt das in Piscord an; er schaltet nichts.
+      </div>
+      <div className="acts">
+        <button
+          type="button"
+          className="btn sm pri"
+          disabled={props.busy || !state.canLink}
+          data-testid="server-setup-offer-go"
+          onClick={props.run}
+        >
+          {state.busy === 'window' ? 'Anmeldung läuft …' : state.busy === 'link' ? 'Server koppelt …' : 'Jetzt koppeln'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * RCP-0060: dasselbe Angebot unter „Rust+-Account“, direkt nach der eigenen Kopplung; lädt den Stand „Server
+ * einrichten“ selbst und zeigt nur etwas, wenn das Angebot gilt
+ */
+function ServerLinkOffer() {
+  const [state, setState] = useState<ServerSetupState>();
+  const [note, setNote] = useState<Notice>();
+  const [busy, setBusy] = useState(false);
+  const load = () => window.rc.serverSetup().then(setState, () => undefined);
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => void load(), 5000);
+    const off = onChangedReload(load);
+    return () => {
+      clearInterval(timer);
+      off();
+    };
+  }, []);
+  const run = () => {
+    setBusy(true);
+    setNote(undefined);
+    window.rc
+      .serverSetupLink(false)
+      .then(
+        (r) => setNote({ ok: r.ok, text: r.text ?? (r.ok ? 'Erledigt.' : 'Fehlgeschlagen.') }),
+        (e: unknown) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) }),
+      )
+      .finally(() => {
+        setBusy(false);
+        void load();
+      });
+  };
+  return (
+    <>
+      {state?.offer ? (
+        <div data-testid="account-server-offer">
+          <ServerLinkOfferPanel busy={busy || state.busy !== null} state={state} run={run} />
+        </div>
+      ) : null}
+      {note ? (
+        <div className={`m ${note.ok ? 'ok' : 'warn'}`} role="status" data-testid="account-server-offer-note">
+          {note.text}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export function ServerSetup() {
   const [state, setState] = useState<ServerSetupState>();
   const [busy, setBusy] = useState(false);
@@ -922,6 +965,13 @@ export function ServerSetup() {
             <div className="m warn" role="status" data-testid="server-setup-problem">
               {state.problem}
             </div>
+          ) : null}
+          {state.offer && !intro ? (
+            <ServerLinkOfferPanel
+              busy={busy || linking}
+              state={state}
+              run={() => act(() => window.rc.serverSetupLink(false))}
+            />
           ) : null}
           {withPiscord && link ? (
             <div data-testid="piscord-link" data-status={link.status}>
@@ -1830,14 +1880,16 @@ export function RustAccount(props: { state: AppState | undefined; actions: Actio
           </div>
           {props.compact ? null : (
             <div className="m" data-testid="unlink-note">
-              Entfernen löscht Token, Zugangsdaten und Türcodes von diesem PC und meldet den Push-Empfang bei Facepunch
-              ab. Server, Geräte, Protokoll, Statistik, Marker, Basen, Kameralisten und der Battlemetrics-Token bleiben
-              auf diesem PC. Auch ein hinterlegter Steam-Schlüssel und ein hinterlegter Companion-Server (Adresse,
-              Geräte-Token, Anmeldung per Steam) bleiben, er bekommt dann aber keine Team-Meldung mehr; ebenso bleiben
-              die Kampf-Daten aus dem Log des Rust-Clients (Tode mit Name und SteamID der Gegner, Treffer); die löschst
-              du unten unter „Rust-Client auf diesem PC“.
+              Entfernen löscht Token, Zugangsdaten und Türcodes von diesem PC, meldet den Push-Empfang bei Facepunch ab
+              und beendet die Anmeldung bei Steam in den Anmeldefenstern. Server, Geräte, Protokoll, Statistik, Marker,
+              Basen, Kameralisten und der Battlemetrics-Token bleiben auf diesem PC. Auch ein hinterlegter
+              Steam-Schlüssel und ein hinterlegter Companion-Server (Adresse, Geräte-Token, Anmeldung per Steam)
+              bleiben, er bekommt dann aber keine Team-Meldung mehr; ebenso bleiben die Kampf-Daten aus dem Log des
+              Rust-Clients (Tode mit Name und SteamID der Gegner, Treffer); die löschst du unten unter „Rust-Client auf
+              diesem PC“.
             </div>
           )}
+          {props.compact ? null : <ServerLinkOffer />}
         </>
       ) : (
         <>

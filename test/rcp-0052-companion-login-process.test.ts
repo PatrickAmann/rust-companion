@@ -1,5 +1,5 @@
-// RCP-0052: Prozesstests für apps/bot/dist/main.js: Start mit Anmeldung per Steam, Konfigurationsfehler ohne den
-// Beitrittscode in der Meldung, eine Variable fehlt, `team.key`, Kommandozeile `user …`. Nur 127.0.0.1; Steam wird
+// RCP-0052: Prozesstests für apps/bot/dist/main.js: Start mit Anmeldung per Steam, Konfigurationsfehler, eine Variable
+// fehlt, `team.key`, Kommandozeile `user …`; RCP-0060: ein gesetztes `RC_API_JOIN_CODE` wird nur gemeldet. Nur 127.0.0.1; Steam wird
 // nicht angefragt (der Start leitet nur weiter).
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
@@ -74,7 +74,7 @@ afterAll(() => {
 });
 
 describe('RCP-0052 A: Dienst mit Anmeldung per Steam', () => {
-  it('[AK A] mit RC_API_PUBLIC_URL und RC_API_JOIN_CODE: Anmeldung an, team.key 0600, Weiterleitung zu Steam, Code nie im Log', async () => {
+  it('[AK A, RCP-0060] mit RC_API_PUBLIC_URL: Anmeldung an, team.key 0600, Weiterleitung zu Steam; RC_API_JOIN_CODE nur gemeldet, nie im Log', async () => {
     const data = path.join(tmp, 'a1');
     const port = await freePort();
     const publicUrl = `http://127.0.0.1:${port}`;
@@ -82,10 +82,15 @@ describe('RCP-0052 A: Dienst mit Anmeldung per Steam', () => {
       RC_DATA_DIR: data,
       RC_API_LISTEN: `127.0.0.1:${port}`,
       RC_API_PUBLIC_URL: publicUrl,
+      // Bestand: die Variable steht noch in der env-Datei (auch in einer Form, die früher Exit 2 war)
       RC_API_JOIN_CODE: JOIN,
     });
     await until(() => r.out().includes('Anmeldung per Steam an'));
+    await until(() => r.out().includes('RC_API_JOIN_CODE'));
     expect(r.out()).toContain(`api: Anmeldung per Steam an, öffentliche Adresse ${publicUrl}`);
+    expect(r.out()).toContain(
+      'api: RC_API_JOIN_CODE ist gesetzt, wird aber nicht mehr verwendet (Zulassung über das Team); bitte aus der env-Datei entfernen',
+    );
     expect(statSync(path.join(data, 'team.key')).mode & 0o777).toBe(0o600);
     expect(statSync(path.join(data, 'team.key')).size).toBe(32);
     const auth = await fetch(`${publicUrl}/api/v1/auth`);
@@ -98,13 +103,9 @@ describe('RCP-0052 A: Dienst mit Anmeldung per Steam', () => {
     expect(r.out() + r.err()).not.toContain(JOIN);
   }, 20_000);
 
-  it('[AK A] falscher Beitrittscode oder falsche Adresse: Exit 2, der Code steht nicht in der Meldung', async () => {
+  it('[AK A] falsche Adresse: Exit 2; RCP-0060: RC_API_JOIN_CODE ohne RC_API_LISTEN ist kein Fehler mehr', async () => {
     const port = await freePort();
     const base = { RC_DATA_DIR: path.join(tmp, 'a2'), RC_API_LISTEN: `127.0.0.1:${port}` };
-    const short = run({ ...base, RC_API_PUBLIC_URL: 'https://c.example.org', RC_API_JOIN_CODE: 'kurz123' });
-    expect((await short.exit).code).toBe(2);
-    expect(short.err()).toContain('RC_API_JOIN_CODE');
-    expect(short.err()).not.toContain('kurz123');
     const url = run({ ...base, RC_API_PUBLIC_URL: 'http://c.example.org', RC_API_JOIN_CODE: JOIN });
     expect((await url.exit).code).toBe(2);
     expect(url.err()).toContain('RC_API_PUBLIC_URL');
@@ -112,27 +113,28 @@ describe('RCP-0052 A: Dienst mit Anmeldung per Steam', () => {
     const noListen = run({
       RC_DATA_DIR: base.RC_DATA_DIR,
       RC_PISCORD_URL: 'ws://127.0.0.1:1/ws',
-      RC_API_JOIN_CODE: JOIN,
+      RC_API_PUBLIC_URL: 'https://c.example.org',
     });
     expect((await noListen.exit).code).toBe(2);
     expect(noListen.err()).toContain('nur mit RC_API_LISTEN');
   }, 20_000);
 
-  it('[AK A] nur eine der beiden Variablen: Anmeldung aus (Log nennt die fehlende), sonst wie RCP-0051, kein team.key', async () => {
+  it('[AK A] nur RC_API_JOIN_CODE ohne öffentliche Adresse: Anmeldung aus (Log nennt RC_API_PUBLIC_URL), kein team.key', async () => {
     const data = path.join(tmp, 'a3');
     const port = await freePort();
     const r = run({
       RC_DATA_DIR: data,
       RC_API_LISTEN: `127.0.0.1:${port}`,
-      RC_API_PUBLIC_URL: `http://127.0.0.1:${port}`,
+      RC_API_JOIN_CODE: JOIN,
     });
     await until(() => r.out().includes('api: lauscht auf'));
     await until(() => r.out().includes('Anmeldung per Steam aus'));
-    expect(r.out()).toContain('api: Anmeldung per Steam aus (RC_API_JOIN_CODE fehlt)');
+    expect(r.out()).toContain('api: Anmeldung per Steam aus (RC_API_PUBLIC_URL fehlt)');
     expect((await fetch(`http://127.0.0.1:${port}/api/v1/auth`)).status).toBe(401);
     expect(existsSync(path.join(data, 'team.key'))).toBe(false);
     r.child.kill('SIGTERM');
     expect((await r.exit).code).toBe(0);
+    expect(r.out() + r.err()).not.toContain(JOIN);
   }, 20_000);
 
   it('[AK A] ohne die neuen Variablen: keine Zeile zur Anmeldung, kein team.key', async () => {
@@ -163,8 +165,8 @@ describe('RCP-0052 A: Kommandozeile user', () => {
     const list = cli(['user', 'list'], env);
     expect(list.code).toBe(0);
     expect(list.out).toBe(
-      // RCP-0057: Spalte „Rolle“
-      'SteamID\tzugelassen\tzuletzt gesehen\tStatus\tRolle\tGeräte\tTracker\n76561198000000001\t2026-12-13T10:00:00Z\t-\taktiv\tNutzer\t0\t-\n',
+      // RCP-0057: Spalte „Rolle“; RCP-0060: „zugelassen über“ (ohne Angabe: früher mit Beitrittscode)
+      'SteamID\tzugelassen\tzugelassen über\tzuletzt gesehen\tStatus\tRolle\tGeräte\tTracker\n76561198000000001\t2026-12-13T10:00:00Z\tBeitrittscode (früher)\t-\taktiv\tNutzer\t0\t-\n',
     );
     expect(cli(['user', 'block', '76561198000000001'], env).code).toBe(0);
     expect(cli(['user', 'list'], env).out).toMatch(/gesperrt 20\d\d-/);

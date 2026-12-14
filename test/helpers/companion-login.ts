@@ -1,5 +1,7 @@
 // Gemeinsamer Aufbau der Tests zu RCP-0052: Bot-Kern ohne Kopplung, API mit Anmeldung per Steam, gestelltes Steam.
 // Nur 127.0.0.1 an Port 0; Steam ist ein Port im Speicher, es gibt keine Anfrage nach außen.
+// RCP-0060: kein Beitrittscode mehr. `signIn` lässt den Account vorher zu (wie „früher zugelassen“), damit Tests, die
+// nicht die Zulassung prüfen, mehrere Nutzer anmelden können; `admit: false` prüft die echte Regel.
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import http from 'node:http';
@@ -26,7 +28,6 @@ import { accounts, bmServers, rustState, serverPlayers, servers } from '../../pa
 export const T0 = Date.parse('2026-12-13T10:00:00Z');
 export const RELAY = 'relay-geheim-52';
 export const PUBLIC = 'https://companion.example.org/rc';
-export const JOIN = 'beitritt-geheim-2026';
 export const ALICE = '76561198000000001';
 export const BOB = '76561198000000002';
 export const CARL = '76561198000000003';
@@ -208,8 +209,9 @@ export async function harness(
   const publicUrl = parsePublicUrl(o.publicUrl ?? PUBLIC)!;
   const login = createLogin({
     publicUrl,
-    joinCode: JOIN,
     users,
+    // RCP-0060: Zulassung über das Team wie im Dienst
+    team: (steamId) => teams.admits(steamId),
     tokens,
     steam,
     log,
@@ -367,28 +369,32 @@ export async function back(
   return h.call('GET', local(url, o.publicUrl), o.cookie === null ? {} : { cookie: o.cookie ?? s.cookie });
 }
 
-/** Schritt 3: Token holen */
+/** Schritt 3: Token holen; `extra`: weitere Felder im Rumpf (etwa `joinCode` einer älteren App, RCP-0060) */
 export function redeem(
   h: Harness,
   s: Started,
-  o: { joinCode?: string; device?: string; verifier?: string } = {},
+  o: { device?: string; verifier?: string; extra?: Record<string, unknown> } = {},
 ): Promise<Reply> {
   return h.call('POST', '/api/v1/auth/token', {
     body: {
       state: s.state,
       verifier: o.verifier ?? s.verifier,
       device: o.device ?? 'Laptop',
-      ...(o.joinCode !== undefined && { joinCode: o.joinCode }),
+      ...o.extra,
     },
   });
 }
 
-/** Ganzer Ablauf; liefert das Geräte-Token */
-export async function signIn(h: Harness, steamId: string, o: { joinCode?: string; device?: string } = {}) {
+/**
+ * Ganzer Ablauf; liefert das Geräte-Token. `admit` (Standard an): ein noch unbekannter Account wird vorher über das
+ * Team zugelassen (RCP-0060), damit Tests mit mehreren Nutzern nicht an der Zulassung hängen; `false`: echte Regel.
+ */
+export async function signIn(h: Harness, steamId: string, o: { device?: string; admit?: boolean } = {}) {
+  if (o.admit !== false && !h.users.bySteamId(steamId)) h.users.admit(steamId, 'team');
   const s = await start(h);
   const r = await back(h, s, steamId);
   if (r.status !== 302) throw new Error(`Rücksprung: ${r.status}`);
-  const t = await redeem(h, s, { joinCode: o.joinCode ?? JOIN, device: o.device });
+  const t = await redeem(h, s, { device: o.device });
   if (t.status !== 200) throw new Error(`Token: ${t.status} ${t.text}`);
   return t.json!.token as string;
 }

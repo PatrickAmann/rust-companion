@@ -113,7 +113,7 @@ function setup(o: { db?: ReturnType<typeof openDb>; local?: { id: string; group:
 
 async function signedIn(s: ReturnType<typeof setup>) {
   s.companion.team(RELAY, 1, PROBE_TEAM);
-  expect(await s.companion.login(ADDRESS, 'Probe-PC', FAKE_COMPANION.joinCode)).toMatchObject({ ok: true });
+  expect(await s.companion.login(ADDRESS, 'Probe-PC')).toMatchObject({ ok: true });
   await s.settle();
   await s.companion.tick(true);
   await s.settle();

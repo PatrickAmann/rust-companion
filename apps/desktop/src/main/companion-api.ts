@@ -57,15 +57,13 @@ export class CompanionError extends Error {
   constructor(
     readonly kind: CompanionErrorKind,
     /**
-     * `attemptsLeft`: Restversuche für den Beitrittscode (RCP-0052, nur bei `join_code`); `candidates`: Auswahl bei
-     * `ambiguous` (RCP-0053)
+     * `candidates`: Auswahl bei `ambiguous` (RCP-0053)
      */
     readonly detail: {
       status?: number;
       code?: string;
       text?: string;
       retryMs?: number;
-      attemptsLeft?: number;
       candidates?: CompanionCandidate[];
       /** aktueller Stand bei 409 `changed` (RCP-0054) */
       item?: CompanionMapItem;
@@ -499,7 +497,8 @@ export interface CompanionSetupApi {
 export interface CompanionPublicApi {
   /** `steam: false`: der Server bietet keine Anmeldung per Steam an (401 wie jeder Pfad ohne Token) */
   auth(): Promise<{ steam: boolean }>;
-  exchange(input: { state: string; verifier: string; device: string; joinCode?: string }): Promise<CompanionIssued>;
+  /** RCP-0060: ohne Beitrittscode; ein Server, der noch einen verlangt, antwortet mit `join_code` */
+  exchange(input: { state: string; verifier: string; device: string }): Promise<CompanionIssued>;
 }
 
 /** Adresse, unter der die Anmeldung per Steam beginnt (Schritt 1); `challenge` = base64url(sha256(verifier)) */
@@ -970,22 +969,18 @@ export function parseAuth(v: unknown): { steam: boolean } {
 function parseRefusal(v: unknown): {
   code: string;
   text: string;
-  attemptsLeft?: number;
   candidates?: CompanionCandidate[];
   item?: CompanionMapItem;
   base?: CompanionBase;
 } {
   const o = obj(v);
   const code = typeof o.error === 'string' && /^[a-z_]{1,40}$/.test(o.error) ? o.error : invalid();
-  const left = o.attemptsLeft;
-  const attemptsLeft =
-    typeof left === 'number' && Number.isInteger(left) && left >= 0 && left <= 100 ? { attemptsLeft: left } : {};
   // Kandidaten nur bei `ambiguous` (RCP-0053); unlesbare machen die ganze Antwort unlesbar
   const more = code === 'ambiguous' && o.candidates !== undefined ? { candidates: candidates(o.candidates) } : {};
   // aktueller Stand bei `changed` (RCP-0054); unlesbar macht die ganze Antwort unlesbar
   const item = code === 'changed' && o.item !== undefined ? { item: parseMapItem(o.item) } : {};
   const base = code === 'changed' && o.base !== undefined ? { base: parseBase(o.base) } : {};
-  return { code, text: str(o.text, TEXT_MAX, true), ...attemptsLeft, ...more, ...item, ...base };
+  return { code, text: str(o.text, TEXT_MAX, true), ...more, ...item, ...base };
 }
 
 const coord = (v: unknown): number =>
@@ -1455,7 +1450,6 @@ export function companionPublicApi(address: string, fetchImpl: typeof fetch = fe
           state: input.state,
           verifier: input.verifier,
           device: input.device,
-          ...(input.joinCode ? { joinCode: input.joinCode } : {}),
         }),
       ),
   };

@@ -16,22 +16,21 @@ export interface Config {
   /** Adresse der API des Servers (`RC_API_LISTEN`, RCP-0051); ohne sie lauscht der Bot auf nichts */
   apiListen?: { host: string; port: number };
   /**
-   * Anmeldung per Steam (RCP-0052): nur mit `RC_API_LISTEN`, `RC_API_PUBLIC_URL` und `RC_API_JOIN_CODE`.
-   * Der Beitrittscode ist ein Geheimnis: nie im Log, nie in einer Fehlermeldung.
+   * Anmeldung per Steam (RCP-0052): mit `RC_API_LISTEN` und `RC_API_PUBLIC_URL`. RCP-0060: ohne Beitrittscode,
+   * zugelassen wird über das Team.
    */
-  login?: { publicUrl: PublicUrl; joinCode: string; teamKeyFile?: string; codeKeyFile?: string };
+  login?: { publicUrl: PublicUrl; teamKeyFile?: string; codeKeyFile?: string };
   /**
    * Betreiber (`RC_API_OPERATORS`, RCP-0057, nur mit `RC_API_LISTEN`): SteamID64, die beim Anmelden und für schon
    * bekannte Nutzer beim Start Betreiber werden. Die Variable setzt die Rolle nur, sie nimmt sie nie.
    */
   operators?: string[];
-  /** gesetzt, wenn genau eine der beiden Variablen der Anmeldung fehlt (Name der fehlenden) */
-  loginMissing?: 'RC_API_PUBLIC_URL' | 'RC_API_JOIN_CODE';
+  /**
+   * RCP-0060: `RC_API_JOIN_CODE` ist gesetzt, wird aber nicht mehr verwendet (Bestand); der Dienst schreibt das
+   * einmal ins Log, ohne den Wert
+   */
+  joinCodeIgnored?: boolean;
 }
-
-/** Länge des Beitrittscodes */
-export const JOIN_CODE_MIN = 8;
-export const JOIN_CODE_MAX = 128;
 
 export class ConfigError extends Error {}
 
@@ -63,23 +62,15 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const dataDir = env.RC_DATA_DIR?.trim();
   if (!dataDir) throw new ConfigError('RC_DATA_DIR fehlt (Datenordner für bot.key und rust-companion.sqlite)');
   const rawUrl = env.RC_API_PUBLIC_URL?.trim() || undefined;
-  const joinCode = env.RC_API_JOIN_CODE?.trim() || undefined;
-  if ((rawUrl || joinCode) && !apiListen) {
-    throw new ConfigError('RC_API_PUBLIC_URL und RC_API_JOIN_CODE gelten nur mit RC_API_LISTEN');
+  // RCP-0060: der Beitrittscode entfällt; eine gesetzte Variable (Bestand) wird nicht gelesen, nur gemeldet
+  const joinCodeIgnored = (env.RC_API_JOIN_CODE?.trim() ?? '') !== '';
+  if (rawUrl && !apiListen) {
+    throw new ConfigError('RC_API_PUBLIC_URL gilt nur mit RC_API_LISTEN');
   }
   const publicUrl = rawUrl === undefined ? undefined : parsePublicUrl(rawUrl);
   if (rawUrl !== undefined && !publicUrl) {
     throw new ConfigError(
       `RC_API_PUBLIC_URL muss https://<host>[/<pfad>] sein (http:// nur für 127.0.0.1/localhost; ohne ?, # und Zugangsdaten), ist aber "${rawUrl}"`,
-    );
-  }
-  // Inhalt des Codes nie in der Meldung
-  if (
-    joinCode !== undefined &&
-    (joinCode.length < JOIN_CODE_MIN || joinCode.length > JOIN_CODE_MAX || /\p{C}/u.test(joinCode))
-  ) {
-    throw new ConfigError(
-      `RC_API_JOIN_CODE muss ${JOIN_CODE_MIN} bis ${JOIN_CODE_MAX} druckbare Zeichen haben (der Wert steht hier bewusst nicht)`,
     );
   }
   const teamKeyFile = env.RC_API_TEAM_KEY_FILE?.trim() || undefined;
@@ -117,12 +108,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     }
     operators = [...new Set(list)];
   }
-  const login =
-    publicUrl && joinCode
-      ? { publicUrl, joinCode, ...(teamKeyFile && { teamKeyFile }), ...(codeKeyFile && { codeKeyFile }) }
-      : undefined;
-  const loginMissing =
-    login || (!publicUrl && !joinCode) ? undefined : publicUrl ? 'RC_API_JOIN_CODE' : 'RC_API_PUBLIC_URL';
+  const login = publicUrl
+    ? { publicUrl, ...(teamKeyFile && { teamKeyFile }), ...(codeKeyFile && { codeKeyFile }) }
+    : undefined;
   return {
     ...(piscordUrl && { piscordUrl }),
     dataDir,
@@ -131,7 +119,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ...(steamKey && { steamKey }),
     ...(apiListen && { apiListen }),
     ...(login && { login }),
-    ...(loginMissing && { loginMissing }),
+    ...(joinCodeIgnored && { joinCodeIgnored }),
     ...(operators && { operators }),
   };
 }

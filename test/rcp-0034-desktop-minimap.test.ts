@@ -446,19 +446,41 @@ describe('RCP-0034 Grenze Easy Anti-Cheat', () => {
       ]) {
         expect(code, `${login}: ${bad}`).not.toContain(bad);
       }
-      // Schließen nie blockierbar, keine neuen Fenster, keine Berechtigungen
+      // Schließen nie blockierbar, keine neuen Fenster
       expect(code, login).toMatch(/on\('will-prevent-unload', \(e\) => e\.preventDefault\(\)\)/);
       expect(code, login).toContain("setWindowOpenHandler(() => ({ action: 'deny' }))");
-      expect(code, login).toContain('setPermissionRequestHandler((_wc, _permission, callback) => callback(false))');
+      // RCP-0060: beide nutzen die geteilte Sitzung (nur im Speicher), nie eine eigene Partition
+      expect(code, login).toContain('const ses = loginSession();');
+      expect(code, login).toContain('session: ses,');
+      expect(code, login).not.toContain('fromPartition');
     }
+    // RCP-0060: die geteilte Sitzung: nicht dauerhaft, keine Berechtigungen, keine Downloads, Sperrregeln je Fenster
+    const shared = read(path.join(root, 'apps/desktop/src/main/login-session.ts'));
+    expect(shared).not.toContain('persist:');
+    expect(shared.match(/fromPartition\(/g)).toHaveLength(1);
+    expect(shared).toContain('setPermissionRequestHandler((_wc, _permission, callback) => callback(false))');
+    expect(shared).toContain('setPermissionCheckHandler(() => false)');
+    expect(shared).toMatch(/on\('will-download', \(e, item\) => \{\s*e\.preventDefault\(\);\s*item\.cancel\(\);/);
+    expect(shared).toContain('callback({ cancel: rule ? rule(details.url) : false })');
+    // nur die Anmeldefenster nutzen sie; die Fenster der App nie
+    expect(
+      files
+        .filter((f) => /loginSession\(/.test(read(f)))
+        .map((f) => path.basename(f))
+        .sort(),
+    ).toEqual(['companion-login.ts', 'login-session.ts', 'login.ts']);
+    expect(files.filter((f) => /fromPartition\(/.test(read(f))).map((f) => path.basename(f))).toEqual([
+      'login-session.ts',
+    ]);
     // Anmelde-Fenster des Companion-Servers: Navigationsregel, Ende, Downloads, Berechtigungsprüfung, Titel
     const comp = read(path.join(root, 'apps/desktop/src/main/companion-login.ts'));
     expect(comp).toContain("wc.on('will-navigate', (e) => guard(e))");
     expect(comp).toContain("wc.on('will-redirect', (e) => guard(e))");
     expect(comp).toMatch(/if \(!companionNavAllowed\(e\.url, opts\.address\)\) e\.preventDefault\(\)/);
     expect(comp).toMatch(/if \(check\(e\.url\)\) return e\.preventDefault\(\)/);
-    expect(comp).toContain('setPermissionCheckHandler(() => false)');
-    expect(comp).toMatch(/on\('will-download', \(e, item\) => \{\s*e\.preventDefault\(\);\s*item\.cancel\(\);/);
+    // RCP-0060: keine Anfrage an Facepunch aus diesem Fenster (geteilte Steam-Sitzung)
+    expect(comp).toContain('const unrestrict = restrictRequests(wc, companionRequestBlocked);');
+    expect(comp).toContain('unrestrict();');
     expect(comp).toContain('win.setTitle(companionLoginTitle(url, opts.address))');
     expect(comp).toContain("win.on('page-title-updated', (e) => e.preventDefault())");
     // RCP-0057: „Server einrichten“ öffnet kein eigenes Fenster, sondern dasselbe Login-Fenster der Kopplung (`login.ts`)

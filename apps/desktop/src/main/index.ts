@@ -29,6 +29,7 @@ import { fileThumbCache } from './cameras.js';
 import { createDesktopCore, type DesktopCore } from './core.js';
 import { companionApi, companionPublicApi } from './companion-api.js';
 import { captureCompanionLogin } from './companion-login.js';
+import { clearLoginSession } from './login-session.js';
 import { createFakePorts, createFakeRustLog, fakeObserved } from './fake.js';
 import { memoryHotkeys, type HotkeyPort } from './hotkeys.js';
 import { captureLogin } from './login.js';
@@ -406,6 +407,8 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
   const spoken: string[] = [];
   /** Probe-Modus: Adressen, die die App im Browser geöffnet hätte */
   const opened: string[] = [];
+  /** RCP-0060: wie oft die geteilte Sitzung der Anmeldefenster geleert wurde (Probe-Modus, Rauchtest) */
+  let loginSessionClears = 0;
   /** Hält offene Benachrichtigungen fest, sonst räumt die Speicherverwaltung sie samt Klick-Rückruf weg */
   const open = new Set<Notification>();
   const notify = (n: Notice) => {
@@ -526,6 +529,12 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
           },
     // „Server einrichten“ (RCP-0057): dasselbe Facepunch-Fenster wie bei der eigenen Kopplung (im Probe-Modus mit der
     // gestellten Anmeldeseite); der Rücksprung geht nur an den Companion-Server, die App löst ihn nie ein
+    // RCP-0060: geteilte Sitzung der Anmeldefenster leeren (Kopplung entfernen, vom Companion-Server abmelden); im
+    // Probe-Modus zusätzlich gezählt
+    clearLoginSession: () => {
+      loginSessionClears += 1;
+      clearLoginSession();
+    },
     companionSetupWindow: () =>
       mainWindow && !mainWindow.isDestroyed()
         ? captureLogin({
@@ -680,6 +689,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
                 companionRequests: ports.probe.companionRequests(),
                 companionReports: ports.probe.companionReports(),
                 companionSetup: ports.probe.companionSetup(),
+                loginSessionClears,
               };
             }
             return null;

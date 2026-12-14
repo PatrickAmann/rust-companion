@@ -84,7 +84,7 @@ export interface BridgeDeps {
   tracker?: TrackerBridge;
   /** Companion-Server (RCP-0051); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
   companion?: Pick<DesktopCompanion, 'state' | 'set' | 'remove' | 'check'> &
-    Partial<Pick<DesktopCompanion, 'login' | 'joinCode' | 'cancelLogin' | 'logout' | 'revokeDevice'>>;
+    Partial<Pick<DesktopCompanion, 'login' | 'cancelLogin' | 'logout' | 'revokeDevice'>>;
   /** „Server einrichten“ am Companion-Server (RCP-0057); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
   serverSetup?: Pick<
     DesktopServerSetup,
@@ -546,9 +546,10 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
       CHANNELS.checkCompanion,
       guard(() => companion.check()),
     );
-    // Anmeldung per Steam (RCP-0052): nur aus dem Hauptfenster; Beitrittscode und Gerätename gehen nur hinein
-    const { login, joinCode, cancelLogin, logout, revokeDevice } = companion;
-    if (login && joinCode && cancelLogin && logout && revokeDevice) {
+    // Anmeldung per Steam (RCP-0052): nur aus dem Hauptfenster; der Gerätename geht nur hinein (RCP-0060: kein
+    // Beitrittscode mehr)
+    const { login, cancelLogin, logout, revokeDevice } = companion;
+    if (login && cancelLogin && logout && revokeDevice) {
       const main =
         <T>(fn: (...args: unknown[]) => T) =>
         (event: unknown, ...args: unknown[]): T => {
@@ -558,13 +559,7 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
       const short = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
       ipc.handle(
         CHANNELS.companionLogin,
-        main((address, device, code) =>
-          short(address, 400) && short(device, 200) && short(code, 200) ? login(address, device, code) : BAD_INPUT,
-        ),
-      );
-      ipc.handle(
-        CHANNELS.companionJoin,
-        main((code) => (short(code, 200) ? joinCode(code) : BAD_INPUT)),
+        main((address, device) => (short(address, 400) && short(device, 200) ? login(address, device) : BAD_INPUT)),
       );
       ipc.handle(
         CHANNELS.companionCancel,

@@ -1,11 +1,18 @@
-// Anmelde-Fenster für den Companion-Server (RCP-0052): eigene Sitzung nur im Speicher (Cookies nötig, der Server
-// bindet den Vorgang an ein Cookie), Sandbox, kein Preload, kein Node, keine Brücke. Navigieren darf es nur zur
-// eingetragenen Adresse des Servers und zu Steam; neue Fenster, Downloads und Berechtigungen gibt es nicht. Die App
-// liest aus dem Fenster nichts außer dem Erreichen von `<adresse>/auth/done?state=…`.
-import { BrowserWindow, session } from 'electron';
-import { companionDoneState, companionLoginTitle, companionNavAllowed } from './companion-login-url.js';
+// Anmelde-Fenster für den Companion-Server (RCP-0052): Sandbox, kein Preload, kein Node, keine Brücke. Navigieren darf
+// der Hauptrahmen nur zur eingetragenen Adresse des Servers und zu Steam; neue Fenster, Downloads und Berechtigungen
+// gibt es nicht. Die App liest aus dem Fenster nichts außer dem Erreichen von `<adresse>/auth/done?state=…`.
+// RCP-0060: die Sitzung (Cookies nötig, der Server bindet den Vorgang an ein Cookie) teilt es sich mit den anderen
+// Anmeldefenstern (`login-session.ts`, nur im Speicher): Steam kann darin schon angemeldet sein. Deshalb darf dieses
+// Fenster nichts bei Facepunch anfragen (`companionRequestBlocked`, auch nicht aus Unterrahmen).
+import { BrowserWindow } from 'electron';
+import {
+  companionDoneState,
+  companionLoginTitle,
+  companionNavAllowed,
+  companionRequestBlocked,
+} from './companion-login-url.js';
+import { loginSession, restrictRequests } from './login-session.js';
 
-let counter = 0;
 const TITLE = 'Am Companion-Server anmelden';
 
 /**
@@ -18,14 +25,8 @@ export function captureCompanionLogin(opts: {
   startUrl: string;
 }): Promise<string | null> {
   return new Promise((resolve) => {
-    // nicht dauerhaft (ohne Präfix für dauerhafte Partitionen): Cookies von Steam und vom Server enden mit dem Fenster
-    const ses = session.fromPartition(`rc-companion-login-${Date.now()}-${++counter}`);
-    ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-    ses.setPermissionCheckHandler(() => false);
-    ses.on('will-download', (e, item) => {
-      e.preventDefault();
-      item.cancel();
-    });
+    // geteilte Sitzung nur im Speicher (RCP-0060): keine Berechtigungen, keine Downloads (`login-session.ts`)
+    const ses = loginSession();
     const win = new BrowserWindow({
       parent: opts.parent,
       modal: true,
@@ -43,15 +44,17 @@ export function captureCompanionLogin(opts: {
       },
     });
     win.removeMenu();
+    const wc = win.webContents;
+    // keine Anfrage an Facepunch aus diesem Fenster (die Steam-Sitzung darin kann geteilt sein)
+    const unrestrict = restrictRequests(wc, companionRequestBlocked);
     let done = false;
     const finish = (state: string | null) => {
       if (done) return;
       done = true;
-      void ses.clearStorageData().catch(() => undefined);
+      unrestrict();
       if (!win.isDestroyed()) win.destroy();
       resolve(state);
     };
-    const wc = win.webContents;
     /** Ende der Anmeldung erreicht? Dann schließt das Fenster */
     const check = (url: string): boolean => {
       const state = companionDoneState(url, opts.address);

@@ -2,7 +2,7 @@
 // Jede Anfrage braucht ein Geräte-Token (`Authorization: Bearer …`). Die Trackerliste ist dieselbe wie in Piscord.
 // Nie in Antworten oder im Log: Rust+-Token, Spieler-Token, Push-Zugangsdaten, Battlemetrics-Token, SteamIDs,
 // Geräte-Token.
-// RCP-0052 (nur mit `account`, also `RC_API_PUBLIC_URL` und `RC_API_JOIN_CODE`): Anmeldung per Steam unter `/auth/`
+// RCP-0052 (nur mit `account`, also `RC_API_PUBLIC_URL`): Anmeldung per Steam unter `/auth/`
 // und `POST /api/v1/auth/token` ohne Token, eigene Geräte (`/api/v1/me`), Team-Meldung (`/api/v1/team`). SteamIDs
 // gehen nur an den Nutzer selbst und an Teilnehmer mit Team-Beziehung; im Log nie, Nutzer dort nur als Nummer.
 // Der Reverse-Proxy reicht Pfade ohne den Pfadteil von `RC_API_PUBLIC_URL` weiter: der Server sieht immer `/api/…`
@@ -21,6 +21,8 @@
 // Geheimnis: nie im Log, in keiner Antwort, eng begrenzt), entkoppeln, Haupt-Account und aktiver Server.
 // RCP-0059: Piscord an/aus und Bot-Code einlösen (`PUT /api/v1/setup/piscord`; der Code ist ein Geheimnis wie oben),
 // Automatik des aktiven Servers (`PUT /api/v1/setup/auto`; folgt den Team-Meldungen des Haupt-Accounts).
+// RCP-0060: kein Beitrittscode mehr; zugelassen wird beim Token-Abruf über das Team (`login.ts`). `GET /api/v1/auth`
+// behält seine Form (ältere Apps prüfen sie streng).
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { AppSetup, AppTracker, SetupAccount } from '@rust-companion/core/app.js';

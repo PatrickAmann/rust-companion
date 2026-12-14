@@ -138,7 +138,7 @@ describe('RCP-0057 E: „Server einrichten“ in der App (unechter Server)', () 
     expect(r).toMatchObject({ ok: true });
     expect(r.text).toContain('Probe-Spieler');
     expect(s.links).toEqual([[FAKE_CODE, false]]);
-    expect(s.server.setupLinks()).toEqual({ links: 1, allCodes: true, sawToken: false, botCodes: 0 });
+    expect(s.server.setupLinks()).toEqual({ links: 1, allCodes: true, sawToken: false, botCodes: 0, extraFields: 0 });
     await s.settle();
     const st = s.setup.state();
     expect(st.accounts.map((a) => [a.steamName, a.via])).toEqual([

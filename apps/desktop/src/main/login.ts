@@ -1,8 +1,9 @@
-// Login-Fenster für die Rust+-Kopplung: eigene Sitzung, kein Node, keine Brücke. Liest den Rücksprung aus.
-import { BrowserWindow, session } from 'electron';
+// Login-Fenster für die Rust+-Kopplung: kein Node, keine Brücke. Liest den Rücksprung aus.
+// RCP-0060: die Sitzung teilt es sich mit den anderen Anmeldefenstern (`login-session.ts`, nur im Speicher), damit
+// Steam nur einmal je Lauf nach dem Passwort fragt.
+import { BrowserWindow } from 'electron';
+import { loginSession } from './login-session.js';
 import { isLoginReturn, loginHost } from './login-url.js';
-
-let counter = 0;
 
 /**
  * Öffnet `loginUrl` in einem eigenen Fenster und wartet auf den Rücksprung nach `returnUrl` mit Code.
@@ -17,10 +18,9 @@ export function captureLogin(opts: {
 }): Promise<string | null> {
   const title = opts.title ?? 'Rust+-Account koppeln';
   return new Promise((resolve) => {
-    // Die Partition ist nicht dauerhaft (kein Präfix dafür), die Sitzung lebt nur im Speicher: Steam-Cookies enden mit dem Fenster.
-    const partition = `rc-login-${Date.now()}-${++counter}`;
-    const ses = session.fromPartition(partition);
-    ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    // geteilte Sitzung nur im Speicher (RCP-0060): keine Berechtigungen, keine Downloads; Steam-Cookies enden mit der App
+    // oder beim Abmelden bzw. „Kopplung entfernen“
+    const ses = loginSession();
     const win = new BrowserWindow({
       parent: opts.parent,
       modal: true,
@@ -42,7 +42,6 @@ export function captureLogin(opts: {
     const finish = (result: string | null) => {
       if (done) return;
       done = true;
-      void ses.clearStorageData().catch(() => undefined);
       if (!win.isDestroyed()) win.destroy();
       resolve(result);
     };

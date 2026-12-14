@@ -188,8 +188,18 @@ export function App() {
       window.rc
         .link()
         .then((r) => {
-          if (r.ok) setNotice({ ok: true, text: `Gekoppelt: ${r.steamName}, gültig bis ${DATE.format(r.expiresAt)}` });
-          else if (r.reason !== 'cancelled') setNotice({ ok: false, text: r.text });
+          if (r.ok) {
+            const own = `Gekoppelt: ${r.steamName}, gültig bis ${DATE.format(r.expiresAt)}`;
+            // RCP-0060: als Betreiber im selben Zug auch der Account am Companion-Server; scheitert das, gilt die
+            // eigene Kopplung trotzdem
+            setNotice(
+              r.server
+                ? r.server.ok
+                  ? { ok: true, text: `${own}. ${r.server.text}` }
+                  : { ok: false, text: `${own}. Am Companion-Server nicht erneuert: ${r.server.text}` }
+                : { ok: true, text: own },
+            );
+          } else if (r.reason !== 'cancelled') setNotice({ ok: false, text: r.text });
         }, fail)
         .finally(reload);
     },

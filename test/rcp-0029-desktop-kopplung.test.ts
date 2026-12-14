@@ -515,16 +515,20 @@ describe('RCP-0029 Probe-Daten', () => {
 });
 
 describe('RCP-0029 Login-Fenster (statisch aus den Quellen)', () => {
-  it('[AK Login-Fenster] eigene Sitzung ohne persist, Sandbox, kein Node, kein Preload, keine neuen Fenster', async () => {
+  it('[AK Login-Fenster] Sitzung ohne persist (seit RCP-0060 geteilt), Sandbox, kein Node, kein Preload, keine neuen Fenster', async () => {
     const { readFileSync } = await import('node:fs');
     const src = readFileSync(new URL('../apps/desktop/src/main/login.ts', import.meta.url), 'utf8');
-    expect(src).toContain('session.fromPartition(partition)');
-    expect(src).not.toContain('persist:');
+    const shared = readFileSync(new URL('../apps/desktop/src/main/login-session.ts', import.meta.url), 'utf8');
+    // RCP-0060: die Sitzung nur im Speicher teilen sich die Anmeldefenster (`login-session.ts`)
+    expect(src).toContain('const ses = loginSession();');
+    expect(shared).toContain('session.fromPartition(`rc-login-');
+    expect(src + shared).not.toContain('persist:');
     expect(src).toContain('sandbox: true');
     expect(src).toContain('contextIsolation: true');
     expect(src).toContain('nodeIntegration: false');
     expect(src).not.toContain('preload');
     expect(src).toContain("setWindowOpenHandler(() => ({ action: 'deny' }))");
-    expect(src).toContain('clearStorageData');
+    // geleert wird die geteilte Sitzung beim Abmelden und bei „Kopplung entfernen“, nicht beim Schließen des Fensters
+    expect(shared).toContain('clearStorageData');
   });
 });

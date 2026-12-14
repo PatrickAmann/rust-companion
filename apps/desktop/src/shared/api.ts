@@ -355,7 +355,16 @@ export interface AppState {
 }
 
 export type LinkResult =
-  | { ok: true; steamName: string; expiresAt: number }
+  | {
+      ok: true;
+      steamName: string;
+      expiresAt: number;
+      /**
+       * RCP-0060: als Betreiber erneuert die App im selben Zug den Account am Companion-Server (gleiche SteamID);
+       * Ergebnis dieses zweiten Teils, ohne Angabe: nicht versucht
+       */
+      server?: { ok: boolean; text: string };
+    }
   | { ok: false; reason: 'cancelled' | 'busy' | 'invalid' | 'unavailable' | 'push'; text: string };
 
 export interface DesktopApi {
@@ -506,14 +515,12 @@ export interface DesktopApi {
   checkCompanion(): Promise<ActionResult>;
   /**
    * Anmeldung per Steam am Server unter `address` (RCP-0052): öffnet das Anmelde-Fenster und löst danach das
-   * Geräte-Token ein. `device`: Name dieses Geräts am Server (leer: „Desktop-App“); `joinCode`: Beitrittscode, nur
-   * bei der ersten Anmeldung nötig (sonst leer). Fehlt der Code oder ist er falsch, steht `joinCode` in der Antwort
-   * und im Stand; dann geht es mit `companionJoin` weiter, ohne neue Anmeldung bei Steam. Nur im Hauptfenster.
+   * Geräte-Token ein. `device`: Name dieses Geräts am Server (leer: „Desktop-App“). RCP-0060: ohne Beitrittscode;
+   * lehnt der Server ab (nicht im Team, älterer Server mit Beitrittscode), steht `refusal` in der Antwort und im
+   * Stand. Nur im Hauptfenster.
    */
-  companionLogin(address: string, device: string, joinCode: string): Promise<CompanionLoginResult>;
-  /** Beitrittscode zur laufenden Anmeldung nachreichen (nur im Hauptfenster) */
-  companionJoin(joinCode: string): Promise<CompanionLoginResult>;
-  /** Laufende Anmeldung verwerfen (nach einer Nachfrage nach dem Beitrittscode) */
+  companionLogin(address: string, device: string): Promise<CompanionLoginResult>;
+  /** Hinweis einer abgelehnten Anmeldung verwerfen (RCP-0060) */
   companionCancel(): Promise<ActionResult>;
   /** Abmelden: widerruft dieses Gerät am Server und löscht das Token in der App (nur im Hauptfenster) */
   companionLogout(): Promise<ActionResult>;
@@ -717,7 +724,6 @@ export const CHANNELS = {
   removeCompanion: 'rc:companion-remove',
   checkCompanion: 'rc:companion-check',
   companionLogin: 'rc:companion-login',
-  companionJoin: 'rc:companion-join',
   companionCancel: 'rc:companion-cancel',
   companionLogout: 'rc:companion-logout',
   revokeCompanionDevice: 'rc:companion-revoke',
@@ -1558,23 +1564,28 @@ export interface CompanionState {
   checkedAt: number | null;
   problem: string | null;
   rejected: boolean;
-  /** Anmeldung per Steam (RCP-0052): läuft gerade?, Nachfrage nach dem Beitrittscode */
+  /** Anmeldung per Steam (RCP-0052): läuft gerade?, abgelehnt (RCP-0060)? */
   login: CompanionLoginState;
   /** Wie die App am Server angemeldet ist; `null` ohne Server */
   account: CompanionAccountState | null;
 }
 
-/** Laufende Anmeldung per Steam (RCP-0052); Prüfwert und Beitrittscode bleiben im Hauptprozess */
+/** Anmeldung per Steam (RCP-0052); der Prüfwert bleibt im Hauptprozess */
 export interface CompanionLoginState {
   /** `window`: Anmelde-Fenster offen; `redeem`: Token wird eingelöst */
   busy: 'window' | 'redeem' | null;
-  /** Der Server verlangt den Beitrittscode: Restversuche und Text; `null`: keine Nachfrage offen */
-  joinCode: { attemptsLeft: number; text: string } | null;
-  /** Adresse der laufenden Anmeldung */
+  /**
+   * RCP-0060: letzte Anmeldung abgelehnt: `no_access` „Kein Zugang“ (nicht im Team eines Nutzers des Servers),
+   * `old_server` (älterer Server verlangt einen Beitrittscode); `null`: keine Ablehnung offen
+   */
+  refusal: CompanionRefusal | null;
+  /** Adresse der abgelehnten Anmeldung (für „Erneut anmelden“) */
   address: string | null;
 }
 
-export type CompanionLoginResult = ActionResult & { joinCode?: { attemptsLeft: number } };
+export type CompanionRefusal = 'no_access' | 'old_server';
+
+export type CompanionLoginResult = ActionResult & { refusal?: CompanionRefusal };
 
 /** Ein gekoppelter Rust+-Account am Companion-Server (RCP-0057, „Server einrichten“); ohne Geheimnisse */
 export interface ServerSetupAccount {
@@ -1638,6 +1649,11 @@ export interface ServerSetupState {
   problem: string | null;
   /** Gibt es das Facepunch-Fenster in dieser App? (ohne: kein Koppeln) */
   canLink: boolean;
+  /**
+   * RCP-0060: Angebot „Rust+-Account für Piscord koppeln“: Betreiber, Piscord am Server verfügbar, noch kein gültiger
+   * Rust+-Account am Server gekoppelt und ein Fenster vorhanden. Ein Klick öffnet direkt das Facepunch-Fenster.
+   */
+  offer: boolean;
 }
 
 /** Piscord am Companion-Server (RCP-0059); ohne Adresse, Code und Schlüssel */

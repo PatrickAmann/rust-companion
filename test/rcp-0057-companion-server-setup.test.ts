@@ -181,10 +181,10 @@ describe('RCP-0057 A: Betreiber', () => {
     expect(cli('operator', ALICE)).toBe(0);
     expect(err.at(-1)).toBe('Der Account ist schon Betreiber');
     expect(cli('list')).toBe(0);
-    expect(out[0]).toBe('SteamID\tzugelassen\tzuletzt gesehen\tStatus\tRolle\tGeräte\tTracker');
+    expect(out[0]).toBe('SteamID\tzugelassen\tzugelassen über\tzuletzt gesehen\tStatus\tRolle\tGeräte\tTracker');
     expect(out[1]).toContain(`${ALICE}\t`);
-    expect(out[1]!.split('\t')[4]).toBe('Betreiber');
-    // noch nie angemeldet: vorab Betreiber, zugelassen ohne Beitrittscode
+    expect(out[1]!.split('\t')[5]).toBe('Betreiber');
+    // noch nie angemeldet: vorab Betreiber und damit zugelassen
     expect(cli('operator', BOB)).toBe(0);
     expect(h.users.bySteamId(BOB)).toMatchObject({ operator: true, admittedBy: 'operator' });
     expect(cli('operator', ALICE, 'off')).toBe(0);
@@ -229,9 +229,9 @@ describe('RCP-0057 A: Betreiber', () => {
     expect(r.stderr).not.toContain('kein-steam');
   });
 
-  it('[AK A] in RC_API_OPERATORS genannt: Anmeldung ohne Beitrittscode, danach Betreiber; /me sagt es', async () => {
+  it('[AK A] in RC_API_OPERATORS genannt: Anmeldung ohne weitere Prüfung, danach Betreiber; /me sagt es', async () => {
     const { h } = await setupHarness({ operators: [BOB] });
-    const token = await signIn(h, BOB, { joinCode: '' });
+    const token = await signIn(h, BOB, { admit: false });
     expect(h.users.bySteamId(BOB)).toMatchObject({ operator: true, admittedBy: 'operator' });
     expect((await h.call('GET', '/api/v1/me', { auth: bearer(token) })).json).toMatchObject({ operator: true });
     const alice = await signIn(h, ALICE);
@@ -467,8 +467,8 @@ describe('RCP-0057: Betrieb ganz ohne Piscord, von null an', () => {
     // wie `service.ts`: der Bot nimmt mit dem Team seines Haupt-Accounts teil
     Object.defineProperty(h.bot, 'stand', { get: () => h.app.team.current() });
     await h.app.start();
-    // Betreiber per RC_API_OPERATORS, ohne Beitrittscode
-    const op = await signIn(h, ALICE, { joinCode: '' });
+    // Betreiber per RC_API_OPERATORS, ohne weitere Prüfung
+    const op = await signIn(h, ALICE, { admit: false });
     expect((await setupOf(h, op)).accounts).toEqual([]);
     expect((await link(h, op, { code: CODE_ALICE })).status).toBe(201);
     // im Spiel „Pair with Server“: Pairing-Push für zwei Server

@@ -7,11 +7,12 @@
 // `desktopServerToken`, zusammen mit der Adresse), nie im Log, nie in einer Antwort an die Oberfläche; Löschen mit
 // `secure_delete` und geleertem WAL. Ins Log gehen nur feste Texte mit Art und Statuscode, keine Adresse, keine Namen.
 //
-// RCP-0052: Anmeldung per Steam (Anmelde-Fenster, Beitrittscode, Token einlösen), Abmelden, eigene Geräte und die
-// Team-Meldung. Prüfwert (`verifier`) und Beitrittscode bleiben im Speicher des Hauptprozesses und gehen nur an den
-// Server; die angemeldete SteamID steht mit dem Token in `desktopServerToken`. An den Server gehen nur Relay-ID und
-// Name des aktiven Rust-Servers und SteamIDs und Namen der Mitglieder des eigenen Teams aus Rust+ (`teamReport`);
-// nie Rust+-Token, Spieler-Token, Positionen oder SteamIDs außerhalb des eigenen Teams. SteamIDs nie ins Log.
+// RCP-0052: Anmeldung per Steam (Anmelde-Fenster, Token einlösen), Abmelden, eigene Geräte und die Team-Meldung.
+// Der Prüfwert (`verifier`) bleibt im Speicher des Hauptprozesses und geht nur an den Server; RCP-0060: ohne
+// Beitrittscode (zugelassen wird über das Team im Spiel, sonst „Kein Zugang“). Die angemeldete SteamID steht mit dem
+// Token in `desktopServerToken`. An den Server gehen nur Relay-ID und Name des aktiven Rust-Servers und SteamIDs und
+// Namen der Mitglieder des eigenen Teams aus Rust+ (`teamReport`); nie Rust+-Token, Spieler-Token, Positionen oder
+// SteamIDs außerhalb des eigenen Teams. SteamIDs nie ins Log.
 //
 // RCP-0053: Per Steam angemeldet gilt die Liste des aktiven Rust-Servers der App (`relay` in jedem Tracker-Aufruf):
 // eigene Einträge und die der Teammitglieder, je Eintrag Besitzer und Herkunft. Dazu Gruppen umbenennen und entfernen,
@@ -107,8 +108,6 @@ export const REPORT_MS = 15 * 60_000;
 export const REPORT_RETRY_MS = 60_000;
 /** Stand „Dein Team am Companion-Server“ und eigene Geräte: so oft fragt die App nach */
 export const TEAM_VIEW_MS = 60_000;
-/** Eine Anmeldung mit offener Nachfrage nach dem Beitrittscode gilt am Server 10 min ab Start */
-export const PENDING_MS = 10 * 60_000;
 /** Name des Geräts am Server, wenn der Nutzer keinen einträgt (der Rechnername geht nicht hinaus) */
 export const DEFAULT_DEVICE = 'Desktop-App';
 /** Relay-ID, wie der Server sie annimmt */
@@ -136,17 +135,13 @@ const NO_STEAM_KEY =
 
 /** `via`: Token von Hand (RCP-0051) oder per Steam angemeldet (RCP-0052, dann mit `steamId`) */
 type Config = { address: string; token: string; via: 'token' | 'steam'; steamId: string | null };
-/** Anmeldung mit offener Nachfrage nach dem Beitrittscode; `verifier` ist ein Geheimnis (nur im Speicher) */
-type Pending = {
-  address: string;
-  state: string;
-  verifier: string;
-  device: string;
-  at: number;
-  attemptsLeft: number;
-  text: string;
-  generation: number;
-};
+/** Anmeldung, deren Token eingelöst wird; `verifier` ist ein Geheimnis (nur im Speicher) */
+type Flow = { address: string; state: string; verifier: string; device: string; generation: number };
+/** RCP-0060: Kein Zugang (nicht im Team eines Nutzers) und älterer Server, der einen Beitrittscode verlangt */
+export const NO_ACCESS_TEXT =
+  'Du bist im Spiel nicht im Team eines Nutzers dieses Companion-Servers. Lass dich im Spiel ins Team einladen und melde dich dann erneut an.';
+export const OLD_SERVER_TEXT =
+  'Dieser Companion-Server ist älter und verlangt einen Beitrittscode; aktualisiere den Server.';
 
 /**
  * Zugang für die Anmeldung per Steam (RCP-0052); ohne Angabe gibt es sie nicht. `window` öffnet das Anmelde-Fenster
@@ -301,10 +296,9 @@ export interface DesktopCompanion {
   alarmLines(relayId: string, at: number): string[];
   /** Getrackte Spieler des Servers (nur BM-ID und Name), für „Zuweisen …“ in den Kämpfen */
   trackedPlayers(): { id: string; name: string }[];
-  /** Anmeldung per Steam (RCP-0052): Fenster, danach Token einlösen; bei `join_code` Nachfrage */
-  login(address: string, device: string, joinCode: string): Promise<CompanionLoginResult>;
-  /** Beitrittscode zur offenen Anmeldung nachreichen */
-  joinCode(code: string): Promise<CompanionLoginResult>;
+  /** Anmeldung per Steam (RCP-0052): Fenster, danach Token einlösen; RCP-0060: ohne Beitrittscode */
+  login(address: string, device: string): Promise<CompanionLoginResult>;
+  /** Verwirft den Hinweis einer abgelehnten Anmeldung („Kein Zugang“, älterer Server) */
   cancelLogin(): ActionResult;
   /** Widerruft dieses Gerät am Server und löscht das Token in der App */
   logout(): Promise<ActionResult>;
@@ -392,7 +386,8 @@ export function createCompanion(opts: {
   let adoptResult: string | null = null;
   // --- Anmeldung per Steam und Team-Meldung (RCP-0052) ---
   let loginBusy: 'window' | 'redeem' | null = null;
-  let pending: Pending | undefined;
+  /** RCP-0060: letzte abgelehnte Anmeldung (Kein Zugang, älterer Server), bis zur nächsten oder zum Verwerfen */
+  let refusal: { kind: 'no_access' | 'old_server'; address: string } | undefined;
   let me: { value: CompanionMe; at: number } | undefined;
   let teamView: { relayId: string; value: CompanionTeam; at: number } | undefined;
   /**
@@ -533,9 +528,6 @@ export function createCompanion(opts: {
     problemKind = null;
     rejected = false;
   }
-
-  /** Offene Nachfrage nach dem Beitrittscode, solange der Vorgang am Server gilt */
-  const pendingNow = (): boolean => pending !== undefined && now() - pending.at < PENDING_MS && now() >= pending.at;
 
   /** Vergisst alles über die Anmeldung und das Team des bisherigen Servers (neuer Server, entfernt, abgemeldet) */
   function resetAccount(): void {
@@ -786,7 +778,7 @@ export function createCompanion(opts: {
   function forget(): boolean {
     // auch ohne hinterlegten Server: eine laufende Prüfung speichert danach nichts mehr
     generation++;
-    pending = undefined;
+    refusal = undefined;
     const rows = db
       .select()
       .from(rustState)
@@ -818,8 +810,8 @@ export function createCompanion(opts: {
     };
   }
 
-  /** Löst das Token mit der Antwort des Anmelde-Fensters ein; bei `join_code` bleibt der Vorgang offen */
-  async function redeem(flow: Omit<Pending, 'attemptsLeft' | 'text'>, joinCode: string): Promise<CompanionLoginResult> {
+  /** Löst das Token mit der Antwort des Anmelde-Fensters ein; RCP-0060: ohne Beitrittscode */
+  async function redeem(flow: Flow): Promise<CompanionLoginResult> {
     const ports = opts.login!;
     let issued;
     try {
@@ -827,35 +819,31 @@ export function createCompanion(opts: {
         state: flow.state,
         verifier: flow.verifier,
         device: flow.device,
-        ...(joinCode ? { joinCode } : {}),
       });
     } catch (e) {
       if (stopped) return bad('Die App wird beendet.');
       if (flow.generation !== generation) return bad(CHANGED);
-      if (refusedAs(e, 'join_code') && e instanceof CompanionError) {
-        const left = e.detail.attemptsLeft ?? 0;
-        log('companion', joinCode ? 'Anmeldung: Beitrittscode abgelehnt' : 'Anmeldung: Beitrittscode verlangt');
-        if (left <= 0) {
-          pending = undefined;
-          return bad('Beitrittscode falsch. Dieser Anmeldevorgang ist verbraucht; bitte erneut mit Steam anmelden.');
-        }
-        const text = joinCode
-          ? `Beitrittscode falsch. Noch ${left} Versuch${left === 1 ? '' : 'e'}.`
-          : 'Dieser Companion-Server verlangt bei der ersten Anmeldung einen Beitrittscode. Du bekommst ihn von dem, der den Server betreibt.';
-        pending = { ...flow, attemptsLeft: left, text };
-        return { ok: false, text, joinCode: { attemptsLeft: left } };
+      // RCP-0060: nicht im Team eines Nutzers; der Vorgang am Server ist verbraucht, eine neue Anmeldung darf es erneut
+      // versuchen (mit der geteilten Sitzung meist ohne Passwort)
+      if (refusedAs(e, 'no_access')) {
+        log('companion', 'Anmeldung: kein Zugang (nicht im Team)');
+        refusal = { kind: 'no_access', address: flow.address };
+        return { ok: false, text: `Kein Zugang. ${NO_ACCESS_TEXT}`, refusal: 'no_access' };
+      }
+      // ein älterer Server verlangt noch einen Beitrittscode; die App hat dafür kein Feld mehr
+      if (refusedAs(e, 'join_code')) {
+        log('companion', 'Anmeldung: älterer Server verlangt einen Beitrittscode');
+        refusal = { kind: 'old_server', address: flow.address };
+        return { ok: false, text: OLD_SERVER_TEXT, refusal: 'old_server' };
       }
       log('companion', `Anmeldung fehlgeschlagen: ${kindOf(e)}`);
-      // Netz und Grenze: ein offener Vorgang bleibt für einen neuen Versuch mit dem Code
       if (e instanceof CompanionError && (e.kind === 'unreachable' || e.kind === 'timeout' || e.kind === 'limited')) {
-        if (pending) pending = { ...pending, text: problemText(e) };
         return bad(
           e.kind === 'limited'
             ? `Der Companion-Server nimmt gerade keine weiteren Versuche an. Bitte ${e.detail.retryMs ? waitText(e.detail.retryMs) : 'später'} erneut versuchen.`
             : `${problemText(e)} Nicht angemeldet.`,
         );
       }
-      pending = undefined;
       if (refusedAs(e, 'login_failed')) {
         return bad('Die Anmeldung ist ungültig oder abgelaufen. Bitte noch einmal mit Steam anmelden.');
       }
@@ -867,7 +855,6 @@ export function createCompanion(opts: {
       }
       return bad(`${problemText(e)} Nicht angemeldet.`);
     }
-    pending = undefined;
     if (stopped) return bad('Die App wird beendet.');
     if (flow.generation !== generation) return bad(CHANGED);
     generation++;
@@ -1249,8 +1236,8 @@ export function createCompanion(opts: {
         rejected: c !== undefined && rejected,
         login: {
           busy: loginBusy,
-          joinCode: pendingNow() ? { attemptsLeft: pending!.attemptsLeft, text: pending!.text } : null,
-          address: pendingNow() ? pending!.address : null,
+          refusal: refusal?.kind ?? null,
+          address: refusal?.address ?? null,
         },
         account: c ? accountState(c) : null,
       };
@@ -1315,7 +1302,7 @@ export function createCompanion(opts: {
       rejected = false;
       pausedUntil = -Infinity;
       lastFetch = -Infinity;
-      pending = undefined;
+      refusal = undefined;
       resetAccount();
       log('companion', 'Server hinterlegt');
       void tick(true);
@@ -1782,7 +1769,7 @@ export function createCompanion(opts: {
       return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
     },
 
-    async login(rawAddress, rawDevice, rawJoinCode) {
+    async login(rawAddress, rawDevice) {
       const ports = opts.login;
       if (!ports || !opts.api) return bad('Die Anmeldung per Steam steht in dieser App nicht zur Verfügung.');
       if (loginBusy) return bad('Eine Anmeldung läuft bereits.');
@@ -1790,9 +1777,7 @@ export function createCompanion(opts: {
       if (!parsed.ok) return bad(parsed.text);
       if (config()?.via === 'steam') return bad('Du bist bereits per Steam angemeldet. Bitte zuerst abmelden.');
       const device = printable(rawDevice, 32) || DEFAULT_DEVICE;
-      const joinCode = rawJoinCode.trim();
-      if (joinCode.length > 128) return bad('Der Beitrittscode ist zu lang.');
-      pending = undefined;
+      refusal = undefined;
       loginBusy = 'window';
       onChange();
       const before = generation;
@@ -1810,39 +1795,13 @@ export function createCompanion(opts: {
         const verifier = randomBytes(32).toString('base64url');
         const challenge = createHash('sha256').update(verifier, 'utf8').digest('base64url');
         log('companion', 'Anmeldung per Steam gestartet');
-        // der Vorgang am Server gilt 10 min ab dem Start im Fenster, nicht ab dem Einlösen
-        const started = now();
         const state = await ports.window(parsed.address, steamStartUrl(parsed.address, challenge));
         if (stopped) return bad('Die App wird beendet.');
         if (state === null) return bad('Anmeldung abgebrochen (Fenster geschlossen).');
         if (generation !== before) return bad(CHANGED);
         loginBusy = 'redeem';
         onChange();
-        return await redeem({ address: parsed.address, state, verifier, device, at: started, generation }, joinCode);
-      } finally {
-        loginBusy = null;
-        onChange();
-      }
-    },
-
-    async joinCode(raw) {
-      if (!pendingNow()) {
-        pending = undefined;
-        return bad('Keine Anmeldung offen (oder abgelaufen). Bitte erneut mit Steam anmelden.');
-      }
-      if (loginBusy) return bad('Eine Anmeldung läuft bereits.');
-      const code = raw.trim();
-      if (!code)
-        return {
-          ok: false,
-          text: 'Bitte den Beitrittscode eingeben.',
-          joinCode: { attemptsLeft: pending!.attemptsLeft },
-        };
-      if (code.length > 128) return bad('Der Beitrittscode ist zu lang.');
-      loginBusy = 'redeem';
-      onChange();
-      try {
-        return await redeem(pending!, code);
+        return await redeem({ address: parsed.address, state, verifier, device, generation });
       } finally {
         loginBusy = null;
         onChange();
@@ -1850,10 +1809,10 @@ export function createCompanion(opts: {
     },
 
     cancelLogin() {
-      const had = pending !== undefined;
-      pending = undefined;
+      const had = refusal !== undefined;
+      refusal = undefined;
       onChange();
-      return had ? { ok: true, text: 'Anmeldung verworfen.' } : bad('Keine Anmeldung offen.');
+      return had ? { ok: true, text: 'Hinweis verworfen.' } : bad('Keine abgelehnte Anmeldung.');
     },
 
     async logout() {
@@ -1953,7 +1912,7 @@ export function createCompanion(opts: {
 
     stop() {
       stopped = true;
-      pending = undefined;
+      refusal = undefined;
     },
   };
 }

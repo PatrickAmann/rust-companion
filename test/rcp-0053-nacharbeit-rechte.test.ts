@@ -29,7 +29,6 @@ import {
   CARL,
   DORA,
   harness,
-  JOIN,
   redeem,
   RELAY,
   signIn,
@@ -334,7 +333,7 @@ describe('RCP-0053 Nacharbeit: Rechte', () => {
     const { h } = await setup();
     h.app.tracker.mainUser();
     expect(h.users.bySteamId(MAIN)?.admittedBy).toBe('main');
-    const token = await signIn(h, MAIN, { joinCode: '' });
+    const token = await signIn(h, MAIN, { admit: false });
     // zweiter Account wird Haupt-Account
     h.db
       .insert(accounts)
@@ -365,11 +364,25 @@ describe('RCP-0053 Nacharbeit: Rechte', () => {
     ).toBe(true);
     const s = await start(h);
     await back(h, s, MAIN);
-    expect((await redeem(h, s, {})).json!.error).toBe('join_code');
+    // RCP-0060: ein früherer Haupt-Account braucht eine neue Zulassung (über das Team); es gibt einen Betreiber, sonst
+    // würde er als erster Nutzer zugelassen
+    h.users.setOperator(CARL, true, true);
+    expect((await redeem(h, s, {})).json!.error).toBe('no_access');
+    h.bot.stand = {
+      relayId: RELAY,
+      serverName: 'Mein Rust-Server',
+      steamId: MAIN2,
+      at: h.time.t,
+      leader: MAIN2,
+      members: [
+        { steamId: MAIN2, name: 'Zwei' },
+        { steamId: MAIN, name: 'Haupt' },
+      ],
+    };
     const s2 = await start(h);
     await back(h, s2, MAIN);
-    expect((await redeem(h, s2, { joinCode: JOIN })).status).toBe(200);
-    expect(h.users.bySteamId(MAIN)?.admittedBy).toBe('code');
+    expect((await redeem(h, s2, {})).status).toBe(200);
+    expect(h.users.bySteamId(MAIN)?.admittedBy).toBe('team');
     // nur abgelaufene Kopplung, nie zugelassen: keine Zulassung
     const e = await setup({ main: null });
     e.h.db

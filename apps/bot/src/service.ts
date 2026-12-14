@@ -192,7 +192,7 @@ function sharedBases(map: ReturnType<typeof createSharedMap>, login: NonNullable
   return bases;
 }
 
-/** Anmeldung per Steam, Nutzer und Teams (RCP-0052); nur mit `RC_API_PUBLIC_URL` und `RC_API_JOIN_CODE` */
+/** Anmeldung per Steam, Nutzer und Teams (RCP-0052); nur mit `RC_API_PUBLIC_URL` (RCP-0060: ohne Beitrittscode) */
 function accountOf(login: NonNullable<Config['login']>) {
   let key: Buffer;
   try {
@@ -206,21 +206,23 @@ function accountOf(login: NonNullable<Config['login']>) {
   }
   const tokens = createTokenStore(db);
   const users = createUserStore(db);
-  teams = createTeams({ db, key, bot: () => app.team.current() });
-  const map = createSharedMap({ db, teams });
+  const ownTeams = createTeams({ db, key, bot: () => app.team.current() });
+  teams = ownTeams;
+  const map = createSharedMap({ db, teams: ownTeams });
   return {
     tokens,
     account: {
       users,
-      teams,
+      teams: ownTeams,
       // RCP-0054: im Team geteilte Marker und Zonen der Karte
       map,
       // RCP-0055: geteilte Basen und Türcodes
       bases: sharedBases(map, login),
       login: createLogin({
         publicUrl: login.publicUrl,
-        joinCode: login.joinCode,
         users,
+        // RCP-0060: Zulassung über das Team des Bots oder frische Team-Meldungen zugelassener Nutzer
+        team: (steamId) => ownTeams.admits(steamId),
         tokens,
         steam: steamOpenId(),
         log,
@@ -321,7 +323,14 @@ if (api && config.apiListen) {
     (actual) => {
       log('api', `lauscht auf ${host}:${actual}`);
       if (config.login) log('api', `Anmeldung per Steam an, öffentliche Adresse ${config.login.publicUrl.base}`);
-      else if (config.loginMissing) log('api', `Anmeldung per Steam aus (${config.loginMissing} fehlt)`);
+      else if (config.joinCodeIgnored) log('api', 'Anmeldung per Steam aus (RC_API_PUBLIC_URL fehlt)');
+      // RCP-0060: Bestand mit Beitrittscode in der env-Datei; der Wert steht nie im Log
+      if (config.joinCodeIgnored) {
+        log(
+          'api',
+          'RC_API_JOIN_CODE ist gesetzt, wird aber nicht mehr verwendet (Zulassung über das Team); bitte aus der env-Datei entfernen',
+        );
+      }
     },
     (e: unknown) => {
       if (stopping) return;

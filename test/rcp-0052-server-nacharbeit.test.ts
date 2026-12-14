@@ -1,5 +1,5 @@
 // RCP-0052, Nacharbeit Serverseite nach Sicherheits-Review: Anmeldung nicht billig blockierbar (Vorgänge, Eimer je
-// Vorgang), Beitrittscode je SteamID, Cookie `__Host-`, `/info` ohne Team-Beziehung, gesammelte Ablehnungen per
+// Vorgang), Zulassung nicht mit einem Account sperrbar (seit RCP-0060 ohne Beitrittscode), Cookie `__Host-`, `/info` ohne Team-Beziehung, gesammelte Ablehnungen per
 // Zeitgeber, eigener Pfad für `team.key`, kein Mischstand im Team-Stand, Kopfzeilen bei 414/500, Sperre bei frischem
 // Bot-Stand, Token-Abruf während der Rückfrage bei Steam. Standardgrenzen, wo nicht anders gesagt.
 import { mkdtempSync, statSync } from 'node:fs';
@@ -25,7 +25,6 @@ import {
   challengeOf,
   DORA,
   harness,
-  JOIN,
   local,
   newVerifier,
   PUBLIC,
@@ -36,7 +35,6 @@ import {
   type Harness,
 } from './helpers/companion-login.js';
 
-const MIN = 60_000;
 const open: { close(): Promise<void> }[] = [];
 afterEach(async () => {
   vi.useRealTimers();
@@ -70,7 +68,7 @@ describe('Nacharbeit 1: Anmeldung ohne Token nicht billig blockierbar', () => {
     const r = await back(h, s, ALICE);
     expect(r.status).toBe(302);
     expect((await h.call('GET', local(r.headers.get('location')!))).text).toContain(PAGE_DONE);
-    expect((await redeem(h, s, { joinCode: JOIN })).status).toBe(200);
+    expect((await redeem(h, s, {})).status).toBe(200);
     // unbekanntes state läuft weiter über den (leeren) Eimer der Adresse
     expect((await h.call('GET', '/auth/done?state=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')).status).toBe(429);
     expect((await h.call('POST', '/api/v1/auth/token', { body: { state: 'unbekannt' } })).status).toBe(429);
@@ -88,52 +86,41 @@ describe('Nacharbeit 1: Anmeldung ohne Token nicht billig blockierbar', () => {
   });
 });
 
-describe('Nacharbeit 2: Erstzulassung nicht mit einem Account sperrbar', () => {
-  it('ein Angreifer-Account erschöpft sein Kontingent (5 je 24 h); ein anderer neuer Nutzer wird weiter zugelassen', async () => {
+describe('Nacharbeit 2: Erstzulassung nicht mit einem Account sperrbar (RCP-0060: ohne Beitrittscode)', () => {
+  it('abgelehnte Anmeldungen eines Accounts sperren weder ihn noch andere; Zulassung über das Team geht sofort', async () => {
     const h = await setup();
-    expect(DEFAULT_LOGIN_LIMITS.joinFailsPerAccount).toBe(5);
-    expect(DEFAULT_LOGIN_LIMITS.joinFailsPerHour).toBe(100);
-    const wrong = async (n: number) => {
+    // Alice meldet sich als erste an und ist Betreiber (sonst würde Bob als erster Nutzer Betreiber)
+    await signIn(h, ALICE, { admit: false });
+    for (let i = 0; i < 8; i++) {
       const s = await start(h);
       await back(h, s, BOB);
-      const out: number[] = [];
-      for (let i = 0; i < n; i++) out.push((await redeem(h, s, { joinCode: 'falsch-falsch' })).status);
-      return { s, out };
-    };
-    expect((await wrong(3)).out).toEqual([403, 403, 403]);
-    const second = await wrong(2);
-    expect(second.out).toEqual([403, 403]);
-    // fünf falsche: für Bob 24 h keine Codeprüfung, auch nicht mit dem richtigen Code
-    const locked = await redeem(h, second.s, { joinCode: JOIN });
-    expect(locked.status).toBe(429);
-    expect(Number(locked.headers.get('retry-after'))).toBe(24 * 3600);
-    const s3 = await start(h);
-    await back(h, s3, BOB);
-    expect((await redeem(h, s3, { joinCode: JOIN })).status).toBe(429);
-    // Carl ist nicht betroffen
-    expect(await signIn(h, CARL)).toMatch(/^rc_/);
-    // nach 24 h geht es für Bob wieder
-    h.time.t += 24 * 60 * MIN;
-    const s4 = await start(h);
-    await back(h, s4, BOB);
-    expect((await redeem(h, s4, { joinCode: JOIN })).status).toBe(200);
-    expect(h.logs.join('\n')).not.toContain(BOB);
-  });
-
-  it('Speicher der Zähler begrenzt: die älteste SteamID fällt weg', async () => {
-    const h = await setup({ loginLimits: { joinFailsPerAccount: 1, joinAccountsMax: 2 } });
-    for (const id of [BOB, CARL, DORA]) {
-      const s = await start(h);
-      await back(h, s, id);
-      expect((await redeem(h, s, { joinCode: 'falsch-falsch' })).status).toBe(403);
+      expect((await redeem(h, s, {})).json).toMatchObject({ error: 'no_access' });
     }
-    // Bobs Sperre ist mit dem Zähler verdrängt worden, Carls gilt noch
-    const b = await start(h);
-    await back(h, b, BOB);
-    expect((await redeem(h, b, { joinCode: JOIN })).status).toBe(200);
-    const c = await start(h);
-    await back(h, c, CARL);
-    expect((await redeem(h, c, { joinCode: JOIN })).status).toBe(429);
+    // Carl steht in Alices frischer Team-Meldung: zugelassen, Bobs Ablehnungen spielen keine Rolle
+    h.teams.report(1, ALICE, {
+      relayId: RELAY,
+      serverName: 'Mein Rust-Server',
+      members: [
+        { steamId: ALICE, name: 'Alice' },
+        { steamId: CARL, name: 'Carl' },
+      ],
+      leader: null,
+    });
+    expect(await signIn(h, CARL, { admit: false })).toMatch(/^rc_/);
+    // Bob wird ins Team eingeladen: die nächste Anmeldung gelingt ohne Wartezeit
+    h.teams.report(1, ALICE, {
+      relayId: RELAY,
+      serverName: 'Mein Rust-Server',
+      members: [
+        { steamId: ALICE, name: 'Alice' },
+        { steamId: BOB, name: 'Bob' },
+        { steamId: CARL, name: 'Carl' },
+      ],
+      leader: null,
+    });
+    expect(await signIn(h, BOB, { admit: false })).toMatch(/^rc_/);
+    expect(h.logs.join('\n')).not.toContain(BOB);
+    expect(h.logs.some((l) => /\d+ Anmeldung\(en\) abgelehnt \(kein_zugang\)/.test(l))).toBe(true);
   });
 });
 
@@ -147,11 +134,11 @@ describe('Nacharbeit 3: Cookie gegen Nachbar-Subdomains', () => {
     // ein zweites Cookie desselben Namens (etwa von einer Nachbar-Subdomain untergeschoben): abgelehnt
     const two = await back(h, s, ALICE, { cookie: `__Host-rc_login=fremd; ${s.cookie}` });
     expect(two.status).toBe(302);
-    expect((await redeem(h, s, { joinCode: JOIN })).json).toMatchObject({ error: 'login_failed' });
+    expect((await redeem(h, s, {})).json).toMatchObject({ error: 'login_failed' });
     // der alte Name gilt bei https nicht
     const s2 = await start(h);
     await back(h, s2, ALICE, { cookie: s2.cookie.replace('__Host-rc_login', 'rc_login') });
-    expect((await redeem(h, s2, { joinCode: JOIN })).json).toMatchObject({ error: 'login_failed' });
+    expect((await redeem(h, s2, {})).json).toMatchObject({ error: 'login_failed' });
     expect(h.steam.calls).toHaveLength(0);
   });
 
@@ -220,7 +207,6 @@ describe('Nacharbeit 5: gesammelte Ablehnungen gehen nicht verloren', () => {
     const db = openDb(':memory:');
     const login = createLogin({
       publicUrl: parsePublicUrl(PUBLIC)!,
-      joinCode: JOIN,
       users: createUserStore(db),
       tokens: createTokenStore(db),
       steam: { check: async () => 'valid' },
@@ -256,7 +242,6 @@ describe('Nacharbeit 6: Pfad für team.key', () => {
       RC_DATA_DIR: '/tmp/rc-data',
       RC_API_LISTEN: '127.0.0.1:8787',
       RC_API_PUBLIC_URL: 'https://c.example.org',
-      RC_API_JOIN_CODE: '12345678',
     };
     expect(loadConfig({ ...base, RC_API_TEAM_KEY_FILE: '/etc/rc/team.key' }).login).toMatchObject({
       teamKeyFile: '/etc/rc/team.key',
@@ -375,10 +360,10 @@ describe('Zusätzliche Tests aus dem Review', () => {
     const s = await start(h);
     const pending = back(h, s, ALICE);
     await vi.waitFor(() => expect(h.steam.calls.length + (release.length === 1 ? 1 : 0)).toBeGreaterThan(0));
-    const early = await redeem(h, s, { joinCode: JOIN });
+    const early = await redeem(h, s, {});
     expect(early.json).toMatchObject({ error: 'login_failed' });
     release('valid');
     expect((await pending).status).toBe(302);
-    expect((await redeem(h, s, { joinCode: JOIN })).status).toBe(200);
+    expect((await redeem(h, s, {})).status).toBe(200);
   });
 });

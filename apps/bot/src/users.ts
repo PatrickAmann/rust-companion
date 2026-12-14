@@ -1,5 +1,8 @@
-// Nutzer des Companion-Servers (RCP-0052): per Steam angemeldete, mit dem Beitrittscode zugelassene Steam-Accounts
-// (`api_users`) und ihre Geräte (`api_tokens` mit `user_id`). Kommandozeile `user list|block|unblock|operator`.
+// Nutzer des Companion-Servers (RCP-0052): per Steam angemeldete, zugelassene Steam-Accounts (`api_users`) und ihre
+// Geräte (`api_tokens` mit `user_id`). Kommandozeile `user list|block|unblock|operator`.
+// RCP-0060: zugelassen wird ohne Beitrittscode: der erste Nutzer (wird Betreiber, `first`), über das Team (`team`),
+// als Haupt-Account (`main`) oder als Betreiber (`operator`). `code` tragen Nutzer, die früher mit dem Beitrittscode
+// zugelassen wurden; sie bleiben zugelassen. Die Zulassung ist dauerhaft.
 // RCP-0057: Betreiber (`api_users.operator`) dürfen den Server einrichten; der Mensch am Host macht Nutzer dazu
 // (`user operator <SteamID> [off]` oder `RC_API_OPERATORS`).
 // SteamIDs stehen nie im Log; die Kommandozeile zeigt sie dem Betreiber auf dem Host.
@@ -14,6 +17,13 @@ export const STEAM_ID_RE = /^7656\d{13}$/;
 
 export type UserRow = typeof apiUsers.$inferSelect;
 
+/**
+ * Art der Zulassung (`api_users.admitted_by`): `team` über das Team (RCP-0060), `first` erster Nutzer und Betreiber
+ * (RCP-0060), `operator` Betreiber (RCP-0057), `main` Haupt-Account des Bots; `code` früher mit Beitrittscode
+ * (RCP-0052, nur Bestand), `revoked` früherer Haupt-Account (braucht bei der nächsten Anmeldung eine Zulassung)
+ */
+export type AdmittedBy = 'team' | 'first' | 'operator' | 'main' | 'code' | 'revoked';
+
 export interface DeviceInfo {
   id: number;
   name: string;
@@ -24,8 +34,17 @@ export interface DeviceInfo {
 export interface UserStore {
   byId(id: number): UserRow | undefined;
   bySteamId(steamId: string): UserRow | undefined;
-  /** Lässt einen Steam-Account zu (neue Zeile); gibt es ihn schon, die bestehende Zeile */
-  admit(steamId: string): UserRow;
+  /**
+   * Lässt einen Steam-Account zu (neue Zeile, `admitted_by` = `via`); gibt es ihn schon, die bestehende Zeile (ein
+   * früherer Haupt-Account, `revoked`, gilt danach als über `via` zugelassen)
+   */
+  admit(steamId: string, via: AdmittedBy): UserRow;
+  /**
+   * RCP-0060: Gibt es noch keinen Betreiber (keinen Nutzer mit `operator`, auch keinen gesperrten), wird der Account
+   * zugelassen und Betreiber (`first`); sonst `undefined`. Eine Transaktion (`BEGIN IMMEDIATE`): von zwei
+   * gleichzeitigen ersten Anmeldungen wird genau eine Betreiber, auch über Prozesse hinweg (Kommandozeile).
+   */
+  admitFirst(steamId: string): UserRow | undefined;
   /** „zuletzt gesehen“ jetzt */
   seen(id: number): void;
   /** nicht widerrufene Geräte des Nutzers, älteste zuerst */
@@ -42,7 +61,7 @@ export interface UserStore {
   /**
    * Betreiber-Rolle (RCP-0057). `on`: setzt sie; ein Nutzer, der nur über den Haupt-Account zugelassen war oder ihn
    * verloren hat (`main`/`revoked`), gilt danach als Betreiber zugelassen (`operator`), damit ein Wechsel des
-   * Haupt-Accounts ihn nicht aussperrt. Ohne Nutzer: mit `create` neu angelegt (zugelassen ohne Beitrittscode), sonst
+   * Haupt-Accounts ihn nicht aussperrt. Ohne Nutzer: mit `create` neu angelegt (als Betreiber zugelassen), sonst
    * `missing`. `off`: nimmt nur die Rolle (die Zulassung bleibt). Liefert, ob sich etwas geändert hat.
    */
   setOperator(steamId: string, on: boolean, create?: boolean): 'changed' | 'unchanged' | 'missing';
@@ -87,15 +106,33 @@ export function createUserStore(db: Db, now: () => number = Date.now): UserStore
   return {
     byId: (id) => db.select().from(apiUsers).where(eq(apiUsers.id, id)).get(),
     bySteamId,
-    admit(steamId) {
+    admit(steamId, via) {
       const t = now();
-      db.insert(apiUsers).values({ steamId, admittedAt: t, lastSeen: t }).onConflictDoNothing().run();
-      // Nacharbeit RCP-0053: ein früherer Haupt-Account (`revoked`) ist jetzt mit Beitrittscode zugelassen
+      db.insert(apiUsers).values({ steamId, admittedAt: t, lastSeen: t, admittedBy: via }).onConflictDoNothing().run();
+      // Nacharbeit RCP-0053: ein früherer Haupt-Account (`revoked`) ist jetzt auf diesem Weg zugelassen
       db.update(apiUsers)
-        .set({ admittedBy: 'code', admittedAt: t })
+        .set({ admittedBy: via, admittedAt: t })
         .where(and(eq(apiUsers.steamId, steamId), eq(apiUsers.admittedBy, 'revoked')))
         .run();
       return bySteamId(steamId)!;
+    },
+    admitFirst(steamId) {
+      const t = now();
+      const done = db.transaction(
+        (tx) => {
+          if (tx.select({ id: apiUsers.id }).from(apiUsers).where(eq(apiUsers.operator, true)).get()) return false;
+          tx.insert(apiUsers)
+            .values({ steamId, admittedAt: t, lastSeen: t, admittedBy: 'first', operator: true })
+            .onConflictDoUpdate({
+              target: apiUsers.steamId,
+              set: { admittedBy: 'first', admittedAt: t, operator: true },
+            })
+            .run();
+          return true;
+        },
+        { behavior: 'immediate' },
+      );
+      return done ? bySteamId(steamId) : undefined;
     },
     seen(id) {
       db.update(apiUsers).set({ lastSeen: now() }).where(eq(apiUsers.id, id)).run();
@@ -166,13 +203,23 @@ export function createUserStore(db: Db, now: () => number = Date.now): UserStore
 
 const USAGE = [
   'Aufruf:',
-  '  node dist/main.js user list                listet die zugelassenen Steam-Accounts mit ihren Geräten',
+  '  node dist/main.js user list                listet die zugelassenen Steam-Accounts mit Art der Zulassung und Geräten',
   '  node dist/main.js user block <SteamID>     sperrt den Account und widerruft seine Geräte',
   '  node dist/main.js user unblock <SteamID>   hebt die Sperre auf (Geräte bleiben widerrufen)',
   '  node dist/main.js user operator <SteamID>  macht den Account zum Betreiber (darf den Server einrichten)',
   '  node dist/main.js user operator <SteamID> off   nimmt die Betreiber-Rolle',
   'Datenordner: RC_DATA_DIR',
 ].join('\n');
+
+/** `user list`: Art der Zulassung (RCP-0060) */
+const ADMITTED_LABEL: Record<string, string> = {
+  team: 'Team',
+  first: 'erster Nutzer',
+  operator: 'Betreiber',
+  main: 'Haupt-Account',
+  code: 'Beitrittscode (früher)',
+  revoked: 'früherer Haupt-Account (Zulassung nötig)',
+};
 
 const iso = (ms: number | null) => (ms === null ? '-' : new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z'));
 /** Gerätenamen sind Eingaben der App: in der Tabelle ohne Tabulator und Zeilenumbruch */
@@ -192,23 +239,20 @@ export function runUserCli(
       err('keine Nutzer');
       return 0;
     }
-    out(['SteamID', 'zugelassen', 'zuletzt gesehen', 'Status', 'Rolle', 'Geräte', 'Tracker'].join('\t'));
+    out(
+      ['SteamID', 'zugelassen', 'zugelassen über', 'zuletzt gesehen', 'Status', 'Rolle', 'Geräte', 'Tracker'].join(
+        '\t',
+      ),
+    );
     for (const u of rows) {
-      const via =
-        u.admittedBy === 'main'
-          ? ' (Haupt-Account)'
-          : u.admittedBy === 'revoked'
-            ? ' (Code nötig)'
-            : u.admittedBy === 'operator'
-              ? ' (ohne Code)'
-              : '';
-      const status = (u.blockedAt === null ? 'aktiv' : `gesperrt ${iso(u.blockedAt)}`) + via;
+      const status = u.blockedAt === null ? 'aktiv' : `gesperrt ${iso(u.blockedAt)}`;
       const trackers = u.trackers.map((t) => `${cell(t.server)}: ${t.entries}`).join(', ') || '-';
       const names = u.devices.map((d) => cell(d.name)).join(', ');
       out(
         [
           u.steamId,
           iso(u.admittedAt),
+          ADMITTED_LABEL[u.admittedBy] ?? u.admittedBy,
           iso(u.lastSeen),
           status,
           u.operator ? 'Betreiber' : 'Nutzer',
@@ -239,7 +283,7 @@ export function runUserCli(
       err('Kein gesperrter Nutzer mit dieser SteamID');
       return 1;
     }
-    err('Sperre aufgehoben; frühere Geräte bleiben widerrufen, eine neue Anmeldung braucht keinen Beitrittscode');
+    err('Sperre aufgehoben; frühere Geräte bleiben widerrufen, der Account bleibt zugelassen (neu anmelden)');
     return 0;
   }
   if (
@@ -261,7 +305,7 @@ export function runUserCli(
     err(
       on
         ? r === 'changed'
-          ? 'Betreiber: der Account darf den Server einrichten (Rust+-Accounts koppeln, aktiven Server und Haupt-Account wählen); eine Anmeldung per Steam braucht keinen Beitrittscode'
+          ? 'Betreiber: der Account darf den Server einrichten (Rust+-Accounts koppeln, aktiven Server und Haupt-Account wählen) und ist zugelassen'
           : 'Der Account ist schon Betreiber'
         : r === 'changed'
           ? 'Betreiber-Rolle genommen; die Zulassung bleibt (sperren: user block)'

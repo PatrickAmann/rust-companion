@@ -400,12 +400,12 @@ describe('RCP-0053 A Übernahme der bisherigen Liste', () => {
     ).toEqual([0, 0]);
   });
 
-  it('[AK A] der Haupt-Account ist ohne Beitrittscode zugelassen', async () => {
+  it('[AK A] der Haupt-Account ist ohne weitere Prüfung zugelassen', async () => {
     const { h } = await setup();
     await list(h, h.cli);
     expect(h.users.bySteamId(MAIN)).toBeDefined();
-    // Anmeldung per Steam ohne Beitrittscode gelingt (bestehender Nutzer)
-    const token = await signIn(h, MAIN, { joinCode: '' });
+    // Anmeldung per Steam gelingt ohne weitere Prüfung (bestehender Nutzer)
+    const token = await signIn(h, MAIN, { admit: false });
     expect(token).toMatch(/^rc_/);
   });
 });
@@ -525,7 +525,7 @@ describe('RCP-0053 C Beobachtung', () => {
     for (let i = 0; i < n; i++) {
       const relay = `relay-x-${i}`;
       const steamId = `765611980001${String(10000 + i).slice(-5)}`;
-      const owner = h.users.admit(steamId).id;
+      const owner = h.users.admit(steamId, 'team').id;
       h.teams.report(owner, steamId, {
         relayId: relay,
         serverName: `Server ${i}`,
@@ -555,7 +555,7 @@ describe('RCP-0053 C Beobachtung', () => {
 
   it('[AK C] ein Abruf je Battlemetrics-Server und Minute, über die Minute verteilt; Verlauf je Server', async () => {
     const { h, bm } = await setup();
-    const owner = h.users.admit(ALICE).id;
+    const owner = h.users.admit(ALICE, 'team').id;
     manyServers(h, bm, 3, owner);
     // 2-s-Takt über 3 Minuten
     const at: Record<string, number[]> = {};
@@ -597,7 +597,7 @@ describe('RCP-0053 C Beobachtung', () => {
 
   it('[AK C] 429 pausiert alle Abrufe (Retry-After), ein unbekannter Server nur sich selbst', async () => {
     const { h, bm } = await setup();
-    const owner = h.users.admit(ALICE).id;
+    const owner = h.users.admit(ALICE, 'team').id;
     manyServers(h, bm, 2, owner);
     bm.failFor['9000'] = new BattlemetricsError('NOT_FOUND', 'weg');
     for (let i = 0; i < 3; i++) {

@@ -9,6 +9,11 @@
 // stehen nur in lokalen Variablen dieses Aufrufs: nie in der Datenbank, nie im Log, nie in einer Antwort an die
 // Oberfläche. Ins Log gehen nur feste Texte mit Art und Statuscode.
 //
+// RCP-0060: Ist der Nutzer Betreiber, Piscord am Server verfügbar und dort noch kein gültiger Rust+-Account gekoppelt,
+// bietet die App die Kopplung an (`offer`, ein Klick öffnet das Fenster). „Erneuern“ der eigenen Kopplung erneuert als
+// Betreiber im selben Zug den Account gleicher SteamID am Server (`renewAlso`); das ist wieder die eigene Anmeldung für
+// den Server, nie das Token der App.
+//
 // RCP-0059 (Abschnitt „Piscord“): Piscord am Server an/aus und Bot-Code einlösen (`PUT /api/v1/setup/piscord`), die
 // Automatik des aktiven Servers (`PUT /api/v1/setup/auto`). Der Bot-Code ist ein Geheimnis wie der Code oben: er steht
 // nur in diesem Aufruf, geht genau einmal im Rumpf an den Server, nie in Datenbank, Log oder Antwort an die Oberfläche.
@@ -30,6 +35,12 @@ export interface DesktopServerSetup {
   refresh(): Promise<void>;
   /** Facepunch-Fenster öffnen und das Ergebnis an den Server übergeben */
   link(allowOther: boolean): Promise<ServerSetupResult>;
+  /**
+   * RCP-0060: nach dem Erneuern der eigenen Kopplung (SteamID `steamId`): ist der Nutzer Betreiber und am Server ein
+   * Account derselben SteamID gekoppelt, gleich auch ihn erneuern (Fenster ohne weitere Rückfrage). `undefined`: nicht
+   * zutreffend (kein Betreiber, kein solcher Account, kein Fenster), dann geschieht nichts.
+   */
+  renewAlso(steamId: string): Promise<ServerSetupResult | undefined>;
   unlink(id: number): Promise<ActionResult>;
   setMain(id: number): Promise<ActionResult>;
   setServer(id: number): Promise<ActionResult>;
@@ -139,6 +150,7 @@ export function createCompanionSetup(opts: {
       at: null,
       busy,
       canLink: opts.window !== undefined,
+      offer: false,
     };
     if (!opts.configured()) return { ...base, role: 'off', problem: null };
     if (!a) return { ...base, role: 'unsupported', problem: null };
@@ -149,8 +161,12 @@ export function createCompanionSetup(opts: {
     const count = (ids: number[], known: Set<number>) => ids.filter((x) => known.has(x)).length;
     const serverIds = new Set(v.servers.map((s) => s.id));
     const accountIds = new Set(v.accounts.map((s) => s.id));
+    // RCP-0060: Angebot nur mit Piscord am Server (Adresse gesetzt; ältere Server: `piscord`) und ohne gültigen Account
+    const piscordReady = v.piscordLink ? v.piscordLink.available : v.piscord;
+    const offer = base.canLink && piscordReady && !v.accounts.some((x) => x.status === 'active');
     return {
       ...base,
+      offer,
       role,
       problem,
       at: data.at,
@@ -212,48 +228,59 @@ export function createCompanionSetup(opts: {
     }
   }
 
+  /** Facepunch-Fenster öffnen und den Code einmal an den Server geben (Koppeln und Erneuern) */
+  async function linkNow(allowOther: boolean): Promise<ServerSetupResult> {
+    const a = current();
+    if (!a) return { ok: false, text: 'Kein Companion-Server mit Einrichtung hinterlegt.' };
+    if (!opts.window) return { ok: false, text: 'Koppeln geht nur in der App mit Anmeldefenster.' };
+    if (role === 'notOperator') return { ok: false, text: NOT_OPERATOR };
+    if (busy) return { ok: false, text: 'Eine Kopplung läuft gerade.' };
+    busy = 'window';
+    onChange();
+    try {
+      // Rücksprung und Code nur in diesem Aufruf: nirgends gespeichert, nie im Log
+      const returned = await opts.window();
+      if (returned === null) return { ok: false, text: 'Abgebrochen.' };
+      const code = codeFromInput(returned);
+      if (!CODE_PATTERN.test(code)) {
+        return { ok: false, text: 'Die Anmeldung lieferte keinen gültigen Code. Bitte noch einmal koppeln.' };
+      }
+      if (current()?.key !== a.key) return { ok: false, text: 'Der Companion-Server wurde inzwischen geändert.' };
+      busy = 'link';
+      onChange();
+      const r = await a.api.setupLink(code, allowOther === true);
+      log('companion', `Server einrichten: Rust+-Account ${r.renewed ? 'erneuert' : 'gekoppelt'}`);
+      await refresh();
+      return {
+        ok: true,
+        text: `${r.account.steamName || 'Account'} ist am Companion-Server ${r.renewed ? 'erneuert' : 'gekoppelt'}, gültig bis ${new Date(r.account.expiresAt).toLocaleDateString('de-DE')}.`,
+      };
+    } catch (e) {
+      log('companion', `Server einrichten: Koppeln fehlgeschlagen: ${kindOf(e)}`);
+      if (refused(e, 'other_account')) return { ok: false, other: true, text: OTHER_ACCOUNT };
+      if (refused(e, 'not_operator')) {
+        role = 'notOperator';
+        return { ok: false, text: NOT_OPERATOR };
+      }
+      return { ok: false, text: problemText(e) };
+    } finally {
+      busy = null;
+      onChange();
+    }
+  }
+
   return {
     state,
     refresh,
 
-    async link(allowOther) {
-      const a = current();
-      if (!a) return { ok: false, text: 'Kein Companion-Server mit Einrichtung hinterlegt.' };
-      if (!opts.window) return { ok: false, text: 'Koppeln geht nur in der App mit Anmeldefenster.' };
-      if (role === 'notOperator') return { ok: false, text: NOT_OPERATOR };
-      if (busy) return { ok: false, text: 'Eine Kopplung läuft gerade.' };
-      busy = 'window';
-      onChange();
-      try {
-        // Rücksprung und Code nur in diesem Aufruf: nirgends gespeichert, nie im Log
-        const returned = await opts.window();
-        if (returned === null) return { ok: false, text: 'Abgebrochen.' };
-        const code = codeFromInput(returned);
-        if (!CODE_PATTERN.test(code)) {
-          return { ok: false, text: 'Die Anmeldung lieferte keinen gültigen Code. Bitte noch einmal koppeln.' };
-        }
-        if (current()?.key !== a.key) return { ok: false, text: 'Der Companion-Server wurde inzwischen geändert.' };
-        busy = 'link';
-        onChange();
-        const r = await a.api.setupLink(code, allowOther === true);
-        log('companion', `Server einrichten: Rust+-Account ${r.renewed ? 'erneuert' : 'gekoppelt'}`);
-        await refresh();
-        return {
-          ok: true,
-          text: `${r.account.steamName || 'Account'} ist am Companion-Server ${r.renewed ? 'erneuert' : 'gekoppelt'}, gültig bis ${new Date(r.account.expiresAt).toLocaleDateString('de-DE')}.`,
-        };
-      } catch (e) {
-        log('companion', `Server einrichten: Koppeln fehlgeschlagen: ${kindOf(e)}`);
-        if (refused(e, 'other_account')) return { ok: false, other: true, text: OTHER_ACCOUNT };
-        if (refused(e, 'not_operator')) {
-          role = 'notOperator';
-          return { ok: false, text: NOT_OPERATOR };
-        }
-        return { ok: false, text: problemText(e) };
-      } finally {
-        busy = null;
-        onChange();
-      }
+    link: (allowOther) => linkNow(allowOther),
+
+    async renewAlso(steamId) {
+      if (!opts.window || !current()) return undefined;
+      // der Stand kann älter sein (oder fehlen): einmal frisch fragen, dann entscheiden
+      await refresh();
+      if (role !== 'operator' || !data?.value.accounts.some((x) => x.steamId === steamId)) return undefined;
+      return linkNow(false);
     },
 
     unlink: (id) =>

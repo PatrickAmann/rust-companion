@@ -207,7 +207,14 @@ export interface FakePorts {
      * Anmeldung trug und ob je das eigene Rust+-Token der App darin stand (nie die Werte selbst). RCP-0059: Zahl der
      * Bot-Codes an `PUT /setup/piscord`
      */
-    companionSetup(): { links: number; allCodes: boolean; sawToken: boolean; botCodes: number };
+    companionSetup(): {
+      links: number;
+      allCodes: boolean;
+      sawToken: boolean;
+      botCodes: number;
+      /** RCP-0060: Felder im Token-Abruf außer `state`, `verifier`, `device` (etwa ein Beitrittscode) */
+      extraFields: number;
+    };
   };
   stop(): void;
 }
@@ -1067,8 +1074,6 @@ export const FAKE_COMPANION = {
   device: 'probe-laptop',
   version: '0.6.0',
   bm: { id: '9000001', name: 'Probe-Server | Solo/Duo | Monthly [EU]' },
-  /** Beitrittscode der Anmeldung per Steam (RCP-0052) */
-  joinCode: 'probe-beitritt-2026',
   /** Bot-Code aus Piscord, den der unechte Server annimmt (RCP-0059); jeder andere gilt als abgelehnt */
   botCode: 'probe-bot-code-2026',
   /** Rust+-Account des Servers (Bot): Dresh aus dem Probe-Team, auf dem Probe-Server; meldet sich auch selbst an */
@@ -1107,6 +1112,13 @@ const FAKE_COMPANION_MODES = [
   'piscordNew',
   'piscordNoIdentity',
   'autoHint',
+  // RCP-0060: der angemeldete Account steht nicht im Team eines Nutzers („Kein Zugang“) bzw. wieder; älterer Server, der
+  // noch einen Beitrittscode verlangt, bzw. wieder neu; am Server ist kein Rust+-Account gekoppelt (Angebot „koppeln“)
+  'noAccess',
+  'access',
+  'oldServer',
+  'newServer',
+  'setupEmpty',
 ] as const;
 export type FakeCompanionMode = (typeof FAKE_COMPANION_MODES)[number];
 /** Mitglieder des Probe-Teams (wie `teamInfo` in `createFakePorts`); so meldet der Bot sein Team */
@@ -1125,7 +1137,7 @@ export function createFakeCompanion(now: () => number = Date.now): {
   mode(mode: FakeCompanionMode): boolean;
   requests(): number;
   reports(): CompanionTeamReport[];
-  setupLinks(): { links: number; allCodes: boolean; sawToken: boolean; botCodes: number };
+  setupLinks(): { links: number; allCodes: boolean; sawToken: boolean; botCodes: number; extraFields: number };
 } {
   const t0 = now();
   let mode: 'ok' | 'down' | 'rejected' = 'ok';
@@ -1134,7 +1146,12 @@ export function createFakeCompanion(now: () => number = Date.now): {
   let steamLogin = true;
   let loginAs = FAKE_STEAM_ID;
   let kicked = false;
-  const flows = new Map<string, { challenge: string; steamId: string; wrong: number }>();
+  const flows = new Map<string, { challenge: string; steamId: string }>();
+  /** RCP-0060: unbekannte Accounts sind im Team (zugelassen) bzw. nicht; älterer Server mit Beitrittscode */
+  let teamAccess = true;
+  let oldServer = false;
+  /** RCP-0060: Felder im Rumpf des Token-Abrufs außer `state`, `verifier`, `device` (die App schickt keine) */
+  let extraFields = 0;
   type Device = { id: number; name: string; createdAt: number; lastUsed: number | null; revoked: boolean };
   const users = new Map<string, { devices: Device[] }>();
   /** Geräte-Token der Steam-Nutzer: Token → SteamID und Gerät */
@@ -1396,8 +1413,7 @@ export function createFakeCompanion(now: () => number = Date.now): {
     requests++;
     if (mode === 'down' || address !== FAKE_COMPANION.address) throw new CompanionError('unreachable');
   };
-  const refused = (status: number, code: string, text: string, more: { attemptsLeft?: number } = {}) =>
-    new CompanionError('refused', { status, code, text, ...more });
+  const refused = (status: number, code: string, text: string) => new CompanionError('refused', { status, code, text });
   const api = (address: string, token: string): CompanionApi & CompanionAccountApi => {
     const check = () => {
       reachable(address);
@@ -1883,7 +1899,9 @@ export function createFakeCompanion(now: () => number = Date.now): {
           reachable(address);
           return { steam: steamLogin };
         },
-        async exchange({ state, verifier, device, joinCode }) {
+        async exchange(input) {
+          const { state, verifier, device } = input;
+          if (Object.keys(input).some((k) => !['state', 'verifier', 'device'].includes(k))) extraFields += 1;
           reachable(address);
           if (!steamLogin) throw new CompanionError('unauthorized', { status: 401 });
           const flow = flows.get(state);
@@ -1894,22 +1912,17 @@ export function createFakeCompanion(now: () => number = Date.now): {
             throw failed;
           }
           if (!users.has(flow.steamId)) {
-            if (!joinCode) {
-              throw refused(403, 'join_code', 'Beitrittscode nötig (nur bei der ersten Anmeldung)', {
-                attemptsLeft: 3 - flow.wrong,
-              });
+            flows.delete(state);
+            // RCP-0060: ein älterer Server verlangt noch einen Beitrittscode (die App hat kein Feld mehr)
+            if (oldServer) {
+              throw refused(403, 'join_code', 'Beitrittscode nötig (nur bei der ersten Anmeldung)');
             }
-            if (joinCode !== FAKE_COMPANION.joinCode) {
-              flow.wrong += 1;
-              const left = 3 - flow.wrong;
-              if (left <= 0) flows.delete(state);
+            // RCP-0060: Zulassung über das Team; sonst „Kein Zugang“
+            if (!teamAccess) {
               throw refused(
                 403,
-                'join_code',
-                left > 0 ? 'Beitrittscode falsch' : 'Beitrittscode falsch; bitte neu anmelden',
-                {
-                  attemptsLeft: Math.max(0, left),
-                },
+                'no_access',
+                'Kein Zugang: Du bist im Spiel nicht im Team eines Nutzers dieses Companion-Servers. Lass dich im Spiel ins Team einladen und melde dich dann erneut an',
               );
             }
             // zugelassen; ein zweites Gerät („Laptop“) gibt es schon, damit „Widerrufen“ etwas zu tun hat
@@ -1939,7 +1952,7 @@ export function createFakeCompanion(now: () => number = Date.now): {
         if (address !== FAKE_COMPANION.address) return null;
         const challenge = new URL(startUrl).searchParams.get('challenge') ?? '';
         const state = randomBytes(32).toString('base64url');
-        flows.set(state, { challenge, steamId: loginAs, wrong: 0 });
+        flows.set(state, { challenge, steamId: loginAs });
         await new Promise((r) => setTimeout(r, 50));
         return state;
       },
@@ -1958,9 +1971,12 @@ export function createFakeCompanion(now: () => number = Date.now): {
       if (next === 'piscordOld' || next === 'piscordNew') piscordOld = next === 'piscordOld';
       if (next === 'piscordNoIdentity') piscord.identity = false;
       if (next === 'autoHint') auto.hint = { code: 'not_linked', server: 'Probe-Server 3 | Modded', at: now() };
+      if (next === 'noAccess' || next === 'access') teamAccess = next === 'access';
+      if (next === 'oldServer' || next === 'newServer') oldServer = next === 'oldServer';
+      if (next === 'setupEmpty') setupAccounts.splice(0);
       return true;
     },
-    setupLinks: () => ({ ...setupLog }),
+    setupLinks: () => ({ ...setupLog, extraFields }),
     requests: () => requests,
     reports: () => sent.map((r) => JSON.parse(JSON.stringify(r)) as CompanionTeamReport),
   };

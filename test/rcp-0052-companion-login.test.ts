@@ -1,4 +1,5 @@
-// RCP-0052 A und B: Anmeldung per Steam am Companion-Server (OpenID 2.0 mit gestelltem Steam), Beitrittscode,
+// RCP-0052 A und B: Anmeldung per Steam am Companion-Server (OpenID 2.0 mit gestelltem Steam), Zulassung (seit
+// RCP-0060 ohne Beitrittscode),
 // Sperren, eigene Geräte, Konfiguration, Betrieb hinter einem Reverse-Proxy unter einem Unterpfad, „ohne die neuen
 // Variablen wie RCP-0051“. Eigene Uhr, echte SQLite, API nur auf 127.0.0.1 an Port 0, keine Anfrage nach außen.
 import { readFileSync } from 'node:fs';
@@ -6,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { companionApi } from '../apps/desktop/src/main/companion-api.js';
-import { ConfigError, loadConfig } from '../apps/bot/src/config.js';
+import { loadConfig } from '../apps/bot/src/config.js';
 import { parsePublicUrl, PAGE_DONE, PAGE_FAILED } from '../apps/bot/src/login.js';
 import { isValidResponse, STEAM_OPENID_ENDPOINT, steamOpenId } from '../apps/bot/src/steam-openid.js';
 import { runUserCli } from '../apps/bot/src/users.js';
@@ -17,7 +18,6 @@ import {
   BOB,
   challengeOf,
   harness,
-  JOIN,
   local,
   newVerifier,
   PUBLIC,
@@ -52,7 +52,7 @@ const securityHeaders = (headers: Headers) =>
   Object.fromEntries(Object.keys(AUTH_HEADERS).map((k) => [k, headers.get(k)]));
 
 describe('RCP-0052 A: Anmeldung per Steam', () => {
-  it('[AK A] ganzer Ablauf: Start, Steam, Rücksprung, done, Token mit Beitrittscode; zweiter Login ohne Code', async () => {
+  it('[AK A] ganzer Ablauf: Start, Steam, Rücksprung, done, Token (erster Nutzer, RCP-0060); zweiter Login', async () => {
     const h = await setup();
     const verifier = newVerifier();
     const startReply = await h.call('GET', `/auth/steam/start?challenge=${challengeOf(verifier)}`);
@@ -105,7 +105,7 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
     expect(done.text).toContain(PAGE_DONE);
     expect(securityHeaders(done.headers)).toEqual(AUTH_HEADERS);
 
-    const first = await redeem(h, s, { joinCode: JOIN, device: 'Laptop von Alice' });
+    const first = await redeem(h, s, { device: 'Laptop von Alice' });
     expect(first.status).toBe(200);
     expect(securityHeaders(first.headers)).toEqual(AUTH_HEADERS);
     expect(first.json).toEqual({
@@ -115,7 +115,7 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
     });
     const token = first.json!.token as string;
     // der Vorgang ist eingelöst
-    expect((await redeem(h, s, { joinCode: JOIN })).json).toMatchObject({ error: 'login_failed' });
+    expect((await redeem(h, s, {})).json).toMatchObject({ error: 'login_failed' });
     // Token gilt
     const info = await h.call('GET', '/api/v1/info', { auth: bearer(token) });
     expect(info.status).toBe(200);
@@ -127,7 +127,7 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
     expect(rows.find((r) => r.name === 'Laptop von Alice')).toMatchObject({ userId: 1 });
     expect(JSON.stringify(rows)).not.toContain(token);
 
-    // zweiter Login desselben Steam-Accounts: ohne Code
+    // zweiter Login desselben Steam-Accounts
     const s2 = await start(h);
     expect((await back(h, s2, ALICE)).status).toBe(302);
     const second = await redeem(h, s2, { device: 'PC' });
@@ -136,9 +136,9 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
 
     // Log: nur Nummern, keine SteamID, kein Code, kein Token
     const log = h.logs.join('\n');
-    expect(h.logs).toContain('api: Nutzer #1 mit Beitrittscode zugelassen');
+    expect(h.logs).toContain('api: Nutzer #1 als erster Nutzer zugelassen (Betreiber)');
     expect(h.logs).toContain('api: Nutzer #1 angemeldet (Gerät #2)');
-    for (const secret of [ALICE, JOIN, token, verifier, state, 'Laptop von Alice']) expect(log).not.toContain(secret);
+    for (const secret of [ALICE, token, verifier, state, 'Laptop von Alice']) expect(log).not.toContain(secret);
   });
 
   it('[AK A] /api/v1/auth sagt ohne Token, dass es die Anmeldung gibt', async () => {
@@ -239,11 +239,11 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
       const done = await h.call('GET', local(r.headers.get('location')!));
       expect(done.text, name).toContain(PAGE_FAILED);
       pages.add(done.text);
-      const t = await redeem(h, s, { joinCode: JOIN });
+      const t = await redeem(h, s, {});
       expect([t.status, t.json], name).toEqual([403, { error: 'login_failed', text: expect.any(String) }]);
       // ein gescheiterter Vorgang bleibt gescheitert, auch mit einer danach korrekten Antwort
       expect((await back(h, s, ALICE)).status, name).toBe(302);
-      expect((await redeem(h, s, { joinCode: JOIN })).status, name).toBe(403);
+      expect((await redeem(h, s, {})).status, name).toBe(403);
     }
     expect(pages.size).toBe(1);
     expect(h.db.select().from(apiUsers).all()).toEqual([]);
@@ -256,7 +256,7 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
       const r = await back(h, s, ALICE);
       expect(h.steam.calls.length - before).toBe(1);
       expect((await h.call('GET', local(r.headers.get('location')!))).text).toContain(PAGE_FAILED);
-      expect((await redeem(h, s, { joinCode: JOIN })).json).toMatchObject({ error: 'login_failed' });
+      expect((await redeem(h, s, {})).json).toMatchObject({ error: 'login_failed' });
     }
     expect(h.logs.join('\n')).not.toContain(ALICE);
   });
@@ -273,12 +273,12 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
     });
     await back(h, s2, ALICE, { answer: replay });
     expect(h.steam.calls).toHaveLength(1);
-    expect((await redeem(h, s2, { joinCode: JOIN })).status).toBe(403);
+    expect((await redeem(h, s2, {})).status).toBe(403);
     // state doppelt: der zweite Rücksprung ändert nichts und fragt Steam nicht
     expect((await back(h, s1, ALICE)).status).toBe(302);
     expect(h.steam.calls).toHaveLength(1);
-    expect((await redeem(h, s1, { joinCode: JOIN })).status).toBe(200);
-    expect((await redeem(h, s1, { joinCode: JOIN })).status).toBe(403);
+    expect((await redeem(h, s1, {})).status).toBe(200);
+    expect((await redeem(h, s1, {})).status).toBe(403);
     // unbekannter state: feste Seite ohne Weiterleitung
     const unknown = await h.call('GET', '/auth/steam/return?state=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
     expect([unknown.status, unknown.text.includes(PAGE_FAILED)]).toEqual([400, true]);
@@ -291,7 +291,7 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
     const s4 = await start(h);
     expect((await back(h, s4, ALICE)).status).toBe(302);
     h.time.t += 10 * MIN;
-    expect((await redeem(h, s4, { joinCode: JOIN })).json).toMatchObject({ error: 'login_failed' });
+    expect((await redeem(h, s4, {})).json).toMatchObject({ error: 'login_failed' });
     // falscher Prüfwert verbraucht den Vorgang
     const s5 = await start(h);
     await back(h, s5, ALICE);
@@ -312,51 +312,24 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
     }
     const full = await h.call('GET', `/auth/steam/start?challenge=${challengeOf(newVerifier())}`);
     expect([full.status, full.headers.get('retry-after')]).toEqual([503, '60']);
-    expect((await redeem(h, kept[0]!, { joinCode: JOIN })).status).toBe(200);
+    expect((await redeem(h, kept[0]!, {})).status).toBe(200);
     expect((await h.call('GET', `/auth/steam/start?challenge=${challengeOf(newVerifier())}`)).status).toBe(302);
   });
 
-  it('[AK A] Beitrittscode: fehlt, falsch, höchstens 3 Versuche je Vorgang, Grenze je Stunde, nie im Log', async () => {
-    const h = await setup({ loginLimits: { joinFailsPerHour: 5 } });
+  it('[AK A, RCP-0060] kein Beitrittscode mehr: `joinCode` im Rumpf wird nicht gelesen; ohne Team kein Zugang', async () => {
+    const h = await setup();
+    // erster Nutzer (Betreiber), ein mitgeschicktes Feld einer älteren App stört nicht
     const s = await start(h);
     await back(h, s, ALICE);
-    const missing = await redeem(h, s);
-    expect([missing.status, missing.json]).toEqual([
-      403,
-      { error: 'join_code', text: 'Beitrittscode nötig (nur bei der ersten Anmeldung)', attemptsLeft: 3 },
-    ]);
-    expect((await redeem(h, s, { joinCode: 'falsch-1' })).json).toMatchObject({ error: 'join_code', attemptsLeft: 2 });
-    expect((await redeem(h, s, { joinCode: `${JOIN}x` })).json).toMatchObject({ error: 'join_code', attemptsLeft: 1 });
-    // ein Tippfehler braucht keinen neuen Steam-Login
-    expect((await redeem(h, s, { joinCode: JOIN })).status).toBe(200);
-
+    expect((await redeem(h, s, { extra: { joinCode: 'irgendwas' } })).status).toBe(200);
+    // ein unbekannter zweiter Account ohne Team: 403 `no_access`, kein Nutzer, kein Token
     const s2 = await start(h);
     await back(h, s2, BOB);
-    for (const left of [2, 1, 0]) {
-      expect((await redeem(h, s2, { joinCode: 'falsch' })).json).toMatchObject({
-        error: 'join_code',
-        attemptsLeft: left,
-      });
-    }
-    // nach dem dritten falschen Code ist der Vorgang weg
-    expect((await redeem(h, s2, { joinCode: JOIN })).json).toMatchObject({ error: 'login_failed' });
-    // insgesamt 5 falsche je Stunde (Test-Grenze): der nächste Vorgang wird nicht mehr geprüft
-    const s3 = await start(h);
-    await back(h, s3, BOB);
-    const limited = await redeem(h, s3, { joinCode: JOIN });
-    expect(limited.status).toBe(429);
-    expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
-    // ein schon zugelassener Account ist davon nicht betroffen
-    expect(await signIn(h, ALICE)).toMatch(/^rc_/);
-    h.time.t += 61 * MIN;
-    const s4 = await start(h);
-    await back(h, s4, BOB);
-    expect((await redeem(h, s4, { joinCode: JOIN })).status).toBe(200);
-    expect(h.logs.join('\n')).not.toContain(JOIN);
-    expect(h.logs.join('\n')).not.toContain('falsch');
-    // Vergleich in konstanter Zeit über gleich lange Hashes
+    const denied = await redeem(h, s2, { extra: { joinCode: 'irgendwas' } });
+    expect([denied.status, denied.json?.error]).toEqual([403, 'no_access']);
+    expect(h.users.bySteamId(BOB)).toBeUndefined();
     const src = read('apps/bot/src/login.ts');
-    expect(src).toContain('same(sha256(joinCode), joinHash)');
+    expect(src).not.toMatch(/joinHash|joinFails|wrongCodes/);
     expect(src).toMatch(/const same = \(a: Buffer, b: Buffer\) => a\.length === b\.length && timingSafeEqual\(a, b\)/);
   });
 
@@ -389,23 +362,23 @@ describe('RCP-0052 A: Anmeldung per Steam', () => {
         (l) => err.push(l),
       );
     expect(cli('list')).toBe(0);
-    // RCP-0057: Spalte „Rolle“
-    expect(out[0]).toBe('SteamID\tzugelassen\tzuletzt gesehen\tStatus\tRolle\tGeräte\tTracker');
+    // RCP-0057: Spalte „Rolle“; RCP-0060: Spalte „zugelassen über“
+    expect(out[0]).toBe('SteamID\tzugelassen\tzugelassen über\tzuletzt gesehen\tStatus\tRolle\tGeräte\tTracker');
     expect(out[1]).toBe(
-      `${ALICE}\t2026-12-13T10:00:00Z\t2026-12-13T10:00:00Z\taktiv\tNutzer\t2 (Laptop, PC mit Tab)\t-`,
+      `${ALICE}\t2026-12-13T10:00:00Z\tTeam\t2026-12-13T10:00:00Z\taktiv\tNutzer\t2 (Laptop, PC mit Tab)\t-`,
     );
     expect(cli('block', ALICE)).toBe(0);
     expect(err.at(-1)).toMatch(/^Nutzer gesperrt, 2 Gerät\(e\) widerrufen/);
     expect((await h.call('GET', '/api/v1/info', { auth: bearer(token) })).status).toBe(401);
     const s = await start(h);
     await back(h, s, ALICE);
-    expect((await redeem(h, s, { joinCode: JOIN })).json).toMatchObject({ error: 'blocked' });
+    expect((await redeem(h, s, {})).json).toMatchObject({ error: 'blocked' });
     expect(cli('block', BOB)).toBe(1);
     expect(cli('block', '123')).toBe(2);
     expect(cli('unblock', BOB)).toBe(1);
     expect(cli('frobnicate')).toBe(2);
     expect(cli('unblock', ALICE)).toBe(0);
-    // entsperrt: neue Anmeldung ohne Code, alte Geräte bleiben widerrufen
+    // entsperrt: neue Anmeldung (bleibt zugelassen), alte Geräte bleiben widerrufen
     const s2 = await start(h);
     await back(h, s2, ALICE);
     expect((await redeem(h, s2)).status).toBe(200);
@@ -466,7 +439,7 @@ describe('RCP-0052 A: Betrieb hinter dem Reverse-Proxy unter einem Unterpfad', (
     const t = await fetch(`${publicUrl}/api/v1/auth/token`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ state, verifier, device: 'Laptop', joinCode: JOIN }),
+      body: JSON.stringify({ state, verifier, device: 'Laptop' }),
     });
     expect(t.status).toBe(200);
     const { token } = (await t.json()) as { token: string };
@@ -555,7 +528,7 @@ describe('RCP-0052: ohne die neuen Variablen wie RCP-0051', () => {
     expect((await h.call('GET', `/api/v1/team?relay=x`, { auth: bearer(withLogin.cli) })).status).toBe(404);
   });
 
-  it('[AK A] Konfiguration: RC_API_PUBLIC_URL und RC_API_JOIN_CODE geprüft, eines fehlt: Anmeldung aus', () => {
+  it('[AK A] Konfiguration: RC_API_PUBLIC_URL geprüft; RCP-0060: RC_API_JOIN_CODE wird nicht mehr gelesen', () => {
     const base = { RC_DATA_DIR: '/tmp/rc-data', RC_API_LISTEN: '127.0.0.1:8787' };
     expect(loadConfig(base)).toEqual({
       dataDir: '/tmp/rc-data',
@@ -563,31 +536,25 @@ describe('RCP-0052: ohne die neuen Variablen wie RCP-0051', () => {
       bmToken: undefined,
       apiListen: { host: '127.0.0.1', port: 8787 },
     });
-    expect(
-      loadConfig({ ...base, RC_API_PUBLIC_URL: 'https://c.example.org/rc/', RC_API_JOIN_CODE: ' 12345678 ' }).login,
-    ).toEqual({
+    expect(loadConfig({ ...base, RC_API_PUBLIC_URL: 'https://c.example.org/rc/' }).login).toEqual({
       publicUrl: { base: 'https://c.example.org/rc', path: '/rc', secure: true },
-      joinCode: '12345678',
     });
-    expect(loadConfig({ ...base, RC_API_PUBLIC_URL: 'https://c.example.org' })).toMatchObject({
-      loginMissing: 'RC_API_JOIN_CODE',
-    });
-    expect(loadConfig({ ...base, RC_API_JOIN_CODE: '12345678' })).toMatchObject({ loginMissing: 'RC_API_PUBLIC_URL' });
+    // ein gesetzter Beitrittscode (Bestand) ändert nichts außer dem Hinweis, auch kurz oder ohne RC_API_LISTEN
+    const old = loadConfig({ ...base, RC_API_PUBLIC_URL: 'https://c.example.org/rc/', RC_API_JOIN_CODE: 'kurz' });
+    expect(old.login).toEqual({ publicUrl: { base: 'https://c.example.org/rc', path: '/rc', secure: true } });
+    expect(old.joinCodeIgnored).toBe(true);
+    expect(JSON.stringify(old)).not.toContain('kurz');
     expect(loadConfig({ ...base, RC_API_JOIN_CODE: '12345678' })).not.toHaveProperty('login');
-    expect(() =>
+    expect(
       loadConfig({ RC_DATA_DIR: '/x', RC_PISCORD_URL: 'ws://127.0.0.1:1/ws', RC_API_JOIN_CODE: '12345678' }),
+    ).toMatchObject({ joinCodeIgnored: true });
+    expect(() =>
+      loadConfig({
+        RC_DATA_DIR: '/x',
+        RC_PISCORD_URL: 'ws://127.0.0.1:1/ws',
+        RC_API_PUBLIC_URL: 'https://c.example.org',
+      }),
     ).toThrow(/nur mit RC_API_LISTEN/);
-    for (const code of ['kurz', '1234567', `${'x'.repeat(129)}`, 'mit\u0007steuer']) {
-      let message = '';
-      try {
-        loadConfig({ ...base, RC_API_PUBLIC_URL: 'https://c.example.org', RC_API_JOIN_CODE: code });
-      } catch (e) {
-        expect(e).toBeInstanceOf(ConfigError);
-        message = (e as Error).message;
-      }
-      expect(message).toMatch(/RC_API_JOIN_CODE/);
-      expect(message).not.toContain(code);
-    }
     for (const url of [
       'http://c.example.org',
       'ftp://c.example.org',
@@ -600,9 +567,7 @@ describe('RCP-0052: ohne die neuen Variablen wie RCP-0051', () => {
       'https://c.example.org/./b',
       'c.example.org',
     ]) {
-      expect(() => loadConfig({ ...base, RC_API_PUBLIC_URL: url, RC_API_JOIN_CODE: '12345678' }), url).toThrow(
-        /RC_API_PUBLIC_URL/,
-      );
+      expect(() => loadConfig({ ...base, RC_API_PUBLIC_URL: url }), url).toThrow(/RC_API_PUBLIC_URL/);
     }
     expect(parsePublicUrl('http://localhost:8787')).toEqual({ base: 'http://localhost:8787', path: '', secure: false });
     expect(parsePublicUrl('http://[::1]:1/x')).toEqual({ base: 'http://[::1]:1/x', path: '/x', secure: false });

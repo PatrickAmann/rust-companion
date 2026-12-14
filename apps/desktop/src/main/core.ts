@@ -165,6 +165,11 @@ export function createDesktopCore(opts: {
    * eigene Anmeldung für den Companion-Server); liefert den Rücksprung mit Code oder `null`. Ohne Angabe kein Koppeln.
    */
   companionSetupWindow?: () => Promise<string | null>;
+  /**
+   * RCP-0060: leert die geteilte Sitzung der Anmeldefenster (nur im Speicher); aufgerufen bei „Kopplung entfernen“ und
+   * beim Abmelden vom bzw. Entfernen des Companion-Servers. Ohne Angabe (Tests ohne Electron) nichts.
+   */
+  clearLoginSession?: () => void;
   /** Globale Hotkeys (RCP-0042); ohne Angabe gibt es keine */
   hotkeys?: HotkeyPort;
   /** Zwischenablage für Türcodes (RCP-0043); ohne Angabe lässt sich nichts kopieren */
@@ -320,8 +325,12 @@ export function createDesktopCore(opts: {
   const steamKey = createSteamKey({ db, store: createStore(db), now, log, api: opts.steamApi, onChange });
   // Companion-Server (RCP-0051): mit hinterlegtem Server gilt dessen Trackerliste, die eigenen Abrufe ruhen
   const companion: DesktopCompanion = createCompanion({
-    // Nacharbeit RCP-0055: abgemeldet oder Server entfernt: die lokale Kopie der Team-Einträge sofort verwerfen
-    onForget: () => sharedMap.forget(),
+    // Nacharbeit RCP-0055: abgemeldet oder Server entfernt: die lokale Kopie der Team-Einträge sofort verwerfen;
+    // RCP-0060: und die geteilte Sitzung der Anmeldefenster leeren (Steam ist dann wieder abgemeldet)
+    onForget: () => {
+      sharedMap.forget();
+      opts.clearLoginSession?.();
+    },
     db,
     store: createStore(db),
     now,
@@ -776,7 +785,18 @@ export function createDesktopCore(opts: {
       try {
         const answer = await input();
         if (answer === null) return { ok: false, reason: 'cancelled', text: 'Kopplung abgebrochen.' };
-        return await doLink(answer);
+        const before = account()?.steamId;
+        const result = await doLink(answer);
+        // RCP-0060: Erneuern als Betreiber erneuert im selben Zug den Account derselben SteamID am Companion-Server
+        // (eigene Anmeldung für den Server, nie das Token der App); scheitert das, bleibt die eigene Kopplung gültig
+        if (result.ok && before !== undefined && account()?.steamId === before && !stopped) {
+          const server = await serverSetup.renewAlso(before).catch(() => ({
+            ok: false,
+            text: 'Am Companion-Server nicht erneuert.',
+          }));
+          if (server) return { ...result, server: { ok: server.ok, text: server.text ?? '' } };
+        }
+        return result;
       } finally {
         linking = false;
         onChange();
@@ -792,6 +812,8 @@ export function createDesktopCore(opts: {
       guard('Geräte zuordnen', () => owners.stamp(row.steamId));
       cameras.leaving(true);
       servers.forget(LOCAL_OWNER);
+      // RCP-0060: die geteilte Sitzung der Anmeldefenster gehört zur Kopplung (Steam wieder abgemeldet)
+      opts.clearLoginSession?.();
       await stopListen();
       await unregister(row);
       log('rustplus', `${row.steamId} entfernt`);

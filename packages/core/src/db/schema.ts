@@ -455,7 +455,7 @@ export const apiTokens = sqliteTable('api_tokens', {
 });
 
 /**
- * Per Steam angemeldete und mit dem Beitrittscode zugelassene Nutzer des Companion-Servers (RCP-0052, Bot).
+ * Per Steam angemeldete, zugelassene Nutzer des Companion-Servers (RCP-0052, Bot; RCP-0060: Zulassung über das Team).
  * `steamId` ist die von Steam bestätigte SteamID64 des Nutzers selbst.
  */
 export const apiUsers = sqliteTable('api_users', {
@@ -468,9 +468,10 @@ export const apiUsers = sqliteTable('api_users', {
   /** gesperrt seit; `null`: nicht gesperrt */
   blockedAt: integer('blocked_at'),
   /**
-   * zugelassen durch (Nacharbeit RCP-0053): `code` Beitrittscode, `main` als Haupt-Account des Bots ohne Code,
-   * `revoked` früherer Haupt-Account ohne Code (braucht bei der nächsten Anmeldung den Beitrittscode), `operator`
-   * als Betreiber ohne Code (RCP-0057: `RC_API_OPERATORS` oder `user operator`)
+   * zugelassen durch (Nacharbeit RCP-0053): `code` früher mit Beitrittscode (RCP-0052, nur Bestand), `main` als
+   * Haupt-Account des Bots, `revoked` früherer Haupt-Account (braucht bei der nächsten Anmeldung eine Zulassung),
+   * `operator` als Betreiber (RCP-0057: `RC_API_OPERATORS` oder `user operator`); RCP-0060: `team` über das Team im
+   * Spiel, `first` erster Nutzer (zugleich Betreiber). Der Standard `code` bleibt für Bestandszeilen.
    */
   admittedBy: text('admitted_by').notNull().default('code'),
   /**

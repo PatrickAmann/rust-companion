@@ -102,7 +102,7 @@ export interface AppTracker {
   /** aktiver Server (Relay-ID nur für die Sicht, nie in Antworten), `undefined` ohne */
   active(): { relayId: string; name: string } | undefined;
   /**
-   * Nutzer des Haupt-Accounts (`api_users.id`, RCP-0053) für den aktiven Server; legt ihn ohne Beitrittscode an und
+   * Nutzer des Haupt-Accounts (`api_users.id`, RCP-0053) für den aktiven Server; legt ihn ohne weitere Prüfung an und
    * übernimmt die Liste des Bots von vor RCP-0053. `undefined` ohne aktiven Server oder ohne gültige Kopplung.
    */
   mainUser(): number | undefined;
@@ -370,8 +370,8 @@ export function createApp(opts: AppOptions): App {
   /** Liste des Bots von vor RCP-0053 noch nicht übernommen (einmal je Lauf, sobald Haupt-Account und Server bekannt) */
   let legacy = true;
   /**
-   * Nutzer des Haupt-Accounts (RCP-0053). Nacharbeit: Zulassung ohne Beitrittscode (`admitted_by = 'main'`) und
-   * Übernahme der alten Liste nur bei gültiger Kopplung; ein früherer Haupt-Account ohne Beitrittscode verliert die
+   * Nutzer des Haupt-Accounts (RCP-0053). Nacharbeit: Zulassung ohne weitere Prüfung (`admitted_by = 'main'`) und
+   * Übernahme der alten Liste nur bei gültiger Kopplung; ein früherer Haupt-Account ohne andere Zulassung verliert die
    * Zulassung (`revoked`, Geräte widerrufen), sobald ein anderer gültiger Haupt-Account gilt. Ist keine Kopplung
    * gültig, zeigt Piscord weiter die Liste des zuletzt zugelassenen Haupt-Accounts (bestehende Zeile), ohne neue
    * Zulassung: eine abgelaufene Kopplung soll die Liste nicht verschwinden lassen.

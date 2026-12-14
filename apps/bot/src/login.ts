@@ -5,8 +5,14 @@
 //    nur aus `RC_API_PUBLIC_URL`, nie aus der Anfrage (keine offene Weiterleitung).
 // 2. `GET /auth/steam/return?state=…&openid.…`: alle Prüfungen der Antwort, dann `check_authentication` bei Steam;
 //    erst danach gilt die SteamID. Weiter zu `/auth/done?state=…`.
-// 3. `POST /api/v1/auth/token` mit `state`, `verifier`, `device`, `joinCode`: Prüfwert, Vorgang, Beitrittscode
-//    (nur beim ersten Mal, konstante Zeit), dann ein Geräte-Token.
+// 3. `POST /api/v1/auth/token` mit `state`, `verifier`, `device`: Prüfwert, Vorgang, Zulassung (RCP-0060), dann ein
+//    Geräte-Token.
+//
+// Zulassung (RCP-0060, ersetzt den Beitrittscode aus RCP-0052), in dieser Reihenfolge: gesperrt → abgelehnt;
+// `RC_API_OPERATORS` → Betreiber; schon zugelassen (auch Haupt-Account) → angemeldet; noch kein Betreiber und keine
+// `RC_API_OPERATORS` → erster Nutzer, wird Betreiber (in einer Transaktion); im Team des Bots oder in einer höchstens
+// 24 h alten Team-Meldung eines zugelassenen Nutzers → zugelassen (`team`); sonst 403 `no_access` ohne Nutzer und
+// ohne Token.
 //
 // Im Log stehen nur feste Texte und interne Nutzer-/Geräte-Nummern: keine SteamID, kein Code, keine Adresse.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -26,14 +32,6 @@ export interface LoginLimits {
   nonceFutureMs: number;
   /** gemerkte Nonces höchstens (ist der Speicher voll, wird abgelehnt) */
   noncesMax: number;
-  /** falsche Beitrittscodes je Vorgang */
-  joinAttempts: number;
-  /** falsche Beitrittscodes insgesamt je Stunde (ein einzelner Account erreicht das nie: `joinFailsPerAccount`) */
-  joinFailsPerHour: number;
-  /** falsche Beitrittscodes je SteamID; erreicht: 24 h keine Codeprüfung für diese SteamID */
-  joinFailsPerAccount: number;
-  /** gemerkte SteamIDs mit falschen Codes höchstens (darüber fällt die älteste weg) */
-  joinAccountsMax: number;
   /** Anfragen je Vorgang an Rücksprung, `done` und Token (laufen nicht über den Eimer der Adresse) */
   flowRequests: number;
   /** nicht widerrufene Geräte je Nutzer */
@@ -46,16 +44,10 @@ export const DEFAULT_LOGIN_LIMITS: LoginLimits = {
   nonceMaxAgeMs: 5 * 60_000,
   nonceFutureMs: 60_000,
   noncesMax: 5000,
-  joinAttempts: 3,
-  joinFailsPerHour: 100,
-  joinFailsPerAccount: 5,
-  joinAccountsMax: 10_000,
   flowRequests: 30,
   devicesPerUser: 20,
 };
 
-const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
 const OPENID_NS = 'http://specs.openid.net/auth/2.0';
 const IDENTIFIER_SELECT = 'http://specs.openid.net/auth/2.0/identifier_select';
 const CLAIMED_ID_RE = /^https:\/\/steamcommunity\.com\/openid\/id\/(7656\d{13})$/;
@@ -84,6 +76,11 @@ export const PAGE_DONE = 'Anmeldung abgeschlossen, dieses Fenster schließt sich
 export const PAGE_FAILED = 'Anmeldung fehlgeschlagen. Bitte in der App erneut versuchen.';
 const PAGE_BUSY = 'Gerade sind zu viele Anmeldungen offen. Bitte später erneut versuchen.';
 const LOGIN_FAILED = { error: 'login_failed', text: 'Anmeldung ungültig oder abgelaufen; bitte neu anmelden' };
+/** RCP-0060: kein Zugang (nicht im Team eines Nutzers); fester Text, nennt weder SteamID noch Team */
+export const NO_ACCESS = {
+  error: 'no_access',
+  text: 'Kein Zugang: Du bist im Spiel nicht im Team eines Nutzers dieses Companion-Servers. Lass dich im Spiel ins Team einladen und melde dich dann erneut an',
+};
 
 interface Flow {
   challenge: string;
@@ -92,7 +89,6 @@ interface Flow {
   startedAt: number;
   status: 'pending' | 'checking' | 'verified' | 'failed';
   steamId?: string;
-  wrongCodes: number;
   /** Anfragen an Rücksprung, `done` und Token */
   requests: number;
 }
@@ -126,13 +122,18 @@ export interface Login {
 
 export function createLogin(opts: {
   publicUrl: PublicUrl;
-  joinCode: string;
   users: UserStore;
   /**
-   * SteamIDs aus `RC_API_OPERATORS` (RCP-0057): werden beim Anmelden Betreiber und brauchen dafür keinen
-   * Beitrittscode (der Mensch am Host hat sie ausdrücklich genannt)
+   * SteamIDs aus `RC_API_OPERATORS` (RCP-0057): werden beim Anmelden Betreiber und sind damit zugelassen (der Mensch
+   * am Host hat sie ausdrücklich genannt). RCP-0060: ist die Liste nicht leer, wird kein erster Nutzer von selbst
+   * Betreiber.
    */
   operators?: ReadonlySet<string>;
+  /**
+   * RCP-0060: Zulassung über das Team: steht die SteamID im aktuellen Team des Rust+-Accounts des Dienstes oder in
+   * einer höchstens 24 h alten Team-Meldung eines zugelassenen, nicht gesperrten Nutzers? Ohne Angabe: nie.
+   */
+  team?: (steamId: string) => boolean;
   tokens: TokenStore;
   steam: SteamOpenId;
   log: Log;
@@ -142,14 +143,9 @@ export function createLogin(opts: {
   const { publicUrl, users, tokens, steam, log } = opts;
   const now = opts.now ?? Date.now;
   const limits = { ...DEFAULT_LOGIN_LIMITS, ...opts.limits };
-  const joinHash = sha256(opts.joinCode);
   const flows = new Map<string, Flow>();
   /** gesehene Nonces bis zu ihrem Ablauf */
   const nonces = new Map<string, number>();
-  /** Zeitpunkte falscher Beitrittscodes der letzten Stunde */
-  let joinFails: number[] = [];
-  /** falsche Codes je SteamID der letzten 24 h, und bis wann für sie keine Codeprüfung läuft */
-  const accountFails = new Map<string, { at: number[]; lockedUntil: number }>();
   const cookieName = publicUrl.secure ? COOKIE_SECURE : COOKIE;
   // `__Host-` verlangt Secure, Path=/ und keine Domain: eine Nachbar-Subdomain kann es nicht setzen
   const cookiePath = publicUrl.secure ? '/' : `${publicUrl.path}/auth/`;
@@ -184,11 +180,6 @@ export function createLogin(opts: {
     const t = now();
     for (const [state, f] of flows) if (t - f.startedAt >= limits.flowMs) flows.delete(state);
     for (const [nonce, until] of nonces) if (until <= t) nonces.delete(nonce);
-    joinFails = joinFails.filter((at) => t - at < HOUR);
-    for (const [id, a] of accountFails) {
-      a.at = a.at.filter((at) => t - at < DAY);
-      if (a.at.length === 0 && a.lockedUntil <= t) accountFails.delete(id);
-    }
   }
 
   /** Platz für einen neuen Vorgang: verdrängt den ältesten unbestätigten (nie einen bestätigten); `false`, wenn keiner */
@@ -269,7 +260,6 @@ export function createLogin(opts: {
         binding: sha256(binding),
         startedAt: now(),
         status: 'pending',
-        wrongCodes: 0,
         requests: 0,
       });
       const target = new URL(STEAM_OPENID_ENDPOINT);
@@ -333,14 +323,14 @@ export function createLogin(opts: {
       const state = text('state', 100);
       const verifier = text('verifier', 100);
       const rawDevice = text('device', 200);
-      const joinCode = text('joinCode', 200);
+      // RCP-0060: ein Feld `joinCode` älterer Apps wird nicht gelesen (weder abgelehnt noch geprüft)
       const device = rawDevice ? printable(rawDevice, 32) : '';
-      if (!state || !verifier || !B64_32.test(verifier) || joinCode === null || !device) {
+      if (!state || !verifier || !B64_32.test(verifier) || !device) {
         return {
           status: 400,
           body: {
             error: 'bad_request',
-            text: '„state“, „verifier“ (32 Byte base64url) und „device“ (Name des Geräts) nötig; „joinCode“ als Text',
+            text: '„state“, „verifier“ (32 Byte base64url) und „device“ (Name des Geräts) nötig',
           },
         };
       }
@@ -356,6 +346,7 @@ export function createLogin(opts: {
       }
       const steamId = flow.steamId;
       let user = users.bySteamId(steamId);
+      // 1. gesperrt
       if (user && user.blockedAt !== null) {
         flows.delete(state);
         failed('gesperrt');
@@ -364,71 +355,36 @@ export function createLogin(opts: {
           body: { error: 'blocked', text: 'Dieser Steam-Account ist am Companion-Server gesperrt' },
         };
       }
-      let admitted = false;
-      // RCP-0057: in `RC_API_OPERATORS` genannt: Betreiber, zugelassen ohne Beitrittscode
+      /** wie zugelassen, für die Logzeile; `undefined`: war schon zugelassen */
+      let admitted: 'operators' | 'first' | 'team' | undefined;
+      // RCP-0057: in `RC_API_OPERATORS` genannt: Betreiber und damit zugelassen
       if (opts.operators?.has(steamId)) {
         const before = user;
         users.setOperator(steamId, true, true);
         user = users.bySteamId(steamId)!;
         if (!before?.operator) log('api', `Nutzer #${user.id} ist Betreiber (RC_API_OPERATORS)`);
+        if (!before || before.admittedBy === 'revoked') admitted = 'operators';
       }
-      // Nacharbeit RCP-0053: ein früherer Haupt-Account ohne Beitrittscode braucht ihn jetzt
+      // 2. schon zugelassen (auch der Haupt-Account, `main`); ein früherer Haupt-Account (`revoked`) braucht eine neue
+      //    Zulassung
       if (!user || user.admittedBy === 'revoked') {
-        const mine = accountFails.get(steamId);
-        if (mine && mine.lockedUntil > now()) {
-          failed('beitrittscode_account');
-          return {
-            status: 429,
-            body: { error: 'rate_limited', text: 'Zu viele falsche Beitrittscodes; bitte später erneut versuchen' },
-            headers: { 'Retry-After': String(Math.max(1, Math.ceil((mine.lockedUntil - now()) / 1000))) },
-          };
+        // 3. noch kein Betreiber (und keiner auf dem Host genannt): der erste Nutzer wird Betreiber (eine Transaktion,
+        //    zwei gleichzeitige erste Anmeldungen werden nie beide Betreiber)
+        const first = (opts.operators?.size ?? 0) === 0 ? users.admitFirst(steamId) : undefined;
+        if (first) {
+          user = first;
+          admitted = 'first';
+        } else if (opts.team?.(steamId)) {
+          // 5. im Team des Bots oder in einer frischen Team-Meldung eines zugelassenen Nutzers
+          user = users.admit(steamId, 'team');
+          admitted = 'team';
+        } else {
+          // 6. kein Zugang: kein Nutzer, kein Token; der Vorgang ist verbraucht (eine neue Anmeldung darf es erneut
+          //    versuchen, ohne Sperre je SteamID; gegen Dauerfeuer gelten die Grenzen je Vorgang und Adresse)
+          flows.delete(state);
+          failed('kein_zugang');
+          return { status: 403, body: NO_ACCESS };
         }
-        if (joinFails.length >= limits.joinFailsPerHour) {
-          const wait = HOUR - (now() - joinFails[0]!);
-          failed('beitrittscode_grenze');
-          return {
-            status: 429,
-            body: { error: 'rate_limited', text: 'Zu viele falsche Beitrittscodes; bitte später erneut versuchen' },
-            headers: { 'Retry-After': String(Math.max(1, Math.ceil(wait / 1000))) },
-          };
-        }
-        if (!joinCode) {
-          return {
-            status: 403,
-            body: {
-              error: 'join_code',
-              text: 'Beitrittscode nötig (nur bei der ersten Anmeldung)',
-              attemptsLeft: limits.joinAttempts - flow.wrongCodes,
-            },
-          };
-        }
-        if (!same(sha256(joinCode), joinHash)) {
-          joinFails.push(now());
-          const entry = accountFails.get(steamId) ?? { at: [], lockedUntil: 0 };
-          accountFails.delete(steamId);
-          entry.at.push(now());
-          if (entry.at.length >= limits.joinFailsPerAccount) {
-            entry.at = [];
-            entry.lockedUntil = now() + DAY;
-          }
-          accountFails.set(steamId, entry);
-          // Speicher begrenzt: die am längsten nicht berührte SteamID fällt weg
-          while (accountFails.size > limits.joinAccountsMax) accountFails.delete(accountFails.keys().next().value!);
-          flow.wrongCodes += 1;
-          const left = limits.joinAttempts - flow.wrongCodes;
-          if (left <= 0) flows.delete(state);
-          failed('beitrittscode');
-          return {
-            status: 403,
-            body: {
-              error: 'join_code',
-              text: left > 0 ? 'Beitrittscode falsch' : 'Beitrittscode falsch; bitte neu anmelden',
-              attemptsLeft: Math.max(0, left),
-            },
-          };
-        }
-        user = users.admit(steamId);
-        admitted = true;
       }
       if (users.devices(user.id).length >= limits.devicesPerUser) {
         flows.delete(state);
@@ -444,7 +400,8 @@ export function createLogin(opts: {
       flows.delete(state);
       const issued = tokens.issue(user.id, device);
       users.seen(user.id);
-      if (admitted) log('api', `Nutzer #${user.id} mit Beitrittscode zugelassen`);
+      if (admitted === 'first') log('api', `Nutzer #${user.id} als erster Nutzer zugelassen (Betreiber)`);
+      else if (admitted === 'team') log('api', `Nutzer #${user.id} über das Team zugelassen`);
       log('api', `Nutzer #${user.id} angemeldet (Gerät #${issued.id})`);
       return { status: 200, body: { token: issued.token, steamId, device } };
     },

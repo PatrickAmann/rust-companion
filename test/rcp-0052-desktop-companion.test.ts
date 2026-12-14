@@ -17,7 +17,6 @@ import {
 } from '../apps/desktop/src/main/companion-login-url.js';
 import {
   createCompanion,
-  PENDING_MS,
   problemText,
   REPORT_MS,
   teamReport,
@@ -34,8 +33,8 @@ import {
   back,
   BOB,
   CARL,
+  DORA,
   harness,
-  JOIN,
   redeem,
   RELAY,
   start,
@@ -133,9 +132,9 @@ function setup(
   return { db, time, logs, server, link, self, windows, companion, settle, accountCalls };
 }
 
-/** Anmeldung samt Beitrittscode (beim ersten Mal) */
+/** Anmeldung (RCP-0060: ohne Beitrittscode, der unechte Server lässt über das Team zu) */
 async function signedIn(s: ReturnType<typeof setup>) {
-  const r = await s.companion.login(ADDRESS, 'Probe-PC', FAKE_COMPANION.joinCode);
+  const r = await s.companion.login(ADDRESS, 'Probe-PC');
   expect(r).toMatchObject({ ok: true });
   await s.settle();
 }
@@ -207,7 +206,7 @@ describe('RCP-0052 D: Anmelde-Fenster, Regeln ohne Electron (`companion-login-ur
 describe('RCP-0052 D: Abruf (`companion-api.ts`)', () => {
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-  it('[AK D] `auth` ohne Token: 401 heißt keine Anmeldung; `join_code` trägt die Restversuche; Token streng geprüft', async () => {
+  it('[AK D] `auth` ohne Token: 401 heißt keine Anmeldung; RCP-0060: der Rumpf trägt nie einen Beitrittscode; Token streng geprüft', async () => {
     const seen: { url: string; init: RequestInit }[] = [];
     let answer: () => Response = () => json({ error: 'unauthorized', text: 'x' }, 401);
     const f = (async (url: string, init: RequestInit) => {
@@ -220,20 +219,15 @@ describe('RCP-0052 D: Abruf (`companion-api.ts`)', () => {
     expect(seen[0]!.init.redirect).toBe('error');
     answer = () => json({ name: 'rust-companion', api: 1, login: { steam: true } });
     expect(await api.auth()).toEqual({ steam: true });
-    answer = () => json({ error: 'join_code', text: 'Beitrittscode falsch', attemptsLeft: 2 }, 403);
-    await expect(api.exchange({ state: 's', verifier: 'v', device: 'PC', joinCode: 'x' })).rejects.toMatchObject({
+    // ein älterer Server verlangt einen Beitrittscode: Ablehnung mit Kennung (die App zeigt einen festen Hinweis)
+    answer = () => json({ error: 'join_code', text: 'Beitrittscode nötig', attemptsLeft: 3 }, 403);
+    await expect(api.exchange({ state: 's', verifier: 'v', device: 'PC' })).rejects.toMatchObject({
       kind: 'refused',
-      detail: { code: 'join_code', attemptsLeft: 2 },
+      detail: { code: 'join_code' },
     });
-    expect(JSON.parse(String(seen.at(-1)!.init.body))).toEqual({
-      state: 's',
-      verifier: 'v',
-      device: 'PC',
-      joinCode: 'x',
-    });
-    // ohne Code geht das Feld gar nicht hinaus
-    await expect(api.exchange({ state: 's', verifier: 'v', device: 'PC' })).rejects.toBeInstanceOf(CompanionError);
     expect(Object.keys(JSON.parse(String(seen.at(-1)!.init.body)))).toEqual(['state', 'verifier', 'device']);
+    answer = () => json({ error: 'no_access', text: 'Kein Zugang' }, 403);
+    await expect(api.exchange({ state: 's', verifier: 'v', device: 'PC' })).rejects.toBeInstanceOf(CompanionError);
     answer = () => json({ token: 'kurz', steamId: ALICE, device: 'PC' });
     await expect(api.exchange({ state: 's', verifier: 'v', device: 'PC' })).rejects.toMatchObject({ kind: 'invalid' });
     answer = () => json({ token: `rc_${'a'.repeat(43)}`, steamId: '123', device: 'PC' });
@@ -299,32 +293,17 @@ describe('RCP-0052 D: Abruf (`companion-api.ts`)', () => {
 });
 
 describe('RCP-0052 D: Anmeldung und Team in der App (`companion.ts`, unechter Server)', () => {
-  it('[AK D] Beitrittscode: Nachfrage, falsch mit Restversuchen, richtig: angemeldet; nichts Geheimes im Stand oder Log', async () => {
+  it('[AK D] Anmeldung (RCP-0060 ohne Beitrittscode): ein Fenster, angemeldet; nichts Geheimes im Stand oder Log', async () => {
     const s = setup();
-    const first = await s.companion.login(`${ADDRESS}/`, '  Mein <PC>  ', '');
-    expect(first).toEqual({
-      ok: false,
-      text: 'Dieser Companion-Server verlangt bei der ersten Anmeldung einen Beitrittscode. Du bekommst ihn von dem, der den Server betreibt.',
-      joinCode: { attemptsLeft: 3 },
-    });
+    const ok = await s.companion.login(`${ADDRESS}/`, '  Mein <PC>  ');
+    expect(ok).toEqual({ ok: true, text: 'Angemeldet als Probe-Spieler (7656…0001), Gerät „Mein <PC>“.' });
     expect(s.windows).toHaveLength(1);
     expect(s.windows[0]).toMatch(/^https:\/\/probe\.invalid\/auth\/steam\/start\?challenge=[A-Za-z0-9_-]{43}$/);
-    expect(s.companion.state().login.joinCode).toEqual({ attemptsLeft: 3, text: first.text });
-    expect(await s.companion.joinCode('falsch')).toEqual({
-      ok: false,
-      text: 'Beitrittscode falsch. Noch 2 Versuche.',
-      joinCode: { attemptsLeft: 2 },
-    });
-    expect(await s.companion.joinCode('  ')).toMatchObject({ ok: false, text: 'Bitte den Beitrittscode eingeben.' });
-    const ok = await s.companion.joinCode(FAKE_COMPANION.joinCode);
-    expect(ok).toEqual({ ok: true, text: 'Angemeldet als Probe-Spieler (7656…0001), Gerät „Mein <PC>“.' });
-    // kein zweites Fenster für den Code
-    expect(s.windows).toHaveLength(1);
     await s.settle();
     const state = s.companion.state();
     expect(state).toMatchObject({
       configured: true,
-      login: { busy: null, joinCode: null, address: null },
+      login: { busy: null, refusal: null, address: null },
       account: { via: 'steam', steamId: '7656…0001', name: 'Probe-Spieler', wrongAccount: false, linked: true },
     });
     expect(state.account!.devices!.map((d) => [d.name, d.current])).toEqual([
@@ -332,10 +311,8 @@ describe('RCP-0052 D: Anmeldung und Team in der App (`companion.ts`, unechter Se
       ['Mein <PC>', true],
     ]);
     const dump = JSON.stringify([state, s.logs]);
-    expect(dump).not.toContain(FAKE_COMPANION.joinCode);
     expect(dump).not.toContain('rc_probe-steam');
     expect(dump).not.toContain(FAKE_STEAM_ID);
-    expect(dump).not.toContain('falsch"');
     // das Token steht nur in der Datenbank
     const row = s.db
       .select()
@@ -345,35 +322,20 @@ describe('RCP-0052 D: Anmeldung und Team in der App (`companion.ts`, unechter Se
     expect(JSON.parse(row.value)).toMatchObject({ address: ADDRESS, via: 'steam', steamId: FAKE_STEAM_ID });
     expect(s.logs.filter((l) => l.startsWith('companion:'))).toEqual([
       'companion: Anmeldung per Steam gestartet',
-      'companion: Anmeldung: Beitrittscode verlangt',
-      'companion: Anmeldung: Beitrittscode abgelehnt',
       'companion: Per Steam angemeldet',
       // ohne Team-Stand aus Rust+ keine Meldung, also (noch) keine Liste dieses Rust-Servers (RCP-0053: `no_report`)
       'companion: Trackerliste: keine gültige Team-Meldung für diesen Rust-Server',
     ]);
+    // die App schickt im Token-Abruf nur `state`, `verifier`, `device`
+    expect(s.server.setupLinks().extraFields).toBe(0);
     // eine zweite Anmeldung erst nach dem Abmelden
-    expect(await s.companion.login(ADDRESS, '', '')).toMatchObject({ ok: false, text: /bereits per Steam angemeldet/ });
+    expect(await s.companion.login(ADDRESS, '')).toMatchObject({ ok: false, text: /bereits per Steam angemeldet/ });
   });
 
-  it('[AK D] drei falsche Codes verbrauchen den Vorgang; abgelaufene Nachfrage gilt nicht; ohne Steam-Login am Server: Hinweis', async () => {
+  it('[AK D] ohne Steam-Login am Server: Hinweis', async () => {
     const s = setup();
-    await s.companion.login(ADDRESS, '', '');
-    await s.companion.joinCode('a');
-    await s.companion.joinCode('b');
-    expect(await s.companion.joinCode('c')).toEqual({
-      ok: false,
-      text: 'Beitrittscode falsch. Dieser Anmeldevorgang ist verbraucht; bitte erneut mit Steam anmelden.',
-    });
-    expect(s.companion.state().login.joinCode).toBeNull();
-    await s.companion.login(ADDRESS, '', '');
-    s.time.t += PENDING_MS;
-    expect(s.companion.state().login.joinCode).toBeNull();
-    expect(await s.companion.joinCode(FAKE_COMPANION.joinCode)).toMatchObject({
-      ok: false,
-      text: /Keine Anmeldung offen/,
-    });
     s.server.mode('noSteam');
-    expect(await s.companion.login(ADDRESS, '', '')).toMatchObject({
+    expect(await s.companion.login(ADDRESS, '')).toMatchObject({
       ok: false,
       text: /bietet keine Anmeldung per Steam an/,
     });
@@ -446,7 +408,7 @@ describe('RCP-0052 D: Anmeldung und Team in der App (`companion.ts`, unechter Se
     const s = setup();
     s.server.mode('other');
     s.companion.team(FAKE_COMPANION.relay, s.link.conn, PROBE_TEAM);
-    const r = await s.companion.login(ADDRESS, '', FAKE_COMPANION.joinCode);
+    const r = await s.companion.login(ADDRESS, '');
     expect(r.ok).toBe(true);
     expect(r.text).toMatch(
       /^Angemeldet als 7656…0077, Gerät „Desktop-App“\. Am Companion-Server ist ein anderer Steam-Account/,
@@ -664,7 +626,7 @@ describe('RCP-0052 D: Nacharbeit nach Review', () => {
     const s = setup();
     s.server.mode('other');
     s.companion.team(FAKE_COMPANION.relay, s.link.conn, PROBE_TEAM);
-    await s.companion.login(ADDRESS, '', FAKE_COMPANION.joinCode);
+    await s.companion.login(ADDRESS, '');
     await s.settle();
     s.time.t += REPORT_MS;
     await s.companion.check();
@@ -680,7 +642,7 @@ describe('RCP-0052 D: Nacharbeit nach Review', () => {
     expect(t.accountCalls.some((c) => c.startsWith('team(') || c.startsWith('reportTeam('))).toBe(false);
   });
 
-  it('[Nacharbeit 7] Retry-After bis 24 h in Worten; Frist des Vorgangs ab Start des Fensters', async () => {
+  it('[Nacharbeit 7] Retry-After bis 24 h in Worten', async () => {
     const f = (async () =>
       new Response('{"error":"rate_limited","text":"x"}', {
         status: 429,
@@ -698,12 +660,6 @@ describe('RCP-0052 D: Nacharbeit nach Review', () => {
       'in rund 5 min',
       'in rund 48 h',
     ]);
-    // 9 min im Fenster: danach gilt die Nachfrage nur noch 1 min (der Server rechnet ab dem Start)
-    const s = setup({ inWindow: () => void (s.time.t += 9 * MIN) });
-    expect(await s.companion.login(ADDRESS, '', '')).toMatchObject({ joinCode: { attemptsLeft: 3 } });
-    expect(s.companion.state().login.joinCode).not.toBeNull();
-    s.time.t += MIN;
-    expect(s.companion.state().login.joinCode).toBeNull();
   });
 });
 
@@ -718,23 +674,22 @@ describe('RCP-0052 D: Brücke', () => {
       companion: s.companion,
     } as unknown as BridgeDeps);
     const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args);
-    expect(await call(CHANNELS.companionLogin, ADDRESS, 5, '')).toEqual({ ok: false, text: 'Ungültige Eingabe.' });
-    expect(await call(CHANNELS.companionLogin, ADDRESS, '', 'x'.repeat(201))).toEqual({
+    expect(await call(CHANNELS.companionLogin, ADDRESS, 5)).toEqual({ ok: false, text: 'Ungültige Eingabe.' });
+    expect(await call(CHANNELS.companionLogin, ADDRESS, 'x'.repeat(201))).toEqual({
       ok: false,
       text: 'Ungültige Eingabe.',
     });
     expect(await call(CHANNELS.revokeCompanionDevice, '1')).toEqual({ ok: false, text: 'Ungültige Eingabe.' });
-    expect(await call(CHANNELS.companionLogin, ADDRESS, 'PC', '')).toMatchObject({ joinCode: { attemptsLeft: 3 } });
-    const answers = [await call(CHANNELS.companionJoin, FAKE_COMPANION.joinCode), await call(CHANNELS.companion)];
+    // RCP-0060: kein Kanal für einen Beitrittscode mehr
+    expect(handlers.has('rc:companion-join')).toBe(false);
+    const answers = [await call(CHANNELS.companionLogin, ADDRESS, 'PC'), await call(CHANNELS.companion)];
     expect(answers[0]).toMatchObject({ ok: true });
     await s.settle();
     const dump = JSON.stringify([...answers, await call(CHANNELS.companion)]);
     expect(dump).not.toContain('rc_probe-steam');
-    expect(dump).not.toContain(FAKE_COMPANION.joinCode);
     viewer = 'minimap';
     for (const c of [
       CHANNELS.companionLogin,
-      CHANNELS.companionJoin,
       CHANNELS.companionCancel,
       CHANNELS.companionLogout,
       CHANNELS.revokeCompanionDevice,
@@ -756,7 +711,7 @@ describe('RCP-0052 D: App gegen den echten Companion-Server (127.0.0.1, Steam ge
     for (const c of closers.splice(0)) await c();
   });
 
-  it('[AK D] Anmeldung ohne Fenster (Schritte per fetch mit Cookie), Beitrittscode, me, Team zweier Nutzer, Widerruf → 401', async () => {
+  it('[AK D] Anmeldung ohne Fenster (Schritte per fetch mit Cookie), RCP-0060 Zulassung, me, Team zweier Nutzer, Widerruf → 401', async () => {
     let target = '';
     const proxy = await stripProxy('/rc', () => target);
     closers.push(proxy.close);
@@ -819,16 +774,29 @@ describe('RCP-0052 D: App gegen den echten Companion-Server (127.0.0.1, Steam ge
       for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 5));
     };
 
-    // erste Anmeldung ohne Code: Nachfrage; falscher Code; richtiger Code
-    const first = await companion.login(address, 'Laptop', '');
-    expect(first).toMatchObject({ ok: false, joinCode: { attemptsLeft: 3 } });
+    // RCP-0060: Dora ist schon Betreiber; Alice ist im Team des Bots nicht und in keiner Meldung: kein Zugang
+    h.users.setOperator(DORA, true, true);
+    const first = await companion.login(address, 'Laptop');
+    expect(first).toMatchObject({ ok: false, refusal: 'no_access', text: /^Kein Zugang\. Du bist im Spiel nicht/ });
+    expect(companion.state().login).toEqual({ busy: null, refusal: 'no_access', address });
     expect(navigations[1]).toMatch(/^https:\/\/steamcommunity\.com\/openid\/login\?/);
-    expect(await companion.joinCode('falsch-falsch')).toMatchObject({ ok: false, joinCode: { attemptsLeft: 2 } });
-    expect(await companion.joinCode(JOIN)).toEqual({
+    expect(h.users.bySteamId(ALICE)).toBeUndefined();
+    // Dora lädt Alice im Spiel ins Team ein (ihre App meldet es): erneut anmelden gelingt
+    h.teams.report(h.users.bySteamId(DORA)!.id, DORA, {
+      relayId: 'anderer-rust-server',
+      serverName: 'Anderer Server',
+      members: [
+        { steamId: DORA, name: 'Dora' },
+        { steamId: ALICE, name: 'Alice' },
+      ],
+      leader: null,
+    });
+    expect(await companion.login(address, 'Laptop')).toEqual({
       ok: true,
       text: 'Angemeldet als Alice (7656…0001), Gerät „Laptop“.',
     });
-    expect(h.users.bySteamId(ALICE)).toBeDefined();
+    expect(companion.state().login.refusal).toBeNull();
+    expect(h.users.bySteamId(ALICE)).toMatchObject({ admittedBy: 'team' });
 
     // Team: Alice (App) meldet Alice + Bob + Carl, Bob meldet sich selbst per Steam an und meldet Bob + Alice
     companion.team(RELAY, 1, [member(ALICE, 'Alice', true), member(BOB, 'Bob'), member(CARL, 'Carl')]);
@@ -836,7 +804,7 @@ describe('RCP-0052 D: App gegen den echten Companion-Server (127.0.0.1, Steam ge
     // Bob meldet sich selbst an (Schritte wie im Fenster, über den Proxy)
     const flow = await start(h);
     expect((await back(h, flow, BOB, { publicUrl: address })).status).toBe(302);
-    const bob = (await redeem(h, flow, { joinCode: JOIN })).json!.token as string;
+    const bob = (await redeem(h, flow)).json!.token as string;
     const put = await h.call('PUT', '/api/v1/team', {
       auth: `Bearer ${bob}`,
       body: {
@@ -882,25 +850,25 @@ describe('RCP-0052 D: App gegen den echten Companion-Server (127.0.0.1, Steam ge
         .all()
         .find((r) => r.key === 'desktopServerToken')!.value,
     ).token as string;
-    // ohne Token nur die Wege der Anmeldung; der Beitrittscode geht nur an `/api/v1/auth/token`
+    // ohne Token nur die Wege der Anmeldung; kein Beitrittscode in einem Rumpf (RCP-0060)
     for (const r of sent) {
       const path = new URL(r.url).pathname.replace(/^\/rc/, '');
       if (r.auth === null) expect(['/api/v1/auth', '/api/v1/auth/token']).toContain(path);
       else expect(r.auth).toBe(`Bearer ${token}`);
-      if (r.body.includes(JOIN)) expect(path).toBe('/api/v1/auth/token');
+      expect(r.body).not.toMatch(/joinCode/);
       expect(r.body).not.toMatch(/"x"|"y"|grid|playerToken/);
     }
-    expect(sent.filter((r) => r.body.includes('"verifier"'))).toHaveLength(3);
+    expect(sent.filter((r) => r.body.includes('"verifier"'))).toHaveLength(2);
 
     // Abmelden: Gerät am Server widerrufen, das Token gilt nicht mehr (401)
     expect(await companion.logout()).toMatchObject({ ok: true, text: /^Abgemeldet: dieses Gerät/ });
     expect((await h.call('GET', '/api/v1/me', { auth: `Bearer ${token}` })).status).toBe(401);
     expect(companion.state().configured).toBe(false);
 
-    // ein zweiter Login desselben Accounts braucht keinen Code mehr; ein anderer gekoppelter Account: kein Team
+    // ein zweiter Login desselben Accounts (bleibt zugelassen); ein anderer gekoppelter Account: kein Team
     steamId = ALICE;
     self.steamId = CARL;
-    const again = await companion.login(address, 'PC', '');
+    const again = await companion.login(address, 'PC');
     expect(again.ok).toBe(true);
     expect(again.text).toMatch(/anderer Steam-Account/);
     await settle();
