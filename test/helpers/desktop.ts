@@ -170,6 +170,8 @@ export async function launchDesktop(opts: {
   /** Gepackte App (Exe) statt `apps/desktop/out` mit dem installierten Electron */
   packagedApp?: string;
   env?: Record<string, string>;
+  /** Einrichtungs-Assistent (RCP-0058) von selbst zeigen lassen; sonst nie (die übrigen Tests starten ohne Kopplung) */
+  onboarding?: boolean;
 }): Promise<Launched> {
   const bin = opts.packagedApp ?? electronBinary();
   if (!bin) throw new Error('Electron ist nicht installiert');
@@ -188,6 +190,9 @@ export async function launchDesktop(opts: {
   Object.assign(env, opts.env);
   // Tests fragen nie bei GitHub nach einer neuen Version (RCP-0038); der Probe-Modus hat eine unechte Quelle
   env.RC_DESKTOP_NO_UPDATE_CHECK = '1';
+  // ... und ohne Kopplung zeigt sich sonst der Einrichtungs-Assistent über der Ansicht (RCP-0058)
+  if (opts.onboarding) delete env.RC_DESKTOP_NO_ONBOARDING;
+  else env.RC_DESKTOP_NO_ONBOARDING = '1';
   if (opts.display) env.DISPLAY = opts.display;
   if (opts.dataDir) env.RC_DESKTOP_DATA = opts.dataDir;
   else delete env.RC_DESKTOP_DATA;

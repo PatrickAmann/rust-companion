@@ -36,6 +36,7 @@ import { fileMapCache } from './map.js';
 import { createMinimap, MINIMAP_MIN_HEIGHT, MINIMAP_MIN_WIDTH, type Bounds, type Minimap } from './minimap.js';
 import type { Notice } from './notify.js';
 import { dataDir, dataPaths } from './paths.js';
+import { createOnboarding } from './onboarding.js';
 import { nodeClientFiles } from './rustclient.js';
 import { createStore, secureDelete } from './settings.js';
 import { steamProfiles } from './steamname.js';
@@ -75,6 +76,9 @@ const recordCameras = !app.isPackaged && process.env.RC_DESKTOP_CAMERA_RECORD ==
 // Im Probe-Modus gibt es ohnehin nur eine unechte Quelle.
 const noUpdateCheck = process.env.RC_DESKTOP_NO_UPDATE_CHECK === '1';
 const realUpdateCheck = !noUpdateCheck && (app.isPackaged || process.env.RC_DESKTOP_UPDATE_CHECK === '1');
+// Einrichtungs-Assistent (RCP-0058): `RC_DESKTOP_NO_ONBOARDING=1` lässt ihn nie von selbst erscheinen (Tests,
+// Rauchtest; gepackt wie ungepackt). Von Hand bleibt er über die Einstellungen startbar.
+const noOnboarding = process.env.RC_DESKTOP_NO_ONBOARDING === '1';
 /** So oft prüft die App, ob die nächste Suche fällig ist (gefragt wird höchstens einmal in 24 h) */
 const UPDATE_TICK_MS = 10 * 60_000;
 /** Takt der Kameras (Abo erneuern, ruhen lassen); ohne offene Kamera ohne Wirkung */
@@ -549,6 +553,11 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
     },
   });
   minimap = mini;
+  const onboarding = createOnboarding({
+    store: createStore(db),
+    linked: () => desktop.state().account !== null,
+    noAuto: noOnboarding,
+  });
   /** Probe-Modus: Zahl der Änderungen an der Minimap aus der Oberfläche (der Rauchtest prüft, dass sie nicht von selbst kommen) */
   let minimapSets = 0;
   registerBridge(ipcMain, {
@@ -601,6 +610,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
       else void shell.openExternal(STEAM_KEY_URL);
       return true;
     },
+    onboarding,
     viewer: (event) => {
       const sender = (event as { sender?: unknown }).sender;
       if (isOwnSender(sender, [mainWindow])) return 'main';
@@ -651,6 +661,8 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
             }
             // Hotkey gedrückt (RCP-0042): `false`, wenn die Kombination nicht angemeldet ist
             if (name === 'hotkey') return typeof arg === 'string' && !!probeHotkeys?.press(arg.slice(0, 40));
+            // Einrichtungs-Assistent (RCP-0058): wieder wie beim ersten Start (offen, ohne Weg)
+            if (name === 'onboarding') return arg === 'reset' ? onboarding.reset() : onboarding.state();
             // Probe-Zwischenablage (RCP-0043): nur ob und wie viel darin steht, nie der Inhalt
             if (name === 'clipboard') return { filled: probeClip !== '', length: probeClip.length };
             if (name === 'state') {

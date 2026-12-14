@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|adoptTrackerList|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionJoin|companionLogin|companionLogout|copyBaseCode|copySharedCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteMySharedBases|deleteRule|deleteScene|deleteSharedBase|deleteSharedCode|devices|dismissTrackerAdopt|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revealSharedCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|saveSharedBase|saveSharedCode|searchBmServers|serverSetup|serverSetupLink|serverSetupMain|serverSetupServer|serverSetupUnlink|setAutoServer|setAutomationOptions|setBaseCodeVisibility|setBaseVisibility|setBasesShowTeam|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setRuleEnabled|setSettings|setSteamKey|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|adoptTrackerList|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionJoin|companionLogin|companionLogout|copyBaseCode|copySharedCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteMySharedBases|deleteRule|deleteScene|deleteSharedBase|deleteSharedCode|devices|dismissTrackerAdopt|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|onboarding|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revealSharedCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|saveSharedBase|saveSharedCode|searchBmServers|serverSetup|serverSetupLink|serverSetupMain|serverSetupServer|serverSetupUnlink|setAutoServer|setAutomationOptions|setBaseCodeVisibility|setBaseVisibility|setBasesShowTeam|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setOnboarding|setRuleEnabled|setSettings|setSteamKey|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -2251,6 +2251,227 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       }
     },
     120_000,
+  );
+
+  // RCP-0058: Einrichtungs-Assistent beim ersten Start ohne Kopplung; Weg „Ich betreibe den Server“ ganz gegen die
+  // Probe-Daten (Kopplung, Companion-Server mit Beitrittscode, Server einrichten, Rust-Client übersprungen),
+  // danach „Einrichtung erneut durchgehen“; in einem zweiten Datenordner „Später“
+  it.skipIf(!!packagedApp)(
+    '[RCP-0058] Einrichtungs-Assistent: erscheint ohne Kopplung, Weg „Betreiber“, „Später“, erneut durchgehen',
+    async () => {
+      const open = async (dataDir: string) => {
+        const app = await launchDesktop({
+          display: display?.display,
+          dataDir,
+          env: { RC_DESKTOP_FAKE: '1' },
+          onboarding: true,
+        });
+        apps.push(app);
+        return app;
+      };
+      const dataDir = tmp();
+      const app = await open(dataDir);
+      const { cdp } = app;
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const step = () => cdp.eval<string>('document.querySelector("[data-testid=onboarding]")?.dataset.step ?? ""');
+      const status = () => text('[data-testid=onboarding-step-status]');
+      const next = () => click('[data-testid=onboarding-next]');
+      const W = '[data-testid=onboarding] ';
+
+      // erster Start ohne Kopplung: der Assistent liegt über der Ansicht „Server“
+      await cdp.waitFor('!!document.querySelector("[data-testid=onboarding]")', 'Assistent erscheint');
+      expect(await step()).toBe('path');
+      expect(await cdp.eval('!!document.querySelector("[data-testid=view-servers]")')).toBe(true);
+      expect(await cdp.eval('document.querySelector("[data-testid=onboarding-next]").disabled')).toBe(true);
+      expect(await cdp.eval('window.rc.onboarding()')).toEqual({ path: null, status: 'open', auto: true });
+      expect(
+        await cdp.eval('[...document.querySelectorAll("[role=radio]")].map((b) => b.innerText.split("\\n")[0])'),
+      ).toEqual(['Nur für mich', 'Mit meinem Team', 'Ich betreibe den Server']);
+      await shots(cdp, 'einrichtung-weg');
+
+      // Weg wählen: die Schrittfolge passt sich an, die Wahl ist sofort gemerkt
+      await click('[data-testid=onboarding-path-operator]');
+      await cdp.waitFor('window.rc.onboarding().then((o) => o.path === "operator")', 'Weg gemerkt');
+      expect(
+        await cdp.eval('[...document.querySelectorAll("[data-testid=onboarding-step]")].map((e) => e.dataset.step)'),
+      ).toEqual(['path', 'link', 'companion', 'serverSetup', 'client', 'summary']);
+      await next();
+
+      // Schritt 1: Rust+-Account koppeln (gestellte Anmeldung), Hinweis aufs Koppeln im Spiel
+      await cdp.waitFor('document.querySelector("[data-testid=onboarding]").dataset.step === "link"', 'Koppeln');
+      expect(await status()).toBe('Stand: nicht gekoppelt');
+      expect(await text('[data-testid=onboarding-pair-hint]')).toContain('Esc → Rust+ → „Pair with Server“');
+      expect(await cdp.eval('document.querySelector("[data-testid=onboarding-next]").dataset.skip')).toBe('true');
+      await shots(cdp, 'einrichtung-koppeln');
+      await click(`${W}[data-testid=account-link]`);
+      const login = await app.attach('/login');
+      await login.waitFor('!!document.querySelector("#login")', 'Probe-Anmeldeseite');
+      await login.eval('document.querySelector("#login").click()');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=onboarding-step-status]")?.innerText.includes("1 Server")',
+        'gekoppelt, Server aus dem Push',
+        20_000,
+      );
+      expect(await status()).toBe('Erledigt: gekoppelt als Probe-Spieler, 1 Server');
+      expect(await text(`${W}[data-testid=notice]`)).toMatch(/^Gekoppelt: Probe-Spieler/);
+      // mit Kopplung zeigt er sich nicht mehr von selbst; offen bleibt er trotzdem, bis der Nutzer ihn schließt
+      expect(await cdp.eval('window.rc.onboarding().then((o) => o.auto)')).toBe(false);
+      expect(await cdp.eval('document.querySelector("[data-testid=onboarding-next]").innerText')).toBe('Weiter');
+      await next();
+
+      // Schritt 2: Companion-Server, Anmeldung per Steam mit Beitrittscode (derselbe Baustein wie in den Einstellungen)
+      await cdp.waitFor(`!!document.querySelector("${W}[data-testid=companion-login]")`, 'Companion-Server');
+      expect(await step()).toBe('companion');
+      expect(await status()).toBe('Stand: nicht eingerichtet');
+      expect(await text('[data-testid=onboarding-companion-data]')).toContain('Nie: dein Rust+-Token');
+      // kompakt: ohne Geräte, Team, Basen und „Erweitert“
+      expect(await cdp.eval(`!!document.querySelector("${W}[data-testid=companion-advanced]")`)).toBe(false);
+      await typeInto(cdp, `${W}[data-testid=companion-address-input]`, 'https://probe.invalid');
+      await typeInto(cdp, `${W}[data-testid=companion-device-input]`, 'Probe-PC');
+      await shots(cdp, 'einrichtung-companion');
+      await click(`${W}[data-testid=companion-login]`);
+      await cdp.waitFor(`!!document.querySelector("${W}[data-testid=companion-join]")`, 'Nachfrage Beitrittscode');
+      await typeInto(cdp, `${W}[data-testid=companion-join-code]`, 'probe-beitritt-2026');
+      await click(`${W}[data-testid=companion-join-submit]`);
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=onboarding-step-status]")?.innerText.startsWith("Erledigt: angemeldet")',
+        'angemeldet',
+      );
+      expect(await status()).toContain('https://probe.invalid');
+      expect(await cdp.eval(`!!document.querySelector("${W}[data-testid=companion-devices]")`)).toBe(false);
+      await next();
+
+      // Schritt 3: Server einrichten (Betreiber: Dresh gekoppelt, aktiver Server da)
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=server-setup]")?.dataset.role === "operator"',
+        'Server einrichten: Betreiber',
+        40_000,
+      );
+      expect(await step()).toBe('serverSetup');
+      expect(await text('[data-testid=onboarding-operator-hint]')).toContain('user operator <SteamID>');
+      expect(await text('[data-testid=onboarding-operator-hint]')).toContain('RC_API_OPERATORS');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=onboarding-step-status]")?.innerText.startsWith("Erledigt: Betreiber")',
+        'eingerichtet',
+      );
+      await cdp.waitFor('document.querySelectorAll("[data-testid=skeleton]").length === 0', 'geladen');
+      await shots(cdp, 'einrichtung-server');
+      // kein Betreiber: der Schritt erklärt das und lässt sich überspringen
+      expect(await cdp.eval('window.rc.probe("companion", "noOperator")')).toBe(true);
+      await cdp.waitFor('!!document.querySelector("[data-testid=onboarding-not-operator]")', 'kein Betreiber', 40_000);
+      expect(await text('[data-testid=onboarding-not-operator]')).toContain('kein Betreiber');
+      expect(await cdp.eval('document.querySelector("[data-testid=onboarding-next]").innerText')).toBe('Überspringen');
+      await shots(cdp, 'einrichtung-nicht-betreiber');
+      expect(await cdp.eval('window.rc.probe("companion", "operator")')).toBe(true);
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=onboarding-step-status]")?.innerText.startsWith("Erledigt: Betreiber")',
+        'wieder Betreiber',
+        40_000,
+      );
+      await next();
+
+      // Schritt 4: Rust-Client nur angeboten (Standard aus), hier übersprungen
+      await cdp.waitFor(
+        `!!document.querySelector("${W}[data-testid=rustclient] [data-testid=setting-autoServer]")`,
+        'Rust-Client',
+      );
+      expect(await step()).toBe('client');
+      expect(await status()).toBe('Stand: aus (Standard)');
+      expect(
+        await cdp.eval(`document.querySelector("${W}[data-testid=setting-autoServer]").getAttribute("aria-checked")`),
+      ).toBe('false');
+      await shots(cdp, 'einrichtung-client');
+      expect(await cdp.eval('document.querySelector("[data-testid=onboarding-next]").dataset.skip')).toBe('true');
+      await next();
+
+      // Zusammenfassung aus dem echten Stand
+      await cdp.waitFor('!!document.querySelector("[data-testid=onboarding-summary]")', 'Zusammenfassung');
+      const rows = await cdp.eval<[string, string][]>(
+        '[...document.querySelectorAll("[data-testid=onboarding-summary-row]")].map((r) => [r.dataset.step, r.dataset.done])',
+      );
+      expect(rows).toEqual([
+        ['link', 'true'],
+        ['companion', 'true'],
+        ['serverSetup', 'true'],
+        ['client', 'false'],
+      ]);
+      expect(await text('[data-testid=onboarding-summary-row][data-step=client]')).toContain('übersprungen');
+      await shots(cdp, 'einrichtung-zusammenfassung');
+      await click('[data-testid=onboarding-finish]');
+      await cdp.waitFor('!document.querySelector("[data-testid=onboarding]")', 'geschlossen');
+      expect(await cdp.eval('window.rc.onboarding()')).toEqual({ path: 'operator', status: 'finished', auto: false });
+      // die Einrichtung blieb beim Durchgehen unberührt: nichts davon stand in seinem Zustand
+      expect(await cdp.eval('window.rc.autoServer().then((a) => a.enabled)')).toBe(false);
+
+      // „Einrichtung erneut durchgehen“: Weg vorgewählt, Erledigtes als erledigt, nichts zurückgesetzt
+      await click('nav button[data-view=settings]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=onboarding-restart]")', 'Einstellungen');
+      await shots(cdp, 'einrichtung-einstellungen');
+      await click('[data-testid=onboarding-restart]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=onboarding]")', 'erneut geöffnet');
+      expect(await cdp.eval('document.querySelector("[data-testid=onboarding]").dataset.path')).toBe('operator');
+      expect(
+        await cdp.eval('document.querySelector("[data-testid=onboarding-path-operator]").getAttribute("aria-checked")'),
+      ).toBe('true');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=onboarding-step][data-step=companion]")?.dataset.done === "true"',
+        'Companion-Server als erledigt',
+      );
+      expect(
+        await cdp.eval('document.querySelector("[data-testid=onboarding-step][data-step=link]").dataset.done'),
+      ).toBe('true');
+      await next();
+      await cdp.waitFor('document.querySelector("[data-testid=onboarding]").dataset.step === "link"', 'Koppeln');
+      expect(await status()).toBe('Erledigt: gekoppelt als Probe-Spieler, 1 Server');
+      // „Später“ beim erneuten Durchgang: bleibt beendet, Kopplung und Anmeldung bleiben
+      await click('[data-testid=onboarding-later]');
+      await cdp.waitFor('!document.querySelector("[data-testid=onboarding]")', 'geschlossen');
+      expect(await cdp.eval('window.rc.onboarding().then((o) => o.status)')).toBe('finished');
+      expect(await cdp.eval('window.rc.state().then((s) => s.account?.steamName)')).toBe('Probe-Spieler');
+      expect(await cdp.eval('window.rc.companion().then((c) => c.account?.via)')).toBe('steam');
+      // der Beitrittscode stand nirgends
+      const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(logText).not.toContain('probe-beitritt-2026');
+      const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
+      const stored = db.select().from(rustState).all();
+      db.$client.close();
+      expect(JSON.stringify(stored)).not.toContain('probe-beitritt-2026');
+      expect(stored.find((r) => r.key === 'desktopOnboarding')?.value).toBe(
+        '{"v":1,"path":"operator","status":"finished"}',
+      );
+
+      // zweiter Datenordner: Weg „Nur für mich“ bis zu den eigenen Token, dann „Später“; nach dem Neustart zeigt er
+      // sich nicht mehr
+      const other = tmp();
+      const first = await open(other);
+      const c2 = first.cdp;
+      await c2.waitFor('!!document.querySelector("[data-testid=onboarding]")', 'Assistent erscheint');
+      await c2.eval('document.querySelector("[data-testid=onboarding-path-solo]").click()');
+      await c2.eval('document.querySelector("[data-testid=onboarding-next]").click()');
+      await c2.waitFor('document.querySelector("[data-testid=onboarding]").dataset.step === "link"', 'Koppeln');
+      await c2.eval('document.querySelector("[data-testid=onboarding-next]").click()');
+      await c2.waitFor(
+        '!!document.querySelector("[data-testid=onboarding] [data-testid=bm-token]") && !!document.querySelector("[data-testid=onboarding] [data-testid=steam-key]")',
+        'Token für den Tracker',
+      );
+      expect(await c2.eval('document.querySelector("[data-testid=onboarding]").dataset.step')).toBe('tokens');
+      await c2.waitFor(
+        'document.querySelector("[data-testid=onboarding-step-status]")?.innerText === "Stand: kein Battlemetrics-Token, kein Steam-Schlüssel"',
+        'Stand der Token',
+      );
+      await c2.waitFor('document.querySelectorAll("[data-testid=skeleton]").length === 0', 'geladen');
+      await shots(c2, 'einrichtung-tracker');
+      await c2.eval('document.querySelector("[data-testid=onboarding-later]").click()');
+      await c2.waitFor('!document.querySelector("[data-testid=onboarding]")', 'Später');
+      expect(await c2.eval('window.rc.onboarding()')).toEqual({ path: 'solo', status: 'skipped', auto: false });
+      await first.stop();
+      const second = await open(other);
+      await second.cdp.waitFor('!!document.querySelector("[data-testid=view-servers]")', 'Ansicht Server');
+      await new Promise((r) => setTimeout(r, 1_000));
+      expect(await second.cdp.eval('!!document.querySelector("[data-testid=onboarding]")')).toBe(false);
+    },
+    180_000,
   );
 
   // RCP-0054: Team-Einträge der Karte am unechten Companion-Server (Dresh teilt zwei Einträge)

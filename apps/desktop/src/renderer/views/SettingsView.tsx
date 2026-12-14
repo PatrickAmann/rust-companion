@@ -1,3 +1,4 @@
+import { IconRoute } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import type {
   AppInfo,
@@ -127,8 +128,8 @@ function Notifications(props: { fake: boolean }) {
   );
 }
 
-/** Battlemetrics-Token (RCP-0041): die Oberfläche erfährt nur, ob einer hinterlegt ist */
-function Battlemetrics() {
+/** Battlemetrics-Token (RCP-0041): die Oberfläche erfährt nur, ob einer hinterlegt ist. Auch im Assistenten (RCP-0058) */
+export function Battlemetrics() {
   const [has, setHas] = useState<boolean>();
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
@@ -269,9 +270,11 @@ const ago = (at: number, now: number): string => {
 /**
  * Companion-Server (RCP-0051, RCP-0052): Anmeldung per Steam (mit Beitrittscode beim ersten Mal), eigene Geräte,
  * „Dein Team am Companion-Server“; das Geräte-Token von Hand bleibt unter „Erweitert“. Die Oberfläche sieht Adresse
- * und Stand, nie das Token, den Prüfwert der Anmeldung oder den Beitrittscode.
+ * und Stand, nie das Token, den Prüfwert der Anmeldung oder den Beitrittscode. `compact` (Einrichtungs-Assistent,
+ * RCP-0058): ohne Geräte, Team, geteilte Basen und „Erweitert“; die stehen weiter in den Einstellungen.
  */
-function Companion() {
+export function Companion(props: { compact?: boolean }) {
+  const compact = props.compact ?? false;
   const [state, setState] = useState<CompanionState>();
   const [address, setAddress] = useState<string>();
   const [token, setToken] = useState('');
@@ -677,51 +680,55 @@ function Companion() {
                   </button>
                 )}
               </div>
-              <div className="fld" data-testid="companion-bases">
-                <span className="k">Geteilte Basen und Türcodes</span>
-                <span className="m">
-                  „Abmelden“ und „Kopplung entfernen“ ändern nichts an deinen geteilten Basen und Codes am
-                  Companion-Server; Teammitglieder sehen sie weiter. Hier löschst du sie dort (alle Rust-Server). Basen
-                  mit privaten Codes bleiben dann als private Basen auf diesem PC.
-                </span>
-                <div className="acts flat">
-                  {confirm === 'bases' ? (
-                    <>
-                      <button
-                        type="button"
-                        className="btn sm danger"
-                        disabled={busy}
-                        data-testid="companion-bases-delete-confirm"
-                        onClick={() => act(() => window.rc.deleteMySharedBases(), 'Gelöscht.')}
-                      >
-                        Endgültig am Server löschen
-                      </button>
-                      <button type="button" className="btn sm" onClick={() => setConfirm(undefined)}>
-                        Abbrechen
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn sm"
-                      disabled={busy}
-                      data-testid="companion-bases-delete"
-                      onClick={() => setConfirm('bases')}
-                    >
-                      Meine geteilten Basen und Codes am Server löschen
-                    </button>
-                  )}
-                </div>
-              </div>
-              <CompanionDevices
-                account={account!}
-                now={now}
-                busy={busy}
-                confirm={typeof confirm === 'number' ? confirm : undefined}
-                setConfirm={setConfirm}
-                revoke={(id) => act(() => window.rc.revokeCompanionDevice(id), 'Gerät widerrufen.')}
-              />
-              <CompanionTeam account={account!} now={now} />
+              {compact ? null : (
+                <>
+                  <div className="fld" data-testid="companion-bases">
+                    <span className="k">Geteilte Basen und Türcodes</span>
+                    <span className="m">
+                      „Abmelden“ und „Kopplung entfernen“ ändern nichts an deinen geteilten Basen und Codes am
+                      Companion-Server; Teammitglieder sehen sie weiter. Hier löschst du sie dort (alle Rust-Server).
+                      Basen mit privaten Codes bleiben dann als private Basen auf diesem PC.
+                    </span>
+                    <div className="acts flat">
+                      {confirm === 'bases' ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn sm danger"
+                            disabled={busy}
+                            data-testid="companion-bases-delete-confirm"
+                            onClick={() => act(() => window.rc.deleteMySharedBases(), 'Gelöscht.')}
+                          >
+                            Endgültig am Server löschen
+                          </button>
+                          <button type="button" className="btn sm" onClick={() => setConfirm(undefined)}>
+                            Abbrechen
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={busy}
+                          data-testid="companion-bases-delete"
+                          onClick={() => setConfirm('bases')}
+                        >
+                          Meine geteilten Basen und Codes am Server löschen
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <CompanionDevices
+                    account={account!}
+                    now={now}
+                    busy={busy}
+                    confirm={typeof confirm === 'number' ? confirm : undefined}
+                    setConfirm={setConfirm}
+                    revoke={(id) => act(() => window.rc.revokeCompanionDevice(id), 'Gerät widerrufen.')}
+                  />
+                  <CompanionTeam account={account!} now={now} />
+                </>
+              )}
             </>
           ) : has ? (
             <div className="acts">
@@ -742,29 +749,31 @@ function Companion() {
               {note.text}
             </div>
           ) : null}
-          <details className="adv" data-testid="companion-advanced" open={has && !steam ? true : undefined}>
-            <summary>Erweitert: Geräte-Token von Hand</summary>
-            {steam ? (
-              <>
-                <div className="acts">{removeButtons('Nur in der App entfernen')}</div>
-                <div className="m">
-                  Löscht Adresse und Token nur in der App, ohne das Gerät am Server zu widerrufen (wenn der Server
-                  dauerhaft weg ist). Sonst „Abmelden“.
-                </div>
-              </>
-            ) : (
-              <>
-                {tokenForm}
-                <div className="m">
-                  Für Server ohne Anmeldung per Steam: das Geräte-Token legt, wer den Server betreibt, auf dem Host an
-                  („node dist/main.js token add &lt;Name&gt;“); es wird dort nur einmal angezeigt. Es gilt ohne
-                  Steam-Account und ohne Team-Meldung. In der App liegt es nur in der Datenbank im Datenordner, nie im
-                  Log, und wird hier nicht wieder angezeigt. Beim Speichern prüft eine Anfrage, ob der Server das Token
-                  annimmt.
-                </div>
-              </>
-            )}
-          </details>
+          {compact ? null : (
+            <details className="adv" data-testid="companion-advanced" open={has && !steam ? true : undefined}>
+              <summary>Erweitert: Geräte-Token von Hand</summary>
+              {steam ? (
+                <>
+                  <div className="acts">{removeButtons('Nur in der App entfernen')}</div>
+                  <div className="m">
+                    Löscht Adresse und Token nur in der App, ohne das Gerät am Server zu widerrufen (wenn der Server
+                    dauerhaft weg ist). Sonst „Abmelden“.
+                  </div>
+                </>
+              ) : (
+                <>
+                  {tokenForm}
+                  <div className="m">
+                    Für Server ohne Anmeldung per Steam: das Geräte-Token legt, wer den Server betreibt, auf dem Host an
+                    („node dist/main.js token add &lt;Name&gt;“); es wird dort nur einmal angezeigt. Es gilt ohne
+                    Steam-Account und ohne Team-Meldung. In der App liegt es nur in der Datenbank im Datenordner, nie im
+                    Log, und wird hier nicht wieder angezeigt. Beim Speichern prüft eine Anfrage, ob der Server das
+                    Token annimmt.
+                  </div>
+                </>
+              )}
+            </details>
+          )}
           <div className="m">
             Nur verschlüsselt über HTTPS (unverschlüsselt nur zu 127.0.0.1 und localhost), keine Weiterleitungen. Das
             Geräte-Token liegt nur in der Datenbank im Datenordner, nie im Log. Ohne Server arbeitet die App wie bisher
@@ -780,9 +789,9 @@ function Companion() {
  * „Server einrichten“ (RCP-0057): nur für Betreiber des Companion-Servers. Rust+-Accounts am Server koppeln (eigene
  * Anmeldung im Facepunch-Fenster, das Ergebnis geht einmal an den Server), erneuern, entkoppeln, Haupt-Account und
  * aktiven Rust-Server wählen. Die Oberfläche sieht nur Namen, gekürzte SteamIDs und Zeitpunkte; Rücksprung und Code
- * des Fensters bleiben im Hauptprozess.
+ * des Fensters bleiben im Hauptprozess. Auch im Assistenten (RCP-0058).
  */
-function ServerSetup() {
+export function ServerSetup() {
   const [state, setState] = useState<ServerSetupState>();
   const [busy, setBusy] = useState(false);
   const [intro, setIntro] = useState(false);
@@ -1181,7 +1190,7 @@ function CompanionTeam(props: { account: CompanionAccountState; now: number }) {
  * Eigener Steam-Web-API-Schlüssel (RCP-0047): freiwillig, nur für den Profilnamen zu einer SteamID und für Adressen
  * …/id/<Name> im Tracker. Die Oberfläche erfährt nur, ob einer hinterlegt ist. `focus` > 0: Sprung aus dem Tracker.
  */
-function Steam(props: { focus: number }) {
+export function Steam(props: { focus: number }) {
   const [state, setState] = useState<{ key: boolean; rejected: boolean }>();
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1337,7 +1346,7 @@ const AUTO_STATUS: Record<AutoServerState['status'], string> = {
  * Dateien des Rust-Clients lesen (RCP-0037, RCP-0048): ein Hauptschalter, darunter die beiden Zwecke. `focus` > 0:
  * Sprung aus der Ansicht „Kämpfe“.
  */
-function RustClient(props: { focus: number }) {
+export function RustClient(props: { focus: number }) {
   const [auto, setAuto] = useState<AutoServerState>();
   const [dir, setDir] = useState('');
   const [note, setNote] = useState<Notice>();
@@ -1546,6 +1555,104 @@ function RustClient(props: { focus: number }) {
   );
 }
 
+/**
+ * Eigene Rust+-Kopplung der App (RCP-0029): Steam-Name, Gültigkeit, Erneuern, Entfernen. Auch im Assistenten
+ * (RCP-0058); `compact` lässt dort „Entfernen“ weg.
+ */
+export function RustAccount(props: { state: AppState | undefined; actions: Actions; compact?: boolean }) {
+  const { state, actions } = props;
+  const account = state?.account;
+  const linking = state?.linking ?? false;
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <div className="panel" data-testid="account">
+      <h2>Rust+-Account</h2>
+      {!state ? (
+        <div className="skelcol" data-testid="skeleton">
+          <Skel w="lg" />
+          <Skel w="md" />
+          <Skel w="lg" />
+        </div>
+      ) : account ? (
+        <>
+          <div className="kv wide">
+            <span>Steam-Name</span>
+            <span data-testid="account-name">{account.steamName}</span>
+            <span>SteamID</span>
+            <span>{account.steamId}</span>
+            <span>Kopplung</span>
+            <span className={account.status === 'expired' || account.expiresSoon ? 'warn' : undefined}>
+              {account.status === 'expired' ? 'abgelaufen' : `gültig bis ${DATE.format(account.expiresAt)}`}
+            </span>
+          </div>
+          <div className="acts">
+            <button
+              type="button"
+              className="btn pri"
+              onClick={actions.link}
+              disabled={linking}
+              data-testid="account-link"
+            >
+              {linking ? 'Anmeldung läuft …' : 'Erneuern'}
+            </button>
+            {props.compact ? null : confirm ? (
+              <>
+                <button
+                  type="button"
+                  className="btn danger"
+                  data-testid="unlink-confirm"
+                  onClick={() => {
+                    setConfirm(false);
+                    actions.unlink();
+                  }}
+                >
+                  Wirklich entfernen
+                </button>
+                <button type="button" className="btn" onClick={() => setConfirm(false)}>
+                  Abbrechen
+                </button>
+                <span className="k" data-testid="unlink-codes-hint">
+                  Gespeicherte Türcodes der Basen werden dabei gelöscht. Geteilte Basen und Codes am Companion-Server
+                  bleiben dort; löschen lassen sie sich unter „Companion-Server“.
+                </span>
+              </>
+            ) : (
+              <button type="button" className="btn" data-testid="unlink" onClick={() => setConfirm(true)}>
+                Entfernen
+              </button>
+            )}
+          </div>
+          {props.compact ? null : (
+            <div className="m" data-testid="unlink-note">
+              Entfernen löscht Token, Zugangsdaten und Türcodes von diesem PC und meldet den Push-Empfang bei Facepunch
+              ab. Server, Geräte, Protokoll, Statistik, Marker, Basen, Kameralisten und der Battlemetrics-Token bleiben
+              auf diesem PC. Auch ein hinterlegter Steam-Schlüssel und ein hinterlegter Companion-Server (Adresse,
+              Geräte-Token, Anmeldung per Steam) bleiben, er bekommt dann aber keine Team-Meldung mehr; ebenso bleiben
+              die Kampf-Daten aus dem Log des Rust-Clients (Tode mit Name und SteamID der Gegner, Treffer); die löschst
+              du unten unter „Rust-Client auf diesem PC“.
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="k">Kein Account gekoppelt.</div>
+          <div className="acts">
+            <button
+              type="button"
+              className="btn pri"
+              onClick={actions.link}
+              disabled={linking}
+              data-testid="account-link"
+            >
+              {linking ? 'Anmeldung läuft …' : 'Mit Steam anmelden'}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Suche nach einer neuen Version und der Hinweis darauf (RCP-0038) */
 function Update(props: { update: UpdateState | undefined; reload: () => void }) {
   const { update, reload } = props;
@@ -1600,11 +1707,10 @@ export function SettingsView(props: {
   steamFocus?: number;
   /** Zählt Sprünge aus „Kämpfe“ zum Abschnitt „Rust-Client auf diesem PC“ (RCP-0048) */
   clientFocus?: number;
+  /** „Einrichtung erneut durchgehen“ (RCP-0058): öffnet den Assistenten, ohne etwas zurückzusetzen */
+  startOnboarding?: () => void;
 }) {
   const { state, info, notice, actions } = props;
-  const account = state?.account;
-  const linking = state?.linking ?? false;
-  const [confirm, setConfirm] = useState(false);
   return (
     <section data-testid="view-settings">
       <div className="head">
@@ -1612,80 +1718,16 @@ export function SettingsView(props: {
           <h1>Einstellungen</h1>
           <div className="sub">Gelten für diesen PC. Die Daten liegen im Ordner neben der App.</div>
         </div>
+        {props.startOnboarding ? (
+          <button type="button" className="btn" onClick={props.startOnboarding} data-testid="onboarding-restart">
+            <IconRoute size={16} stroke={1.75} aria-hidden="true" />
+            Einrichtung erneut durchgehen
+          </button>
+        ) : null}
       </div>
       <Notice notice={notice} />
       <div className="stack">
-        <div className="panel" data-testid="account">
-          <h2>Rust+-Account</h2>
-          {!state ? (
-            <div className="skelcol" data-testid="skeleton">
-              <Skel w="lg" />
-              <Skel w="md" />
-              <Skel w="lg" />
-            </div>
-          ) : account ? (
-            <>
-              <div className="kv wide">
-                <span>Steam-Name</span>
-                <span data-testid="account-name">{account.steamName}</span>
-                <span>SteamID</span>
-                <span>{account.steamId}</span>
-                <span>Kopplung</span>
-                <span className={account.status === 'expired' || account.expiresSoon ? 'warn' : undefined}>
-                  {account.status === 'expired' ? 'abgelaufen' : `gültig bis ${DATE.format(account.expiresAt)}`}
-                </span>
-              </div>
-              <div className="acts">
-                <button type="button" className="btn pri" onClick={actions.link} disabled={linking}>
-                  {linking ? 'Anmeldung läuft …' : 'Erneuern'}
-                </button>
-                {confirm ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn danger"
-                      data-testid="unlink-confirm"
-                      onClick={() => {
-                        setConfirm(false);
-                        actions.unlink();
-                      }}
-                    >
-                      Wirklich entfernen
-                    </button>
-                    <button type="button" className="btn" onClick={() => setConfirm(false)}>
-                      Abbrechen
-                    </button>
-                    <span className="k" data-testid="unlink-codes-hint">
-                      Gespeicherte Türcodes der Basen werden dabei gelöscht. Geteilte Basen und Codes am
-                      Companion-Server bleiben dort; löschen lassen sie sich unter „Companion-Server“.
-                    </span>
-                  </>
-                ) : (
-                  <button type="button" className="btn" data-testid="unlink" onClick={() => setConfirm(true)}>
-                    Entfernen
-                  </button>
-                )}
-              </div>
-              <div className="m" data-testid="unlink-note">
-                Entfernen löscht Token, Zugangsdaten und Türcodes von diesem PC und meldet den Push-Empfang bei
-                Facepunch ab. Server, Geräte, Protokoll, Statistik, Marker, Basen, Kameralisten und der
-                Battlemetrics-Token bleiben auf diesem PC. Auch ein hinterlegter Steam-Schlüssel und ein hinterlegter
-                Companion-Server (Adresse, Geräte-Token, Anmeldung per Steam) bleiben, er bekommt dann aber keine
-                Team-Meldung mehr; ebenso bleiben die Kampf-Daten aus dem Log des Rust-Clients (Tode mit Name und
-                SteamID der Gegner, Treffer); die löschst du unten unter „Rust-Client auf diesem PC“.
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="k">Kein Account gekoppelt.</div>
-              <div className="acts">
-                <button type="button" className="btn pri" onClick={actions.link} disabled={linking}>
-                  {linking ? 'Anmeldung läuft …' : 'Mit Steam anmelden'}
-                </button>
-              </div>
-            </>
-          )}
-        </div>
+        <RustAccount state={state} actions={actions} />
         <Notifications fake={info?.fake ?? false} />
         <Battlemetrics />
         <Companion />

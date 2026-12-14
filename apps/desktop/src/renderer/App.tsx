@@ -15,6 +15,7 @@ import {
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { AppInfo, AppState, UpdateState } from '../shared/api.js';
+import type { OnboardingPath } from '../shared/onboarding.js';
 import { useAlarms } from './alarms.js';
 import { DATE, type Actions, type Notice } from './ui.js';
 import { AlarmsView } from './views/AlarmsView.js';
@@ -23,6 +24,7 @@ import { DevicesView } from './views/DevicesView.js';
 import { FightsView } from './views/FightsView.js';
 import { MapView } from './views/MapView.js';
 import { MinimapView } from './views/MinimapView.js';
+import { OnboardingWizard } from './views/OnboardingWizard.js';
 import { OverviewView } from './views/OverviewView.js';
 import { Placeholder } from './views/Placeholder.js';
 import { ServersView } from './views/ServersView.js';
@@ -115,6 +117,8 @@ export function App() {
   const [clientFocus, setClientFocus] = useState(0);
   /** Eingabe, mit der „Spieler hinzufügen“ im Tracker öffnet (Sprung von „Tracken“ an einem Gegner, RCP-0048) */
   const [trackerInput, setTrackerInput] = useState<{ text: string; n: number }>();
+  /** Einrichtungs-Assistent (RCP-0058): offen mit dem zuletzt gewählten Weg; `undefined`: geschlossen */
+  const [wizard, setWizard] = useState<{ path: OnboardingPath | null }>();
   const loadUpdate = useCallback(() => window.rc.update().then(setUpdate, () => undefined), []);
   const reloadUpdate = useCallback(() => void loadUpdate(), [loadUpdate]);
   useEffect(() => {
@@ -159,6 +163,13 @@ export function App() {
 
   useEffect(() => {
     window.rc.info().then(setInfo, () => undefined);
+    // von selbst höchstens einmal je Start: nur ohne Rust+-Kopplung und solange weder beendet noch übersprungen
+    window.rc.onboarding().then(
+      (o) => {
+        if (o.auto) setWizard({ path: o.path });
+      },
+      () => undefined,
+    );
     reload();
     const off = onChangedReload(loadState);
     // Der Stand der Verbindung ändert sich ohne Meldung (Abbruch, neuer Versuch): regelmäßig nachsehen
@@ -357,12 +368,31 @@ export function App() {
               actions={actions}
               steamFocus={steamFocus}
               clientFocus={clientFocus}
+              startOnboarding={() => {
+                setNotice(undefined);
+                window.rc.onboarding().then(
+                  (o) => setWizard({ path: o.path }),
+                  () => setWizard({ path: null }),
+                );
+              }}
             />
           ) : (
             <Placeholder title={current.label} />
           )}
         </main>
       </div>
+      {wizard ? (
+        <OnboardingWizard
+          path={wizard.path}
+          state={state}
+          notice={notice}
+          actions={actions}
+          onClose={() => {
+            setWizard(undefined);
+            setNotice(undefined);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

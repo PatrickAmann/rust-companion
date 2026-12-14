@@ -12,6 +12,7 @@ import type { DesktopSteamKey } from './steamkey.js';
 import type { DesktopCompanion, TrackerBridge } from './companion.js';
 import type { DesktopServerSetup } from './companion-setup.js';
 import type { UpdateCheck } from './update.js';
+import type { Onboarding } from './onboarding.js';
 import type { BaseCodeSecret, BaseResult } from '../shared/bases.js';
 import {
   CHANNELS,
@@ -108,6 +109,8 @@ export interface BridgeDeps {
   >;
   /** Geteilte Basen am Companion-Server (RCP-0055); ohne Angabe gibt es die Kanäle nicht und der Stand ist lokal */
   sharedBases?: Omit<DesktopSharedBases, 'markerNames'>;
+  /** Einrichtungs-Assistent (RCP-0058); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
+  onboarding?: Pick<Onboarding, 'state' | 'set'>;
   /** Kennung des eigenen Fensters, aus dem der Aufruf kommt (`main`, `minimap`); sonst `undefined` */
   viewer: (event: unknown) => string | undefined;
   /** Nur im Probe-Modus vorhanden: Auslöser für den Rauchtest */
@@ -876,6 +879,25 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
         mainOnly<Answer>(() => shared.deleteMine(), REFUSED),
       );
     }
+  }
+  // RCP-0058: Zustand des Assistenten nur für das Hauptfenster (die Minimap zeigt ihn nie); ohne Geheimnisse, und
+  // `set` übernimmt nur einen bekannten Weg und „beendet“/„übersprungen“
+  const onboarding = deps.onboarding;
+  if (onboarding) {
+    const mainWindow =
+      <T>(fn: (...args: unknown[]) => T) =>
+      (event: unknown, ...args: unknown[]): T => {
+        if (!deps.trusted(event) || deps.viewer(event) !== 'main') throw new Error('Aufruf nicht erlaubt');
+        return fn(...args);
+      };
+    ipc.handle(
+      CHANNELS.onboarding,
+      mainWindow(() => onboarding.state()),
+    );
+    ipc.handle(
+      CHANNELS.setOnboarding,
+      mainWindow((patch) => onboarding.set(patch)),
+    );
   }
   const probe = deps.probe;
   if (probe) {

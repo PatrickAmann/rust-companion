@@ -80,6 +80,8 @@ button {
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* Bezug für die Überlagerung des Einrichtungs-Assistenten (RCP-0058) */
+  position: relative;
 }
 /* Titelleiste: selbst gezeichnet und ziehbar; die Fensterknöpfe rechts zeichnet das System (titleBarOverlay). */
 .titlebar {
@@ -2907,4 +2909,130 @@ fieldset.plain {
 }
 .mappopup .ph > span:first-child {
   flex: none;
+}
+/* Einrichtungs-Assistent (RCP-0058): überlagert Navigation und Inhalt des Hauptfensters, unter der Titelleiste */
+.wlayer {
+  position: absolute;
+  inset: var(--titlebar-height) 0 0 0;
+  z-index: 50;
+  background: var(--surface-2);
+  display: flex;
+  justify-content: center;
+  overflow: hidden;
+}
+.wizard {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  min-height: 0;
+  padding: 20px 24px 0;
+}
+.whead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.wsteps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.wsteps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wsteps li.on {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.wsteps li.done {
+  color: var(--text-success);
+}
+.wnum {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bg-neutral);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.wsteps li.on .wnum {
+  background: var(--fill-accent);
+  color: var(--on-fill);
+}
+.wsteps li.done .wnum {
+  background: var(--bg-success);
+  color: var(--text-success);
+}
+.wbody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 16px;
+}
+.wbody .stack {
+  max-width: none;
+}
+.wstate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--bg-neutral);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.wstate.ok {
+  background: var(--bg-success);
+  color: var(--text-success);
+}
+.wpaths {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+.wpath {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: left;
+  color: var(--text-secondary);
+}
+.wpath:hover {
+  border-color: var(--border-strong);
+}
+.wpath.on {
+  border-color: var(--fill-accent);
+  background: var(--bg-accent);
+  color: var(--text-accent);
+}
+.wpath:focus-visible {
+  outline: 2px solid var(--fill-accent);
+  outline-offset: 1px;
+}
+.wpath-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.wfoot {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0 16px;
+  border-top: 1px solid var(--border);
 }

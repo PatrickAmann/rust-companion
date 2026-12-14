@@ -21,6 +21,7 @@ import type {
 } from './bases.js';
 import type { MapItem, MapItemInput } from './mapitems.js';
 import type { CameraViewMode } from './camera-paint.js';
+import type { OnboardingPatch, OnboardingState } from './onboarding.js';
 
 export interface AppInfo {
   version: string;
@@ -626,6 +627,10 @@ export interface DesktopApi {
   setBasesShowTeam(on: boolean): Promise<ActionResult>;
   /** „Meine geteilten Basen und Codes am Server löschen“ */
   deleteMySharedBases(): Promise<ActionResult>;
+  /** Einrichtungs-Assistent (RCP-0058): gewählter Weg, beendet/übersprungen, ob er sich von selbst zeigt */
+  onboarding(): Promise<OnboardingState>;
+  /** Weg wählen, beenden oder überspringen; nur im Hauptfenster */
+  setOnboarding(patch: OnboardingPatch): Promise<OnboardingState>;
   /** Nur im Probe-Modus (`AppInfo.fake`): löst Probe-Ereignisse aus bzw. liest gezählte Benachrichtigungen */
   probe(name: string, arg?: unknown): Promise<unknown>;
   /** Die App soll eine Ansicht öffnen (Klick auf eine Benachrichtigung) */
@@ -760,6 +765,9 @@ export const CHANNELS = {
   copySharedCode: 'rc:shared-code-copy',
   setBasesShowTeam: 'rc:bases-show-team',
   deleteMySharedBases: 'rc:bases-delete-shared',
+  // RCP-0058
+  onboarding: 'rc:onboarding',
+  setOnboarding: 'rc:onboarding-set',
   probe: 'rc:probe',
   navigate: 'rc:navigate',
   speak: 'rc:speak',
