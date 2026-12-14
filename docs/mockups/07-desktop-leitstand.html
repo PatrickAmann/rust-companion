@@ -4,8 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Desktop-App rust-companion – Leitstand</title>
-<!-- Entwurf vom 14.12.2026: Vorschlag „Leitstand“ für die Desktop-App. Die Karte ist die App; die Bereiche aus dem Dock
-     öffnen sich als Feld neben der Karte. Klickbar ist die Navigation (Dock, „Schließen“, Esc, Alarm-Knopf). Daten erfunden. -->
+<!-- Entwurf vom 14.12.2026: Vorschlag „Leitstand“ für die Desktop-App. Die Karte ist die App; die Bereiche aus der Leiste
+     unter der Statusleiste öffnen sich als Feld neben der Karte. Klickbar ist die Navigation (Bereichsleiste, „Schließen“,
+     Esc, Alarm-Knopf). Stand wie gebaut (RCP-0063 bis RCP-0068): Bereiche oben, Upkeep in der Statusleiste, Fußleiste.
+     Daten erfunden. -->
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
 <style>
 *{box-sizing:border-box}
@@ -15,7 +17,7 @@ button{cursor:pointer}
 a{color:#f2b441}a:hover{color:#ffd27a}
 [hidden]{display:none!important}
 :focus-visible{outline:2px solid #f2b441;outline-offset:2px}
-.nav{display:flex;align-items:center;min-height:44px;padding:0 12px;text-decoration:none;border-bottom:2px solid transparent;color:#9aa8ba}
+.nav{display:flex;align-items:center;min-height:38px;padding:0 12px;text-decoration:none;border-bottom:2px solid transparent;color:#9aa8ba}
 .nav:hover{color:#e6edf5}
 .nav[aria-current="page"]{border-bottom-color:#f2b441;color:#f2b441;font-weight:600}
 .t{border-collapse:separate;border-spacing:0}
@@ -34,11 +36,21 @@ a{color:#f2b441}a:hover{color:#ffd27a}
 <span>WARTESCHLANGE <b style="color: #e6edf5; font-weight: 600">0</b></span>
 <span>SPIELZEIT <b style="color: #f2b441; font-weight: 600">14:20</b> · 23 min bis Nacht</span>
 <span>WIPE <b style="color: #e6edf5; font-weight: 600">vor 3 T 4 h</b></span>
-<span>KARTE <b style="color: #e6edf5; font-weight: 600">3750</b></span>
+<span title="TC Hauptbasis">UPKEEP <b style="color: #e6edf5; font-weight: 600">31 h 20 min</b></span>
 </div>
 <span style="flex: 1"></span>
 <button style="min-height: 32px; padding: 0 12px; border: 1px solid #243040; border-radius: 6px; background: #0b1016; color: #9aa8ba">Suchen … <span style="font: 500 11px 'IBM Plex Mono', monospace; color: #e6edf5; border: 1px solid #3a4a5e; border-radius: 4px; padding: 1px 5px; margin-left: 8px">Strg K</span></button>
 </div>
+
+<!-- Bereiche: unter der Statusleiste -->
+<nav aria-label="Bereiche" style="display: flex; flex-wrap: wrap; gap: 4px; padding: 0 12px; background: #0b1016; border-bottom: 1px solid #243040">
+<a class="nav" href="#karte">Karte</a>
+<a class="nav" href="#geraete">Geräte &amp; Kameras</a>
+<a class="nav" href="#kaempfe">Kämpfe</a>
+<a class="nav" href="#tracker">Tracker</a>
+<a class="nav" href="#basen">Basen</a>
+<a class="nav" href="#statistik">Statistik</a>
+</nav>
 
 <section data-view="karte" aria-label="Karte" style="flex: 1; display: flex; flex-direction: column">
 <!-- Bühne: Karte mit Seitenfeldern -->
@@ -412,23 +424,18 @@ a{color:#f2b441}a:hover{color:#ffd27a}
 </div>
 </section>
 
-<!-- Dock: Geräte, Timer, Bereiche -->
+<!-- Schnellzugriff: Schalter und Timer -->
 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 10px 18px; background: #101821; border-top: 1px solid #243040">
 <button aria-pressed="true" style="display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border: 1px solid #4cc38a; border-radius: 6px; background: rgba(76,195,138,.12)"><span style="width: 28px; height: 16px; border-radius: 8px; background: #4cc38a; position: relative"><span style="position: absolute; right: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #0b1016"></span></span>Geschütze Dach</button>
 <button aria-pressed="false" style="display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border: 1px solid #3a4a5e; border-radius: 6px; background: #0b1016"><span style="width: 28px; height: 16px; border-radius: 8px; background: #3a4a5e; position: relative"><span style="position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #e6edf5"></span></span>Tor außen</button>
 <button aria-pressed="true" style="display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border: 1px solid #4cc38a; border-radius: 6px; background: rgba(76,195,138,.12)"><span style="width: 28px; height: 16px; border-radius: 8px; background: #4cc38a; position: relative"><span style="position: absolute; right: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #0b1016"></span></span>Licht Hof</button>
-<div style="min-height: 44px; padding: 4px 12px; border: 1px solid #243040; border-radius: 6px; background: #0b1016"><div style="font: 500 10px 'IBM Plex Mono', monospace; color: #9aa8ba; letter-spacing: .06em">TC HAUPTBASIS · UPKEEP</div><div style="font-weight: 600">31 h 20 min</div></div>
 <div style="min-height: 44px; padding: 4px 12px; border: 1px solid #f2b441; border-radius: 6px; background: rgba(242,180,65,.1)"><div style="font: 500 10px 'IBM Plex Mono', monospace; color: #f2b441; letter-spacing: .06em">TIMER · OIL RIG KISTE</div><div style="font: 600 14px 'IBM Plex Mono', monospace">11:42</div></div>
 <div style="min-height: 44px; padding: 4px 12px; border: 1px solid #243040; border-radius: 6px; background: #0b1016"><div style="font: 500 10px 'IBM Plex Mono', monospace; color: #9aa8ba; letter-spacing: .06em">TIMER · ÖFEN LEEREN</div><div style="font: 600 14px 'IBM Plex Mono', monospace">04:05</div></div>
-<span style="flex: 1"></span>
-<nav aria-label="Bereiche" style="display: flex; flex-wrap: wrap; gap: 4px">
-<a class="nav" href="#karte">Karte</a>
-<a class="nav" href="#geraete">Geräte &amp; Kameras</a>
-<a class="nav" href="#kaempfe">Kämpfe</a>
-<a class="nav" href="#tracker">Tracker</a>
-<a class="nav" href="#basen">Basen</a>
-<a class="nav" href="#statistik">Statistik</a>
-</nav>
+</div>
+<!-- Fußleiste: Einstellungen und Version -->
+<div style="display: flex; align-items: center; justify-content: flex-end; gap: 18px; padding: 4px 18px; background: #0b1016; border-top: 1px solid #243040; font-size: 12px; color: #9aa8ba">
+<a href="#" style="color: #9aa8ba; text-decoration: none">Einstellungen</a>
+<span style="font-family: 'IBM Plex Mono', monospace; font-size: 11px">Version 0.6.0</span>
 </div>
 </div>
 <script>

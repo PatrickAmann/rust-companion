@@ -231,10 +231,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const shot = async (name: string) => {
         if (!shotDir) return;
         mkdirSync(shotDir, { recursive: true });
-        writeFileSync(path.join(shotDir, `${name}-hell.png`), await cdp.screenshot());
-        await cdp.dark(true);
-        writeFileSync(path.join(shotDir, `${name}-dunkel.png`), await cdp.screenshot());
-        await cdp.dark(false);
+        writeFileSync(path.join(shotDir, `${name}.png`), await cdp.screenshot());
       };
       const toggleOf = (scope: string, name: string) =>
         `[...document.querySelectorAll(${JSON.stringify(scope)})].find((e) => e.innerText.includes(${JSON.stringify(name)}))?.querySelector("[data-testid=device-toggle]")`;
@@ -839,10 +836,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
   const shots = async (cdp: Launched['cdp'], name: string) => {
     if (!shotDir) return;
     mkdirSync(shotDir, { recursive: true });
-    writeFileSync(path.join(shotDir, `${name}-hell.png`), await cdp.screenshot());
-    await cdp.dark(true);
-    writeFileSync(path.join(shotDir, `${name}-dunkel.png`), await cdp.screenshot());
-    await cdp.dark(false);
+    writeFileSync(path.join(shotDir, `${name}.png`), await cdp.screenshot());
   };
   /** Schreibt in ein Eingabefeld, wie es ein Nutzer täte (React hört auf `input`) */
   const typeInto = (cdp: Launched['cdp'], sel: string, value: string) =>
@@ -3140,10 +3134,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await cdp.eval('window.rc.setMinimap({ opacity: 0.7 }).then((s) => s.opacity)')).toBe(0.7);
       await shots(cdp, 'minimap');
       if (shotDir) {
-        writeFileSync(path.join(shotDir, 'minimap-fenster-hell.png'), await mini.screenshot());
-        await mini.dark(true);
-        writeFileSync(path.join(shotDir, 'minimap-fenster-dunkel.png'), await mini.screenshot());
-        await mini.dark(false);
+        writeFileSync(path.join(shotDir, 'minimap-fenster.png'), await mini.screenshot());
       }
 
       // schließen über das Hauptfenster, wieder öffnen: gleiche Lage
@@ -3739,10 +3730,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(log).not.toContain('Probe: Start scheitert');
       if (shotDir) {
         mkdirSync(shotDir, { recursive: true });
-        writeFileSync(path.join(shotDir, 'rcp-0045-startfehler-hell.png'), await cdp.screenshot());
-        await cdp.dark(true);
-        writeFileSync(path.join(shotDir, 'rcp-0045-startfehler-dunkel.png'), await cdp.screenshot());
-        await cdp.dark(false);
+        writeFileSync(path.join(shotDir, 'rcp-0045-startfehler.png'), await cdp.screenshot());
       }
       // die Brücke arbeitet: Zustand lesen, Ansicht wechseln
       expect(await cdp.eval('window.rc.state().then((s) => s.servers.length)')).toBe(0);

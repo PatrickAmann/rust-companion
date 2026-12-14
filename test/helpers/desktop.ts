@@ -140,12 +140,6 @@ export class Cdp {
     const r = (await this.send('Page.captureScreenshot', { format: 'png' })) as { result?: { data?: string } };
     return Buffer.from(r.result?.data ?? '', 'base64');
   }
-  /** Stellt die Oberfläche auf dunkel oder hell (`prefers-color-scheme`), für Bildschirmfotos */
-  async dark(on: boolean): Promise<void> {
-    await this.send('Emulation.setEmulatedMedia', {
-      features: [{ name: 'prefers-color-scheme', value: on ? 'dark' : 'light' }],
-    });
-  }
   close(): void {
     this.ws.close();
   }
