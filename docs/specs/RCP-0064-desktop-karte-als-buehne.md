@@ -48,7 +48,7 @@ In der Ansicht „Karte“ ist die Karte die Bühne: Sie füllt den ganzen Raum 
 
 - Felder der Karte einklappen (mehr Karte bei schmalem Fenster).
 - „Übersicht“ auflösen, da die Karte jetzt Startansicht ist.
-- Ebenen-Auswahl nach links zur Lage (Mockup 07); heute rechts.
+- Ebenen-Auswahl nach links zur Lage (Mockup 07): umgesetzt mit RCP-0065.
 
 ## Tests
 

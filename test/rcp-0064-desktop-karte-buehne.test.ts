@@ -37,7 +37,9 @@ describe('RCP-0064 Karte als Bühne', () => {
   it('[Festlegung 2] die Breite der schwebenden Felder steht in Stylesheet und Kartenansicht gleich', () => {
     expect(read('renderer/views/MapView.tsx')).toContain('const STAGE_PAD = 294;');
     const stage = css.slice(css.indexOf('Karte als Bühne (RCP-0064)'));
-    expect(stage).toMatch(/\.mapview \.mapside \{[^}]*right: 14px;[^}]*width: 280px;/);
+    expect(stage).toMatch(/\.mapview \.mapleft,\s*\.mapview \.mapside \{[^}]*width: 280px;/);
+    expect(stage).toMatch(/\.mapview \.mapleft \{\s*left: 14px;/);
+    expect(stage).toMatch(/\.mapview \.mapside \{\s*right: 14px;/);
     expect(stage).toMatch(/\.mapview \.maptools \{[^}]*left: 304px;/);
   });
 });

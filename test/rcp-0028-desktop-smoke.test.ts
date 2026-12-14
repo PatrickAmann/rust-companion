@@ -3728,10 +3728,22 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const box = await rect('[data-testid=map-box]');
       expect(Math.abs(box.w - stage.w)).toBeLessThan(2);
       expect(Math.abs(box.h - stage.h)).toBeLessThan(2);
-      // Lage links und Ebenen rechts schweben darüber
-      const lage = await rect('[data-testid=lage]');
-      expect(lage.x).toBeLessThan(2);
+      // RCP-0065: links schweben Team und Ebenen, rechts „Marker & Zonen“ und das Protokoll; die Lage-Spalte des
+      // Rahmens gibt es in der Karte nicht
+      expect(await count('[data-testid=lage]')).toBe(0);
+      const lage = await rect('[data-testid=map-left]');
+      expect(lage.x).toBeLessThan(20);
       expect(lage.x + lage.w).toBeLessThan(300);
+      await cdp.waitFor(
+        'document.querySelectorAll("[data-testid=map-left] [data-testid=lage-member]").length > 0',
+        'Team links',
+      );
+      expect(await count('[data-testid=map-left] [data-testid=map-layer-paths]')).toBe(1);
+      expect(await count('.mapside [data-testid=map-new]')).toBe(1);
+      expect(await count('.mapside [data-testid=map-layer-paths]')).toBe(0);
+      expect(await cdp.eval('document.querySelector(".mapside").innerText.toLowerCase().includes("protokoll")')).toBe(
+        true,
+      );
       const side = await rect('.mapside');
       expect(stage.w - side.x).toBeLessThan(300);
       // „ganze Karte“ liegt zwischen den Feldern

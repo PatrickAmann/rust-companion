@@ -32,7 +32,7 @@ import { StatsView } from './views/StatsView.js';
 import { TrackerView } from './views/TrackerView.js';
 import { onChangedReload } from './changed.js';
 import { useStageImage } from './map/useMap.js';
-import { DockQuick, Lage, StatusStrip, useShellOverview } from './shell.js';
+import { DockQuick, Lage, LageAlarm, LageLog, LageTeam, StatusStrip, useShellOverview } from './shell.js';
 
 const POLL_MS = 3_000;
 
@@ -276,7 +276,8 @@ export function App() {
             data-testid="stage-image"
           />
         ) : null}
-        {shown && !NO_LAGE.has(view) ? (
+        {/* in der Karte liegen Team, Alarm und Protokoll in deren eigenen Feldern (RCP-0065) */}
+        {shown && view !== 'map' && !NO_LAGE.has(view) ? (
           <Lage overview={overview} alarms={alarms.data} goAlarms={() => select('alarms')} />
         ) : null}
         <main className="content">
@@ -313,6 +314,9 @@ export function App() {
               goServers={() => select('servers')}
               goMinimap={() => select('minimap')}
               focus={mapFocus}
+              left={shown ? <LageTeam overview={overview} /> : null}
+              rightTop={shown ? <LageAlarm alarms={alarms.data} goAlarms={() => select('alarms')} /> : null}
+              rightBottom={shown ? <LageLog /> : null}
             />
           ) : view === 'minimap' ? (
             <MinimapView goMap={() => select('map')} />

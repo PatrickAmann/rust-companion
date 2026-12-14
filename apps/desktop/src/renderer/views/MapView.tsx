@@ -8,7 +8,7 @@ import {
   IconStack2,
   IconUsers,
 } from '@tabler/icons-react';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import {
   LAYER_NAMES,
   MAP_LAYERS,
@@ -73,6 +73,10 @@ export function MapView(props: {
   goMinimap: () => void;
   /** Die Karte öffnet auf dieser Stelle (Sprung von einer Basis zu ihrem Marker, RCP-0043) */
   focus?: { x: number; y: number };
+  /** Felder des Rahmens in der Karte (RCP-0065): links über den Ebenen, rechts über und unter „Marker & Zonen“ */
+  left?: ReactNode;
+  rightTop?: ReactNode;
+  rightBottom?: ReactNode;
 }) {
   const handle = useMap();
   const { data, error } = handle;
@@ -207,7 +211,8 @@ export function MapView(props: {
             )}
           </div>
         )}
-        <div className="mapside">
+        <div className="mapleft" data-testid="map-left">
+          {props.left}
           <div className="panel">
             <h2>
               <IconStack2 size={15} stroke={1.75} aria-hidden="true" />
@@ -291,6 +296,9 @@ export function MapView(props: {
               </span>
             </div>
           </div>
+        </div>
+        <div className="mapside">
+          {props.rightTop}
           <div className="panel">
             <h2>
               <IconMapPin size={15} stroke={1.75} aria-hidden="true" />
@@ -352,6 +360,7 @@ export function MapView(props: {
               </div>
             )}
           </div>
+          {props.rightBottom}
         </div>
       </div>
     </section>

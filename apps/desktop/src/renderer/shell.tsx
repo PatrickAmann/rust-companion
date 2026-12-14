@@ -92,68 +92,89 @@ function memberState(m: TeamMemberSummary, now: number): { text: string; tone: '
   return { text: m.spawnAt > 0 ? `lebt seit ${duration(now - m.spawnAt)}` : 'lebt', tone: 'ok' };
 }
 
-/** Linke Spalte: jüngster Alarm, Team und die letzten Ereignisse des aktiven Servers */
-export function Lage(props: { overview: Overview | undefined; alarms: AlarmsState | undefined; goAlarms: () => void }) {
+/** Jüngster ungelesener Alarm der letzten 10 Minuten; führt zu „Alarme & Timer“. Ohne Alarm nichts. */
+export function LageAlarm(props: { alarms: AlarmsState | undefined; goAlarms: () => void }) {
   const now = useNow(15_000);
-  const events = useEvents(undefined, 'active', LOG_ROWS);
   const alarm = props.alarms?.alarm ?? null;
+  if (!alarm) return null;
+  return (
+    <button type="button" className="lagealarm" onClick={props.goAlarms} data-testid="lage-alarm">
+      <span className="cap">
+        <span>Raid-Alarm</span>
+        <span>{ago(alarm.at, now)}</span>
+      </span>
+      <span className="ttl">{alarm.text}</span>
+      {alarm.server ? <span className="sub">{alarm.server}</span> : null}
+    </button>
+  );
+}
+
+/** Team des aktiven Servers mit Zustand und Planquadrat */
+export function LageTeam(props: { overview: Overview | undefined }) {
+  const now = useNow(15_000);
   const team = props.overview?.team ?? null;
   const online = team?.filter((m) => m.online).length ?? 0;
   return (
-    <aside className="lage" aria-label="Lage" data-testid="lage">
-      {alarm ? (
-        <button type="button" className="lagealarm" onClick={props.goAlarms} data-testid="lage-alarm">
-          <span className="cap">
-            <span>Raid-Alarm</span>
-            <span>{ago(alarm.at, now)}</span>
-          </span>
-          <span className="ttl">{alarm.text}</span>
-          {alarm.server ? <span className="sub">{alarm.server}</span> : null}
-        </button>
-      ) : null}
-      <div className="lagebox">
-        <div className="cap">
-          <span>Team</span>
-          <span>{team ? `${online} von ${team.length} online` : ''}</span>
-        </div>
-        {!team ? (
-          <div className="sub">{props.overview?.connection.text ?? 'Noch kein Stand'}</div>
-        ) : team.length === 0 ? (
-          <div className="sub">Kein Team</div>
-        ) : (
-          team.map((m) => {
-            const s = memberState(m, now);
-            return (
-              <div className="lagemember" key={m.steamId} data-testid="lage-member">
-                <span className={`mdot ${s.tone}`} aria-hidden="true" />
-                <span className="who">
-                  <span className="nm">
-                    {m.name}
-                    {m.leader ? <span className="lead"> · Leader</span> : null}
-                  </span>
-                  <span className={`sub ${s.tone}`}>{s.text}</span>
+    <div className="lagebox">
+      <div className="cap">
+        <span>Team</span>
+        <span>{team ? `${online} von ${team.length} online` : ''}</span>
+      </div>
+      {!team ? (
+        <div className="sub">{props.overview?.connection.text ?? 'Noch kein Stand'}</div>
+      ) : team.length === 0 ? (
+        <div className="sub">Kein Team</div>
+      ) : (
+        team.map((m) => {
+          const s = memberState(m, now);
+          return (
+            <div className="lagemember" key={m.steamId} data-testid="lage-member">
+              <span className={`mdot ${s.tone}`} aria-hidden="true" />
+              <span className="who">
+                <span className="nm">
+                  {m.name}
+                  {m.leader ? <span className="lead"> · Leader</span> : null}
                 </span>
-                <span className="grid">{m.grid ?? '–'}</span>
-              </div>
-            );
-          })
-        )}
-      </div>
-      <div className="lagebox">
-        <div className="cap">
-          <span>Protokoll</span>
-        </div>
-        {!events.items ? null : events.items.length === 0 ? (
-          <div className="sub">Noch keine Ereignisse</div>
-        ) : (
-          events.items.slice(0, LOG_ROWS).map((e) => (
-            <div className={`lagelog${e.kind === 'alarm' ? ' bad' : ''}`} key={e.id}>
-              <span className="at">{CLOCK.format(e.at)}</span>
-              <span>{e.text}</span>
+                <span className={`sub ${s.tone}`}>{s.text}</span>
+              </span>
+              <span className="grid">{m.grid ?? '–'}</span>
             </div>
-          ))
-        )}
+          );
+        })
+      )}
+    </div>
+  );
+}
+
+/** Die letzten Ereignisse des aktiven Servers */
+export function LageLog() {
+  const events = useEvents(undefined, 'active', LOG_ROWS);
+  return (
+    <div className="lagebox">
+      <div className="cap">
+        <span>Protokoll</span>
       </div>
+      {!events.items ? null : events.items.length === 0 ? (
+        <div className="sub">Noch keine Ereignisse</div>
+      ) : (
+        events.items.slice(0, LOG_ROWS).map((e) => (
+          <div className={`lagelog${e.kind === 'alarm' ? ' bad' : ''}`} key={e.id}>
+            <span className="at">{CLOCK.format(e.at)}</span>
+            <span>{e.text}</span>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
+/** Linke Spalte: jüngster Alarm, Team und die letzten Ereignisse des aktiven Servers */
+export function Lage(props: { overview: Overview | undefined; alarms: AlarmsState | undefined; goAlarms: () => void }) {
+  return (
+    <aside className="lage" aria-label="Lage" data-testid="lage">
+      <LageAlarm alarms={props.alarms} goAlarms={props.goAlarms} />
+      <LageTeam overview={props.overview} />
+      <LageLog />
     </aside>
   );
 }

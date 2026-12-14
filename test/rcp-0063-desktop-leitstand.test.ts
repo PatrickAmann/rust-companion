@@ -44,7 +44,8 @@ describe('RCP-0063 Rahmen „Leitstand“', () => {
 
   it('[AK A] die Lage-Spalte fehlt in „Server“, „Übersicht“ und „Einstellungen“ und ohne gezeigten Server', () => {
     expect(app).toContain("new Set(['servers', 'overview', 'settings'])");
-    expect(app).toContain('{shown && !NO_LAGE.has(view) ? (');
+    // in der Karte stehen Team, Alarm und Protokoll in deren eigenen Feldern (RCP-0065)
+    expect(app).toContain("{shown && view !== 'map' && !NO_LAGE.has(view) ? (");
   });
 
   it('[AK C] der Rahmen fragt den Hauptprozess selbst nur nach der Übersicht, alles andere über bestehende Bausteine', () => {

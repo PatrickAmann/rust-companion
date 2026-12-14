@@ -35,6 +35,9 @@
 }
 * {
   box-sizing: border-box;
+  /* schmale Rollbalken in den Farben der Oberfläche */
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
 html,
 body,
@@ -3083,7 +3086,8 @@ fieldset.plain {
   font-weight: 600;
   user-select: text;
 }
-.lage .cap,
+.lagebox .cap,
+.lagealarm .cap,
 .dockinfo .cap {
   display: flex;
   justify-content: space-between;
@@ -3097,11 +3101,11 @@ fieldset.plain {
 .lagealarm .sub {
   color: inherit;
 }
-.lage .sub {
+.lagebox .sub {
   font-size: 12px;
   color: var(--text-secondary);
 }
-.lage .sub.bad {
+.lagebox .sub.bad {
   color: var(--text-danger);
 }
 .lagemember {
@@ -3265,17 +3269,6 @@ fieldset.plain {
 .mapview .mapwrap > .mapbox {
   background: #0b3a4a;
 }
-.app:has(> .content > .mapview) > .lage {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  z-index: 3;
-  pointer-events: none;
-}
-.app:has(> .content > .mapview) > .lage > * {
-  pointer-events: auto;
-}
 .app:has(> .content > .mapview) > .content {
   padding: 0;
   overflow: hidden;
@@ -3285,7 +3278,8 @@ fieldset.plain {
   display: block;
   height: 100%;
   min-height: 0;
-  padding: 0;
+  /* Abstand über dem Kopf als Innenabstand: ein Außenabstand des Kopfs würde das ganze Feld nach unten schieben */
+  padding: 14px 0 0;
   border: 0;
   border-radius: 0;
   background: none;
@@ -3294,7 +3288,7 @@ fieldset.plain {
 .mapview > .alertbar {
   position: relative;
   z-index: 2;
-  margin: 14px 308px 0;
+  margin: 0 308px 10px;
 }
 .mapview > .head {
   align-items: center;
@@ -3319,20 +3313,38 @@ fieldset.plain {
   border: 0;
   border-radius: 0;
 }
+.mapview .mapleft,
 .mapview .mapside {
   position: absolute;
   top: 14px;
-  right: 14px;
   bottom: 14px;
   width: 280px;
   z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.mapview .mapleft {
+  left: 14px;
+}
+.mapview .mapside {
+  right: 14px;
+}
+.mapview .mapleft > *,
+.mapview .mapside > * {
+  flex: none;
+}
+.mapview .mapleft .panel {
+  background: rgba(16, 24, 33, 0.94);
 }
 .mapview .mapside .panel {
   background: rgba(16, 24, 33, 0.94);
 }
 .mapview .maptools {
   left: 304px;
-  top: 84px;
+  top: 94px;
 }
 .mapview .mapread {
   left: 304px;
