@@ -129,10 +129,8 @@ const unhandled = (what: string) => (e: unknown) => {
 process.on('uncaughtException', unhandled('Unbehandelte Ausnahme'));
 process.on('unhandledRejection', unhandled('Unbehandelte Ablehnung'));
 
-const overlay = () =>
-  nativeTheme.shouldUseDarkColors
-    ? { color: '#1b1e23', symbolColor: '#a3a9b5', height: TITLEBAR_HEIGHT }
-    : { color: '#ffffff', symbolColor: '#5b6270', height: TITLEBAR_HEIGHT };
+/** Die Oberfläche ist nur dunkel (RCP-0063): Fensterknöpfe und Grund folgen nicht dem System */
+const overlay = () => ({ color: '#101821', symbolColor: '#9aa8ba', height: TITLEBAR_HEIGHT });
 
 /** Nur die Art eines Fehlers fürs Log: Meldungen des Dateisystems enthalten Pfade */
 const errorKind = (e: unknown): string => (e instanceof Error ? e.name : 'Fehler');
@@ -153,7 +151,7 @@ const webPreferences = () => ({
 const ICON = path.join(import.meta.dirname, 'icon.png');
 // Unter Windows kommt das Fenster-Icon aus der Exe; unter Linux braucht jedes Fenster die Datei
 const windowIcon = () => (process.platform === 'linux' ? ICON : undefined);
-const background = () => (nativeTheme.shouldUseDarkColors ? '#16181c' : '#f6f7f9');
+const background = () => '#0b1016';
 
 /** Lädt die Oberfläche in ein eigenes Fenster; `view` wählt die Ansicht des Fensters (Minimap) */
 function loadApp(win: BrowserWindow, view?: string): void {

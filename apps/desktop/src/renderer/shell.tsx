@@ -1,0 +1,203 @@
+// Rahmen „Leitstand“ (RCP-0063): Statusleiste, Lage-Spalte und Schnellzugriff im Dock.
+// Nur Anzeige aus Ständen, die der Hauptprozess ohnehin führt (Übersicht, Alarme, Geräte, Protokoll);
+// keine eigene Anfrage an Rust+ und keine eigenen Kanäle.
+import { useEffect, useState } from 'react';
+import type { AlarmsState, DeviceSummary, Overview, TeamMemberSummary } from '../shared/api.js';
+import { ago, countdown, useEvents, useNow } from './alarms.js';
+import { upkeep, useDevices } from './devices.js';
+import { CLOCK, duration, NUMBER } from './ui.js';
+
+const OVERVIEW_POLL_MS = 5_000;
+/** Höchstens so viele Schalter und Timer stehen im Dock */
+const DOCK_SWITCHES = 4;
+const DOCK_TIMERS = 2;
+const LOG_ROWS = 5;
+
+/** Stand der Übersicht für den Rahmen; `key` ist der gezeigte Server (bei einem Wechsel beginnt der Stand neu) */
+export function useShellOverview(key: number | undefined): Overview | undefined {
+  const [data, setData] = useState<Overview>();
+  useEffect(() => {
+    let alive = true;
+    setData(undefined);
+    const load = () =>
+      window.rc.overview().then(
+        (o) => {
+          if (alive) setData(o);
+        },
+        () => undefined,
+      );
+    void load();
+    const timer = setInterval(load, OVERVIEW_POLL_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [key]);
+  return data;
+}
+
+function Stat(props: { label: string; value: string; note?: string; accent?: boolean }) {
+  return (
+    <span className="stat">
+      <span className="l">{props.label}</span> <b className={props.accent ? 'acc' : undefined}>{props.value}</b>
+      {props.note ? ` · ${props.note}` : ''}
+    </span>
+  );
+}
+
+/** Kennzahlen des aktiven Servers in der Titelleiste; ohne Serverinfo nichts */
+export function StatusStrip(props: { overview: Overview | undefined }) {
+  const now = useNow(60_000);
+  const info = props.overview?.info;
+  if (!props.overview || props.overview.server === null || !info) return null;
+  // `14:22 – 31 Minuten bis Nacht`; solange die Dauer noch gemessen wird, steht nur die Uhrzeit da
+  const time = props.overview.time ?? '';
+  const clock = /^\d{1,2}:\d{2}/.exec(time)?.[0];
+  const rest = time.includes(' – ') ? time.slice(time.indexOf(' – ') + 3) : undefined;
+  return (
+    <div className="statusstrip" data-testid="status-strip">
+      <Stat label="Spieler" value={`${NUMBER.format(info.players)}/${NUMBER.format(info.maxPlayers)}`} />
+      <Stat label="Warteschlange" value={NUMBER.format(info.queued)} />
+      {clock ? <Stat label="Spielzeit" value={clock} note={rest} accent /> : null}
+      {info.wipeAt > 0 && info.wipeAt <= now ? (
+        <Stat label="Wipe" value={`vor ${duration(now - info.wipeAt)}`} />
+      ) : null}
+      {info.mapSize > 0 ? <Stat label="Karte" value={String(info.mapSize)} /> : null}
+    </div>
+  );
+}
+
+function memberState(m: TeamMemberSummary, now: number): { text: string; tone: 'ok' | 'bad' | 'off' } {
+  if (!m.online) return { text: 'offline', tone: 'off' };
+  if (!m.alive) return { text: m.deathAt > 0 ? `tot seit ${duration(now - m.deathAt)}` : 'tot', tone: 'bad' };
+  return { text: m.spawnAt > 0 ? `lebt seit ${duration(now - m.spawnAt)}` : 'lebt', tone: 'ok' };
+}
+
+/** Linke Spalte: jüngster Alarm, Team und die letzten Ereignisse des aktiven Servers */
+export function Lage(props: { overview: Overview | undefined; alarms: AlarmsState | undefined; goAlarms: () => void }) {
+  const now = useNow(15_000);
+  const events = useEvents(undefined, 'active', LOG_ROWS);
+  const alarm = props.alarms?.alarm ?? null;
+  const team = props.overview?.team ?? null;
+  const online = team?.filter((m) => m.online).length ?? 0;
+  return (
+    <aside className="lage" aria-label="Lage" data-testid="lage">
+      {alarm ? (
+        <button type="button" className="lagealarm" onClick={props.goAlarms} data-testid="lage-alarm">
+          <span className="cap">
+            <span>Raid-Alarm</span>
+            <span>{ago(alarm.at, now)}</span>
+          </span>
+          <span className="ttl">{alarm.text}</span>
+          {alarm.server ? <span className="sub">{alarm.server}</span> : null}
+        </button>
+      ) : null}
+      <div className="lagebox">
+        <div className="cap">
+          <span>Team</span>
+          <span>{team ? `${online} von ${team.length} online` : ''}</span>
+        </div>
+        {!team ? (
+          <div className="sub">{props.overview?.connection.text ?? 'Noch kein Stand'}</div>
+        ) : team.length === 0 ? (
+          <div className="sub">Kein Team</div>
+        ) : (
+          team.map((m) => {
+            const s = memberState(m, now);
+            return (
+              <div className="lagemember" key={m.steamId} data-testid="lage-member">
+                <span className={`mdot ${s.tone}`} aria-hidden="true" />
+                <span className="who">
+                  <span className="nm">
+                    {m.name}
+                    {m.leader ? <span className="lead"> · Leader</span> : null}
+                  </span>
+                  <span className={`sub ${s.tone}`}>{s.text}</span>
+                </span>
+                <span className="grid">{m.grid ?? '–'}</span>
+              </div>
+            );
+          })
+        )}
+      </div>
+      <div className="lagebox">
+        <div className="cap">
+          <span>Protokoll</span>
+        </div>
+        {!events.items ? null : events.items.length === 0 ? (
+          <div className="sub">Noch keine Ereignisse</div>
+        ) : (
+          events.items.slice(0, LOG_ROWS).map((e) => (
+            <div className={`lagelog${e.kind === 'alarm' ? ' bad' : ''}`} key={e.id}>
+              <span className="at">{CLOCK.format(e.at)}</span>
+              <span>{e.text}</span>
+            </div>
+          ))
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function DockSwitch(props: { device: DeviceSummary; connected: boolean; busy: boolean; onToggle: () => void }) {
+  const { device: d } = props;
+  const working = props.busy || d.busy;
+  const on = d.state === 'ok' && d.on === true;
+  return (
+    <button
+      type="button"
+      role="switch"
+      className={`dockswitch${on ? ' on' : ''}`}
+      aria-checked={on}
+      aria-busy={working}
+      disabled={working || !props.connected || d.state !== 'ok'}
+      data-testid="dock-switch"
+      onClick={props.onToggle}
+    >
+      <span className="knob" aria-hidden="true" />
+      {d.name}
+    </button>
+  );
+}
+
+/** Schnellzugriff im Dock: die ersten Schalter, der Upkeep des ersten Tool Cupboards und die nächsten Timer */
+export function DockQuick(props: { relayId: string | undefined; alarms: AlarmsState | undefined }) {
+  const devices = useDevices(props.relayId);
+  const now = useNow(1000);
+  const list = devices.data?.devices ?? [];
+  const switches = list.filter((d) => d.kind === 'switch' && !d.foreign).slice(0, DOCK_SWITCHES);
+  const cupboard = list.find((d) => d.storage?.cupboard);
+  const keep = cupboard?.storage ? upkeep(cupboard.storage, now) : null;
+  const timers = (props.alarms?.timers ?? []).slice(0, DOCK_TIMERS);
+  if (switches.length === 0 && !keep && timers.length === 0) return null;
+  return (
+    <div className="dockquick" data-testid="dock-quick">
+      {switches.map((d) => (
+        <DockSwitch
+          key={d.entityId}
+          device={d}
+          connected={devices.data?.connection.connected ?? false}
+          busy={devices.pending.has(d.entityId)}
+          onToggle={() => devices.toggle(d)}
+        />
+      ))}
+      {devices.notice && !devices.notice.ok ? (
+        <span className="dockerr" role="status">
+          {devices.notice.text}
+        </span>
+      ) : null}
+      {cupboard && keep ? (
+        <div className={`dockinfo ${keep.tone}`}>
+          <span className="cap">{cupboard.name}</span>
+          <span className="val">{keep.text}</span>
+        </div>
+      ) : null}
+      {timers.map((t) => (
+        <div className="dockinfo timer" key={t.id}>
+          <span className="cap">Timer · {t.name}</span>
+          <span className="val mono">{countdown(t.endsAt - now)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}

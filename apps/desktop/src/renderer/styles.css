@@ -1,56 +1,37 @@
-/* Farben und Maße wie docs/mockups/04-desktop-app.html. Hell und dunkel folgen dem System. */
+/* Farben und Maße wie docs/mockups/07-desktop-leitstand.html (RCP-0063): nur dunkel. */
 :root {
-  color-scheme: light dark;
-  --surface-1: #ffffff;
-  --surface-2: #f6f7f9;
-  --surface-3: #eef0f3;
-  --border: #d9dce1;
-  --border-strong: #b6bbc4;
-  --text-primary: #1c1f24;
-  --text-secondary: #5b6270;
-  --text-muted: #8a909c;
-  --text-accent: #3451b2;
-  --text-warning: #9a5b00;
-  --bg-accent: #e3e9fb;
-  --bg-neutral: #eceef1;
-  --bg-warning: #fdf0d9;
-  --bg-success: #e2f4e8;
-  --text-success: #1d7a3e;
-  --text-danger: #b42318;
-  --bg-danger: #fde7e4;
-  --fill-control: #c3c8d1;
-  --on-fill: #ffffff;
-  --fill-accent: #3d5fd6;
-  --fill-success: #2f9e57;
-  --fill-danger: #d92d20;
+  color-scheme: dark;
+  /* Flächen: Fenstergrund, Karten und Eingaben, Hervorhebung */
+  --surface-1: #0b1016;
+  --surface-2: #0b1016;
+  --surface-3: #1a2430;
+  /* Rahmen des Fensters (Titelleiste, Dock) und das Feld, in dem eine Ansicht liegt */
+  --chrome: #101821;
+  --field: #0d131b;
+  --stage: #0f2230;
+  --border: #243040;
+  --border-strong: #3a4a5e;
+  --text-primary: #e6edf5;
+  --text-secondary: #9aa8ba;
+  --text-muted: #8794a6;
+  --text-accent: #f2b441;
+  --text-warning: #f2b441;
+  --bg-accent: #2e2714;
+  --bg-neutral: #1a2430;
+  --bg-warning: #33290f;
+  --bg-success: #15352a;
+  --text-success: #4cc38a;
+  --text-danger: #ff9b91;
+  --bg-danger: #3a1a17;
+  --fill-control: #3a4a5e;
+  --on-fill: #0b1016;
+  --fill-accent: #f2b441;
+  --fill-success: #4cc38a;
+  --fill-danger: #ff6b5e;
+  /* Logo in der Titelleiste: die Farbe des App-Icons (RCP-0039) */
   --rust: #c4562a;
+  --mono: ui-monospace, 'Cascadia Mono', 'Cascadia Code', Consolas, 'DejaVu Sans Mono', monospace;
   --titlebar-height: 40px;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --surface-1: #1b1e23;
-    --surface-2: #16181c;
-    --surface-3: #23262c;
-    --border: #2e323a;
-    --border-strong: #454a55;
-    --text-primary: #eceef1;
-    --text-secondary: #a3a9b5;
-    --text-muted: #6f7581;
-    --text-accent: #9db2ff;
-    --text-warning: #f0b860;
-    --bg-accent: #262f55;
-    --bg-neutral: #262a31;
-    --bg-warning: #382b12;
-    --bg-success: #1b3424;
-    --text-success: #6fd08f;
-    --text-danger: #ff8a80;
-    --bg-danger: #3a1b18;
-    --fill-control: #4a505c;
-    --fill-accent: #6b85ff;
-    --fill-success: #3fb36a;
-    --fill-danger: #e5484d;
-    --rust: #e0703f;
-  }
 }
 * {
   box-sizing: border-box;
@@ -91,7 +72,7 @@ button {
   height: var(--titlebar-height);
   flex: none;
   padding: 0 150px 0 12px;
-  background: var(--surface-1);
+  background: var(--chrome);
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
 }
@@ -142,68 +123,96 @@ button {
   background: var(--text-muted);
 }
 .app {
-  display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
+  display: flex;
   flex: 1;
   min-height: 0;
+  background-color: var(--stage);
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 96px 96px;
 }
-nav {
-  background: var(--surface-1);
-  border-right: 1px solid var(--border);
-  padding: 10px 8px;
+/* Dock: Schnellzugriff und Bereiche am unteren Rand */
+.dock {
+  flex: none;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  overflow-y: auto;
+  background: var(--chrome);
+  border-top: 1px solid var(--border);
+}
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0 2px;
+  padding: 0 10px;
 }
 nav .grp {
-  font-size: 11px;
-  color: var(--text-muted);
-  padding: 10px 10px 4px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  width: 1px;
+  margin: 10px 6px;
+  background: var(--border);
 }
 nav button {
   display: flex;
   align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 7px 10px;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 7px;
+  border-bottom: 2px solid transparent;
   background: none;
-  text-align: left;
+  white-space: nowrap;
   color: var(--text-secondary);
 }
 nav button:hover {
-  background: var(--surface-3);
   color: var(--text-primary);
 }
 nav button.on {
-  background: var(--bg-accent);
+  border-bottom-color: var(--fill-accent);
   color: var(--text-accent);
-  font-weight: 500;
+  font-weight: 600;
 }
 nav button:focus-visible,
 .btn:focus-visible,
-.srvchip:focus-visible {
+.srvchip:focus-visible,
+.dockswitch:focus-visible,
+.lagealarm:focus-visible {
   outline: 2px solid var(--fill-accent);
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
 nav .foot {
-  margin-top: auto;
-  border-top: 1px solid var(--border);
-  padding-top: 8px;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 nav .version {
-  padding: 6px 10px 0;
-  font-size: 11px;
+  padding: 0 6px;
+  font: 11px var(--mono);
   color: var(--text-muted);
 }
+/* Schmales Fenster: die elf Bereiche bleiben in einer Zeile, ohne Symbole */
+@media (max-width: 1420px) {
+  nav button > svg {
+    display: none;
+  }
+  nav button {
+    padding: 0 8px;
+  }
+}
 .content {
-  padding: 20px 24px;
+  flex: 1;
+  padding: 14px;
   min-width: 0;
   overflow-y: auto;
+}
+/* Jede Ansicht liegt als Feld über der Bühne */
+.content > section {
+  min-height: 100%;
+  padding: 18px 20px;
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 8px;
 }
 h1 {
   font-size: 19px;
@@ -766,7 +775,7 @@ nav button .cnt {
   height: 34px;
   border-radius: 50%;
   background: var(--fill-danger);
-  color: #fff;
+  color: var(--on-fill);
   display: grid;
   place-items: center;
   flex: none;
@@ -2997,4 +3006,224 @@ fieldset.plain {
   gap: 12px;
   padding: 12px 0 16px;
   border-top: 1px solid var(--border);
+}
+
+/* ---------- Leitstand (RCP-0063): Statusleiste, Lage-Spalte, Dock ---------- */
+/* Was nicht in die Zeile passt, bricht um und bleibt verdeckt: nie eine halbe Angabe */
+.statusstrip {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px 18px;
+  height: 16px;
+  min-width: 0;
+  margin-left: 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  font: 11px/16px var(--mono);
+  color: var(--text-secondary);
+}
+.statusstrip .l {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.statusstrip b {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.statusstrip b.acc {
+  color: var(--text-accent);
+}
+.lage {
+  flex: none;
+  width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 0 14px 14px;
+  overflow-y: auto;
+}
+.lagebox,
+.lagealarm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(16, 24, 33, 0.94);
+  text-align: left;
+}
+.lagealarm {
+  gap: 2px;
+  border-color: var(--fill-danger);
+  background: var(--fill-danger);
+  color: #1a0907;
+}
+.lagealarm .ttl {
+  font-size: 15px;
+  font-weight: 600;
+  user-select: text;
+}
+.lage .cap,
+.dockinfo .cap {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font: 600 10px var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
+}
+.lagealarm .cap,
+.lagealarm .sub {
+  color: inherit;
+}
+.lage .sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.lage .sub.bad {
+  color: var(--text-danger);
+}
+.lagemember {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.lagemember .who {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.lagemember .nm {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lagemember .lead {
+  font-weight: 400;
+  color: var(--text-accent);
+}
+.lagemember .grid {
+  font: 600 12px var(--mono);
+}
+.mdot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #6cb6ff;
+}
+.mdot.bad {
+  border-radius: 2px;
+  background: var(--fill-danger);
+}
+.mdot.off {
+  background: none;
+  border: 2px solid var(--text-secondary);
+}
+.lagelog {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 8px;
+  font-size: 12px;
+  user-select: text;
+}
+.lagelog .at {
+  font-family: var(--mono);
+  color: var(--text-secondary);
+}
+.lagelog.bad {
+  color: var(--text-danger);
+}
+.dockquick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.dockswitch {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-1);
+}
+.dockswitch .knob {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--fill-control);
+}
+.dockswitch .knob::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  transition: left 0.15s;
+}
+.dockswitch.on {
+  border-color: var(--fill-success);
+  background: rgba(76, 195, 138, 0.12);
+}
+.dockswitch.on .knob {
+  background: var(--fill-success);
+}
+.dockswitch.on .knob::after {
+  left: 14px;
+  background: var(--surface-1);
+}
+.dockswitch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.dockswitch[aria-busy='true'] {
+  cursor: progress;
+}
+.dockinfo {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 36px;
+  padding: 2px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-1);
+}
+.dockinfo .val {
+  font-weight: 600;
+}
+.dockinfo .val.mono {
+  font-family: var(--mono);
+}
+.dockinfo.timer,
+.dockinfo.warn {
+  border-color: var(--fill-accent);
+}
+.dockinfo.timer .cap,
+.dockinfo.warn .val {
+  color: var(--text-accent);
+}
+.dockinfo.bad {
+  border-color: var(--fill-danger);
+}
+.dockinfo.bad .val {
+  color: var(--text-danger);
+}
+.dockerr {
+  font-size: 12px;
+  color: var(--text-danger);
 }

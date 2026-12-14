@@ -2626,11 +2626,15 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
         `Number(document.querySelector("[data-testid=map-box]").dataset.zoom) > ${fit * 1.5}`,
         'Mausrad',
       );
-      await cdp.eval('document.querySelector("[data-testid=map-zoom-in]").click()');
-      await cdp.waitFor(
-        '[...document.querySelectorAll("[data-testid=map-monument]")].some((e) => e.innerText === "Tunnel")',
-        'kleines Monument ab näherem Zoom',
-      );
+      // RCP-0063: neben Lage-Spalte und Dock ist das Kartenfeld kleiner, „ganze Karte“ also weiter weg; so viele
+      // Schritte heranzoomen, bis die Schwelle für kleine Monumente erreicht ist
+      const tunnel =
+        '[...document.querySelectorAll("[data-testid=map-monument]")].some((e) => e.innerText === "Tunnel")';
+      for (let i = 0; i < 4 && !(await cdp.eval<boolean>(tunnel)); i++) {
+        await cdp.eval('document.querySelector("[data-testid=map-zoom-in]").click()');
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await cdp.waitFor(tunnel, 'kleines Monument ab näherem Zoom');
       for (let i = 0; i < 2; i++) await cdp.eval('document.querySelector("[data-testid=map-zoom-in]").click()');
       await cdp.waitFor('document.querySelectorAll("[data-testid=map-cell]").length > 0', 'Namen der Planquadrate');
       // [N7] gezeichnet wird nur, was im Ausschnitt (plus Rand) liegt: weit weniger als alle 625 Zellen und 7 Monumente
@@ -3633,6 +3637,59 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
   );
 
   // RCP-0045: Umgebungsvariablen, die Electron oder die Entwicklung umlenken, wirken in der gepackten App nicht
+  it.skipIf(!!packagedApp)(
+    '[RCP-0063] Rahmen „Leitstand“: Statusleiste, Lage-Spalte, Dock mit Schnellzugriff',
+    async () => {
+      const { cdp } = await paired(tmp());
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const nav = (view: string) => click(`nav button[data-view=${view}]`);
+
+      // die elf Bereiche stehen im Dock
+      expect(await count('footer.dock nav button[data-view]')).toBe(11);
+
+      // Statusleiste: Kennzahlen des aktiven Servers
+      await cdp.waitFor('!!document.querySelector("[data-testid=status-strip]")', 'Statusleiste');
+      const strip = (await text('[data-testid=status-strip]')).toLowerCase();
+      for (const label of ['spieler', 'warteschlange', 'karte']) expect(strip).toContain(label);
+
+      // „Server“ und „Übersicht“ ohne Lage-Spalte, „Geräte & Kameras“ mit
+      await nav('servers');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-servers]")', 'Ansicht Server');
+      expect(await count('[data-testid=lage]')).toBe(0);
+      await nav('overview');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-overview]")', 'Ansicht Übersicht');
+      expect(await count('[data-testid=lage]')).toBe(0);
+      await nav('devices');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=lage-member]").length > 0', 'Team in der Lage-Spalte');
+      const team = await cdp.eval<number>('window.rc.overview().then((o) => o.team?.length ?? 0)');
+      expect(await count('[data-testid=lage-member]')).toBe(team);
+
+      // Schnellzugriff: ein Schalter aus dem Dock schaltet das Gerät
+      await cdp.waitFor('!!document.querySelector("[data-testid=dock-switch]:not(:disabled)")', 'Schalter im Dock');
+      const before = await cdp.eval<string>(
+        'document.querySelector("[data-testid=dock-switch]").getAttribute("aria-checked")',
+      );
+      await click('[data-testid=dock-switch]');
+      await cdp.waitFor(
+        `document.querySelector("[data-testid=dock-switch]").getAttribute("aria-checked") === ${JSON.stringify(before === 'true' ? 'false' : 'true')}`,
+        'Schalter im Dock umgeschaltet',
+      );
+      await shots(cdp, 'leitstand-geraete');
+      await nav('map');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-map]")', 'Ansicht Karte');
+      await shots(cdp, 'leitstand-karte');
+      await nav('fights');
+      await shots(cdp, 'leitstand-kaempfe');
+      await nav('tracker');
+      await shots(cdp, 'leitstand-tracker');
+      await nav('overview');
+      await shots(cdp, 'leitstand-uebersicht');
+    },
+    120_000,
+  );
+
   it.skipIf(!packagedApp)(
     '[RCP-0045 gepackt] `ELECTRON_RENDERER_URL`, `ELECTRON_RUN_AS_NODE` und `RC_DESKTOP_FAKE` ändern nichts',
     async () => {

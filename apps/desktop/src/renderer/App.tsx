@@ -31,6 +31,7 @@ import { SettingsView } from './views/SettingsView.js';
 import { StatsView } from './views/StatsView.js';
 import { TrackerView } from './views/TrackerView.js';
 import { onChangedReload } from './changed.js';
+import { DockQuick, Lage, StatusStrip, useShellOverview } from './shell.js';
 
 const POLL_MS = 3_000;
 
@@ -67,6 +68,8 @@ const ACTIVE_NAV: NavItem[] = [
 ];
 const SETTINGS_NAV: NavItem = { id: 'settings', label: 'Einstellungen', icon: IconSettings };
 const ALL_NAV = [SERVER_NAV, ...ACTIVE_NAV, SETTINGS_NAV];
+/** Ansichten ohne Lage-Spalte: ohne Bezug zum aktiven Server oder mit demselben Inhalt (RCP-0063) */
+const NO_LAGE: ReadonlySet<ViewId> = new Set(['servers', 'overview', 'settings']);
 
 function NavButton(props: {
   item: NavItem;
@@ -225,6 +228,7 @@ export function App() {
   const active = state?.servers.find((s) => s.active);
   const shown = state?.servers.find((s) => s.id === target) ?? active;
   const current = ALL_NAV.find((n) => n.id === view) ?? SERVER_NAV;
+  const overview = useShellOverview(shown?.id);
   const select = (id: ViewId) => {
     setNotice(undefined);
     setMapFocus(undefined);
@@ -244,34 +248,12 @@ export function App() {
           <span className="n">{active ? active.name : 'Kein Server gekoppelt'}</span>
           <IconChevronDown size={14} stroke={1.75} aria-hidden="true" />
         </button>
+        {shown ? <StatusStrip overview={overview} /> : null}
       </header>
       <div className="app">
-        <nav aria-label="Bereiche">
-          <NavButton item={SERVER_NAV} current={view} onSelect={select} />
-          <div className="grp">Aktiver Server</div>
-          {ACTIVE_NAV.map((item) => (
-            <NavButton
-              key={item.id}
-              item={item}
-              current={view}
-              onSelect={select}
-              count={item.id === 'alarms' && view !== 'alarms' ? alarms.data?.unread : undefined}
-            />
-          ))}
-          <div className="foot">
-            <NavButton
-              item={SETTINGS_NAV}
-              current={view}
-              onSelect={select}
-              dot={update?.available ? `Version ${update.available.version} ist verfügbar` : undefined}
-            />
-            {info && (
-              <div className="version" title={info.dataDir} data-testid="version">
-                Version {info.version}
-              </div>
-            )}
-          </div>
-        </nav>
+        {shown && !NO_LAGE.has(view) ? (
+          <Lage overview={overview} alarms={alarms.data} goAlarms={() => select('alarms')} />
+        ) : null}
         <main className="content">
           {info?.startError && (
             <div className="alertbar" role="alert" data-testid="start-error">
@@ -383,6 +365,35 @@ export function App() {
           )}
         </main>
       </div>
+      <footer className="dock">
+        {shown ? <DockQuick key={shown.id} relayId={shown.relayId} alarms={alarms.data} /> : null}
+        <nav aria-label="Bereiche">
+          <NavButton item={SERVER_NAV} current={view} onSelect={select} />
+          <span className="grp" aria-hidden="true" />
+          {ACTIVE_NAV.map((item) => (
+            <NavButton
+              key={item.id}
+              item={item}
+              current={view}
+              onSelect={select}
+              count={item.id === 'alarms' && view !== 'alarms' ? alarms.data?.unread : undefined}
+            />
+          ))}
+          <div className="foot">
+            <NavButton
+              item={SETTINGS_NAV}
+              current={view}
+              onSelect={select}
+              dot={update?.available ? `Version ${update.available.version} ist verfügbar` : undefined}
+            />
+            {info && (
+              <div className="version" title={info.dataDir} data-testid="version">
+                Version {info.version}
+              </div>
+            )}
+          </div>
+        </nav>
+      </footer>
       {wizard ? (
         <OnboardingWizard
           state={state}
