@@ -201,6 +201,33 @@ describe('RCP-0003 Fix-Runde closed während getInfo', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(env.conns).toHaveLength(2);
   });
+
+  it('lehnt das Relay den Aufbau ab (HTTP 403): Hinweis auf die Kopplung, ab der dritten Ablehnung nur alle 15 min', async () => {
+    const env = await boot();
+    await env.link(ALICE);
+    await env.pair(ALICE);
+    await vi.waitFor(() => expect(env.open()).toHaveLength(1));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    env.conns[0]!.events.status('closed', 'HTTP 403');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await env.ask('!rust status')).toContain(
+      'nicht verbunden: von Facepunch abgelehnt (HTTP 403), Kopplung erneuern',
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.conns).toHaveLength(2);
+    env.conns[1]!.events.status('closed', 'HTTP 403');
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(env.conns).toHaveLength(3);
+    env.conns[2]!.events.status('closed', 'HTTP 403');
+    await vi.advanceTimersByTimeAsync(14 * MIN);
+    expect(env.conns).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(MIN);
+    expect(env.conns).toHaveLength(4);
+    // ein anderer Grund zählt nicht als Ablehnung: wieder der gewöhnliche Takt
+    env.conns[3]!.events.status('closed', 'Relay weg');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(env.conns).toHaveLength(5);
+  });
 });
 
 describe('RCP-0003 Fix-Runde Namen', () => {

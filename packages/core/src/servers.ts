@@ -21,6 +21,11 @@ export const APP_OWNER_PREFIX = 'app:';
 export const isAppOwner = (fingerprint: string): boolean => fingerprint.startsWith(APP_OWNER_PREFIX);
 
 const RECONNECT_DELAYS_MS = [5_000, 15_000, 60_000];
+/** Das Relay lehnt schon den Verbindungsaufbau ab: das Token der Kopplung gilt bei Facepunch nicht mehr. */
+const REJECTED = /^HTTP 40[13]$/;
+/** Ab der dritten Ablehnung in Folge nur noch selten versuchen; eine neue Kopplung verbindet sofort. */
+const REJECTED_AFTER = 3;
+const REJECTED_DELAY_MS = 15 * 60_000;
 const DEVICE_TYPES: Record<number, string> = { 1: 'Smart Switch', 2: 'Smart Alarm', 3: 'Storage Monitor' };
 
 type Account = typeof accounts.$inferSelect;
@@ -150,6 +155,7 @@ export function createServerLink(opts: {
   let conn: RelayConnection | undefined;
   let timer: NodeJS.Timeout | undefined;
   let attempt = 0;
+  let rejected = 0;
   let connectedAt: number | undefined;
   let connections = 0;
   let connPlayerId: string | undefined;
@@ -252,13 +258,18 @@ export function createServerLink(opts: {
     const onClosed = (raw: string) => {
       if (gen !== generation || ended) return;
       ended = true;
-      const why = printable(raw, 80) || 'getrennt';
+      const cause = printable(raw, 80) || 'getrennt';
+      rejected = REJECTED.test(cause) ? rejected + 1 : 0;
+      const why = rejected ? `von Facepunch abgelehnt (${cause}), Kopplung erneuern` : cause;
       conn?.close();
       conn = undefined;
       connectedAt = undefined;
       players = undefined;
       reason = why;
-      const delay = RECONNECT_DELAYS_MS[attempt] ?? RECONNECT_DELAYS_MS[RECONNECT_DELAYS_MS.length - 1]!;
+      const delay =
+        rejected >= REJECTED_AFTER
+          ? REJECTED_DELAY_MS
+          : (RECONNECT_DELAYS_MS[attempt] ?? RECONNECT_DELAYS_MS[RECONNECT_DELAYS_MS.length - 1]!);
       attempt += 1;
       log('rustplus', `Verbindung zu ${target.relayId} geschlossen (${why}), neuer Versuch in ${delay / 1000} s`);
       timer = setTimeout(() => {
@@ -288,6 +299,7 @@ export function createServerLink(opts: {
                   const info = res?.info as { players?: unknown; maxPlayers?: unknown } | undefined;
                   if (!info) return onClosed('Server antwortet nicht');
                   attempt = 0;
+                  rejected = 0;
                   players = { players: Number(info.players ?? 0), maxPlayers: Number(info.maxPlayers ?? 0) };
                   onConnected?.();
                 },
@@ -316,7 +328,10 @@ export function createServerLink(opts: {
     if (!force && key === currentKey) return;
     teardown();
     currentKey = key;
-    if (!force) attempt = 0;
+    if (!force) {
+      attempt = 0;
+      rejected = 0;
+    }
     if (target) open(target);
   }
 
