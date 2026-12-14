@@ -84,8 +84,10 @@ describe('RCP-0027 Kern ohne Piscord und ohne Zeichenbibliothek', () => {
     // RCP-0052: Anmeldung per Steam, Rückfrage bei Steam, Team-Beziehung und Nutzer des Companion-Servers auch
     // RCP-0054: geteilte Karteneinträge des Companion-Servers
     // RCP-0055: geteilte Basen und Türcodes samt Schlüssel der Codes
+    // RCP-0059: Piscord-Schalter zur Laufzeit und Automatik des aktiven Servers
     expect(files).toEqual([
       'api.ts',
+      'autoserver.ts',
       'bmcli.ts',
       'codekey.ts',
       'config.ts',
@@ -95,6 +97,7 @@ describe('RCP-0027 Kern ohne Piscord und ohne Zeichenbibliothek', () => {
       'mapitems.ts',
       'null-chat.ts',
       'piscord-chat.ts',
+      'piscord-switch.ts',
       'service.ts',
       'sharedbases.ts',
       'steam-openid.ts',

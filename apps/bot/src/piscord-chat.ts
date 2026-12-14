@@ -29,8 +29,17 @@ export class PiscordChat implements ChatPort {
   private readonly channelList = new Map<number, { position: number; channel: ChatChannel }>();
   private readonly channelListeners: (() => void)[] = [];
   private caps: ReadonlySet<string> = new Set();
+  private failure: { code: string; botRemoved: boolean; message: string } | undefined;
 
   constructor(private readonly opts: PiscordChatOptions) {}
+
+  /**
+   * RCP-0059: letzter Fehler, mit dem die Verbindung endgültig scheiterte (`failed`), z. B. `BOT_CODE_INVALID`; die
+   * Meldung stammt vom Paket bzw. von Piscord und enthält nie den Bot-Code.
+   */
+  lastFailure(): { code: string; botRemoved: boolean; message: string } | undefined {
+    return this.failure;
+  }
 
   capabilities(): ReadonlySet<string> {
     return this.caps;
@@ -81,6 +90,7 @@ export class PiscordChat implements ChatPort {
     this.bot = bot;
     bot.on('status', (status, error) => {
       if (error) this.opts.log?.('piscord', `${error.code}: ${error.message}`);
+      if (status === 'failed' && error) this.failure = failureOf(error);
       for (const cb of this.statusListeners) cb(status);
     });
     bot.on('welcome', (w) => {
@@ -132,7 +142,12 @@ export class PiscordChat implements ChatPort {
     bot.on('interaction.created', (i) => {
       for (const cb of this.interactionListeners) cb(i);
     });
-    await bot.connect();
+    try {
+      await bot.connect();
+    } catch (e) {
+      if (!this.failure) this.failure = failureOf(e);
+      throw e;
+    }
   }
 
   async close(): Promise<void> {
@@ -196,4 +211,16 @@ export class PiscordChat implements ChatPort {
   memberName(fingerprint: string): string | undefined {
     return this.names.get(fingerprint);
   }
+}
+
+/** RCP-0059: Fehlerkennung und „Bot entfernt“ (Piscord: `AUTH_FAILED` mit `botRemoved`, oder `KICKED`) aus einem Fehler des Pakets */
+export function failureOf(e: unknown): { code: string; botRemoved: boolean; message: string } {
+  const o = (e ?? {}) as { code?: unknown; details?: unknown; message?: unknown };
+  const code = typeof o.code === 'string' ? o.code : 'INTERNAL';
+  const details = (o.details ?? {}) as { botRemoved?: unknown };
+  return {
+    code,
+    botRemoved: code === 'KICKED' || details.botRemoved === true,
+    message: typeof o.message === 'string' ? o.message : '',
+  };
 }

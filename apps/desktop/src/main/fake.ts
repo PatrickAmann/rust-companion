@@ -15,6 +15,8 @@ import {
   type CompanionMapItem,
   type CompanionTeam,
   type CompanionTeamReport,
+  type CompanionAutoServer,
+  type CompanionPiscordLink,
   type CompanionSetup,
   type CompanionSetupAccount,
 } from './companion-api.js';
@@ -202,9 +204,10 @@ export interface FakePorts {
     companionReports(): CompanionTeamReport[];
     /**
      * RCP-0057: Übergaben an `POST /setup/accounts` des unechten Servers: Zahl, ob jede genau den Code der gestellten
-     * Anmeldung trug und ob je das eigene Rust+-Token der App darin stand (nie die Werte selbst)
+     * Anmeldung trug und ob je das eigene Rust+-Token der App darin stand (nie die Werte selbst). RCP-0059: Zahl der
+     * Bot-Codes an `PUT /setup/piscord`
      */
-    companionSetup(): { links: number; allCodes: boolean; sawToken: boolean };
+    companionSetup(): { links: number; allCodes: boolean; sawToken: boolean; botCodes: number };
   };
   stop(): void;
 }
@@ -1066,6 +1069,8 @@ export const FAKE_COMPANION = {
   bm: { id: '9000001', name: 'Probe-Server | Solo/Duo | Monthly [EU]' },
   /** Beitrittscode der Anmeldung per Steam (RCP-0052) */
   joinCode: 'probe-beitritt-2026',
+  /** Bot-Code aus Piscord, den der unechte Server annimmt (RCP-0059); jeder andere gilt als abgelehnt */
+  botCode: 'probe-bot-code-2026',
   /** Rust+-Account des Servers (Bot): Dresh aus dem Probe-Team, auf dem Probe-Server; meldet sich auch selbst an */
   bot: '76561190000000002',
   botName: 'Dresh <b>Fumble</b>',
@@ -1094,6 +1099,14 @@ const FAKE_COMPANION_MODES = [
   // RCP-0057: der Probe-Spieler ist Betreiber bzw. nicht
   'operator',
   'noOperator',
+  // RCP-0059: keine Piscord-Adresse auf dem Host bzw. wieder eine; älterer Server ohne Schalter bzw. wieder neu; Bot
+  // ohne Identität („Bot-Code nötig“); Hinweis der Automatik (Dresh spielt auf einem Server ohne Spieler-Token)
+  'piscordUnavailable',
+  'piscordAvailable',
+  'piscordOld',
+  'piscordNew',
+  'piscordNoIdentity',
+  'autoHint',
 ] as const;
 export type FakeCompanionMode = (typeof FAKE_COMPANION_MODES)[number];
 /** Mitglieder des Probe-Teams (wie `teamInfo` in `createFakePorts`); so meldet der Bot sein Team */
@@ -1112,7 +1125,7 @@ export function createFakeCompanion(now: () => number = Date.now): {
   mode(mode: FakeCompanionMode): boolean;
   requests(): number;
   reports(): CompanionTeamReport[];
-  setupLinks(): { links: number; allCodes: boolean; sawToken: boolean };
+  setupLinks(): { links: number; allCodes: boolean; sawToken: boolean; botCodes: number };
 } {
   const t0 = now();
   let mode: 'ok' | 'down' | 'rejected' = 'ok';
@@ -1175,7 +1188,34 @@ export function createFakeCompanion(now: () => number = Date.now): {
   let steamKey = true;
   // --- Einrichtung (RCP-0057): Dresh ist früher per Piscord gekoppelt (läuft in 5 Tagen ab), zwei Server ---
   let operator = true;
-  const setupLog = { links: 0, allCodes: true, sawToken: false };
+  const setupLog = { links: 0, allCodes: true, sawToken: false, botCodes: 0 };
+  // --- Piscord am Server (RCP-0059): Adresse gesetzt, an, verbunden; Automatik an ---
+  let piscordAvailable = true;
+  let piscordOld = false;
+  const piscord = { enabled: true, identity: true, connectedAt: t0 - HOUR_MS };
+  const auto: { enabled: boolean; hint: CompanionAutoServer['hint']; last: CompanionAutoServer['last'] } = {
+    enabled: true,
+    hint: null,
+    last: { at: t0 - 2 * HOUR_MS, server: { id: 1, name: FAKE_SERVER } },
+  };
+  const piscordLink = (): CompanionPiscordLink => {
+    const status: CompanionPiscordLink['status'] = !piscordAvailable
+      ? 'unavailable'
+      : !piscord.enabled
+        ? 'off'
+        : piscord.identity
+          ? 'connected'
+          : 'needs_code';
+    return {
+      available: piscordAvailable,
+      enabled: piscordAvailable && piscord.enabled,
+      identity: piscord.identity,
+      status,
+      error: null,
+      since: status === 'connected' ? piscord.connectedAt : null,
+      redeeming: false,
+    };
+  };
   type SetupRow = Omit<CompanionSetupAccount, 'main'>;
   const setupAccounts: SetupRow[] = [
     {
@@ -1213,7 +1253,11 @@ export function createFakeCompanion(now: () => number = Date.now): {
         reason: null,
         main: setupMain,
       },
-      piscord: true,
+      piscord: piscordAvailable && piscord.enabled,
+      ...(!piscordOld && {
+        piscordLink: piscordLink(),
+        autoServer: { enabled: auto.enabled, hint: auto.enabled ? auto.hint : null, last: auto.last },
+      }),
     };
   };
   // --- Geteilte Karteneinträge (RCP-0054) ---
@@ -1554,6 +1598,28 @@ export function createFakeCompanion(now: () => number = Date.now): {
         setupActive = id;
         return { id: srv.id, name: srv.name };
       },
+      async setupPiscord(enabled, code) {
+        setupUser();
+        if (piscordOld) throw refused(404, 'not_found', 'unbekannter Pfad');
+        if (!piscordAvailable) throw refused(409, 'piscord_unavailable', 'Keine Piscord-Adresse auf dem Host');
+        if (code !== undefined) {
+          setupLog.botCodes += 1;
+          await new Promise((r) => setTimeout(r, 50));
+          if (code !== FAKE_COMPANION.botCode) {
+            throw refused(400, 'bot_code_invalid', 'Piscord hat den Bot-Code abgelehnt');
+          }
+          piscord.identity = true;
+        }
+        piscord.enabled = enabled;
+        if (enabled) piscord.connectedAt = now();
+        return { result: code !== undefined ? 'redeemed' : enabled ? 'enabled' : 'disabled', link: piscordLink() };
+      },
+      async setupAuto(enabled) {
+        setupUser();
+        if (piscordOld) throw refused(404, 'not_found', 'unbekannter Pfad');
+        auto.enabled = enabled;
+        return { enabled, hint: enabled ? auto.hint : null, last: auto.last };
+      },
       async me() {
         const { steamId, device } = user();
         const reports = [...(teamReports.get(steamId)?.entries() ?? [])];
@@ -1888,6 +1954,10 @@ export function createFakeCompanion(now: () => number = Date.now): {
       if (next === 'noSteamKey' || next === 'steamKey') steamKey = next === 'steamKey';
       if (next === 'mapStale' || next === 'mapFresh') mapFresh = next === 'mapFresh';
       if (next === 'operator' || next === 'noOperator') operator = next === 'operator';
+      if (next === 'piscordUnavailable' || next === 'piscordAvailable') piscordAvailable = next === 'piscordAvailable';
+      if (next === 'piscordOld' || next === 'piscordNew') piscordOld = next === 'piscordOld';
+      if (next === 'piscordNoIdentity') piscord.identity = false;
+      if (next === 'autoHint') auto.hint = { code: 'not_linked', server: 'Probe-Server 3 | Modded', at: now() };
       return true;
     },
     setupLinks: () => ({ ...setupLog }),

@@ -8,10 +8,14 @@
 // das Token des Servers also nie, und sie verwendet nie ihr eigenes gespeichertes Rust+-Token. Rücksprung und Code
 // stehen nur in lokalen Variablen dieses Aufrufs: nie in der Datenbank, nie im Log, nie in einer Antwort an die
 // Oberfläche. Ins Log gehen nur feste Texte mit Art und Statuscode.
+//
+// RCP-0059 (Abschnitt „Piscord“): Piscord am Server an/aus und Bot-Code einlösen (`PUT /api/v1/setup/piscord`), die
+// Automatik des aktiven Servers (`PUT /api/v1/setup/auto`). Der Bot-Code ist ein Geheimnis wie der Code oben: er steht
+// nur in diesem Aufruf, geht genau einmal im Rumpf an den Server, nie in Datenbank, Log oder Antwort an die Oberfläche.
 import type { Log } from '@rust-companion/core/log.js';
 import { CODE_PATTERN, codeFromInput } from '@rust-companion/core/rustplus/ports.js';
 import type { ActionResult, ServerSetupResult, ServerSetupState } from '../shared/api.js';
-import { CompanionError, type CompanionSetup, type CompanionSetupApi } from './companion-api.js';
+import { BOT_CODE_RE, CompanionError, type CompanionSetup, type CompanionSetupApi } from './companion-api.js';
 import { problemText, shortSteamId } from './companion.js';
 
 /** So oft fragt die App den Server höchstens, solange die Einstellungen offen sind */
@@ -29,6 +33,10 @@ export interface DesktopServerSetup {
   unlink(id: number): Promise<ActionResult>;
   setMain(id: number): Promise<ActionResult>;
   setServer(id: number): Promise<ActionResult>;
+  /** RCP-0059: Piscord am Server an/aus, optional mit Bot-Code (nur mit `enabled`) */
+  setPiscord(enabled: boolean, code?: string): Promise<ActionResult>;
+  /** RCP-0059: Automatik des aktiven Servers an/aus */
+  setAuto(enabled: boolean): Promise<ActionResult>;
 }
 
 const kindOf = (e: unknown): string =>
@@ -39,6 +47,16 @@ const refused = (e: unknown, code: string): boolean =>
   e instanceof CompanionError && e.kind === 'refused' && e.detail.code === code;
 
 const NOT_OPERATOR = 'Nur Betreiber des Companion-Servers richten ihn ein.';
+/** RCP-0059: Texte zu den Fehlerkennungen von `PUT /setup/piscord` (ohne den Code) */
+const PISCORD_REFUSED: Record<string, string> = {
+  bot_code_invalid:
+    'Piscord hat den Bot-Code abgelehnt (ungültig, abgelaufen oder schon benutzt). Erzeuge in Piscord unter Bots einen neuen Code; er gilt 24 Stunden und nur einmal.',
+  piscord_unavailable:
+    'Auf dem Host des Companion-Servers ist keine Piscord-Adresse gesetzt (RC_PISCORD_URL). Das erledigt der Betreiber dort.',
+  piscord_unreachable: 'Piscord ist vom Companion-Server aus nicht erreichbar; nichts geändert.',
+  piscord_refused: 'Piscord hat die Anmeldung des Bots abgelehnt; nichts geändert.',
+  busy: 'Eine Änderung an Piscord läuft schon.',
+};
 const OTHER_ACCOUNT =
   'Im Facepunch-Fenster war ein anderer Steam-Account angemeldet als deiner. Willst du bewusst einen anderen Account koppeln (z. B. einen Zweit-Account für den Server), setze „Anderen Account koppeln“ und melde dich erneut an.';
 
@@ -116,6 +134,8 @@ export function createCompanionSetup(opts: {
       servers: [],
       connection: null,
       piscord: null,
+      piscordLink: null,
+      autoServer: null,
       at: null,
       busy,
       canLink: opts.window !== undefined,
@@ -135,6 +155,14 @@ export function createCompanionSetup(opts: {
       problem,
       at: data.at,
       piscord: v.piscord,
+      piscordLink: v.piscordLink ? { ...v.piscordLink } : null,
+      autoServer: v.autoServer
+        ? {
+            enabled: v.autoServer.enabled,
+            hint: v.autoServer.hint ? { ...v.autoServer.hint } : null,
+            last: v.autoServer.last ? { at: v.autoServer.last.at, server: v.autoServer.last.server.name } : null,
+          }
+        : null,
       accounts: v.accounts.map((x) => ({
         id: x.id,
         steamName: x.steamName,
@@ -249,6 +277,67 @@ export function createCompanionSetup(opts: {
         const r = await api.setupServer(id);
         log('companion', 'Server einrichten: aktiver Server gesetzt');
         return `Aktiver Server am Companion-Server: ${r.name}. Piscord zeigt jetzt diesen Server, und sein Team gilt als das Team des Servers.`;
+      }),
+
+    async setPiscord(enabled, code) {
+      const a = current();
+      if (!a) return { ok: false, text: 'Kein Companion-Server mit Einrichtung hinterlegt.' };
+      if (role === 'notOperator') return { ok: false, text: NOT_OPERATOR };
+      if (busy) return { ok: false, text: 'Eine Änderung läuft gerade.' };
+      // der Code nur in diesem Aufruf; eine andere Form geht nicht hinaus (und steht in keiner Meldung)
+      const secret = code === undefined ? undefined : code.trim();
+      if (secret !== undefined && !enabled) return { ok: false, text: 'Ein Bot-Code gilt nur zusammen mit „aktiv“.' };
+      if (secret !== undefined && !BOT_CODE_RE.test(secret)) {
+        return {
+          ok: false,
+          text: 'Das sieht nicht wie ein Bot-Code aus Piscord aus (8 bis 128 Zeichen aus Buchstaben, Ziffern, - und _).',
+        };
+      }
+      busy = 'piscord';
+      onChange();
+      try {
+        const r = await a.api.setupPiscord(enabled, secret);
+        log(
+          'companion',
+          `Piscord: ${r.result === 'redeemed' ? 'Bot-Code eingelöst' : r.result === 'enabled' ? 'eingeschaltet' : 'ausgeschaltet'}`,
+        );
+        await refresh();
+        if (r.result === 'disabled')
+          return { ok: true, text: 'Piscord ist aus: der Companion-Server ist nicht mehr mit Piscord verbunden.' };
+        if (r.result === 'redeemed')
+          return { ok: true, text: 'Bot-Code eingelöst: der Bot ist jetzt mit Piscord verbunden.' };
+        return {
+          ok: true,
+          text:
+            r.link.status === 'connected'
+              ? 'Piscord ist an und verbunden.'
+              : r.link.status === 'needs_code'
+                ? 'Piscord ist an, aber der Bot braucht noch einen Bot-Code.'
+                : 'Piscord ist an; der Companion-Server verbindet sich noch.',
+        };
+      } catch (e) {
+        log('companion', `Piscord: Änderung fehlgeschlagen: ${kindOf(e)}`);
+        if (refused(e, 'not_operator')) {
+          role = 'notOperator';
+          return { ok: false, text: NOT_OPERATOR };
+        }
+        const known =
+          e instanceof CompanionError && e.kind === 'refused' ? PISCORD_REFUSED[e.detail.code ?? ''] : undefined;
+        void refresh();
+        return { ok: false, text: known ?? problemText(e) };
+      } finally {
+        busy = null;
+        onChange();
+      }
+    },
+
+    setAuto: (enabled) =>
+      change('Automatik', async (api) => {
+        const r = await api.setupAuto(enabled);
+        log('companion', `Piscord: Automatik des aktiven Servers ${r.enabled ? 'an' : 'aus'}`);
+        return r.enabled
+          ? 'Der aktive Server folgt jetzt dem Haupt-Account.'
+          : 'Automatik aus: der aktive Server bleibt, bis du ihn von Hand wählst.';
       }),
   };
 }

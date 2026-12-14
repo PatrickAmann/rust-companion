@@ -104,6 +104,17 @@ function stepState(step: OnboardingStep, app: AppState | undefined, s: Status): 
       if (r.role === 'unsupported') return { done: false, text: 'ältere Server-Version, Einrichtung auf dem Host' };
       const active = r.servers.find((x) => x.active);
       const accounts = r.accounts.filter((a) => a.status !== 'expired').length;
+      // RCP-0059: mit Piscord-Schalter erledigt, sobald der Bot verbunden ist und ein Rust+-Account für die Anzeige
+      // gekoppelt ist (den aktiven Server wählt der Companion-Server selbst)
+      const link = r.piscordLink;
+      if (link) {
+        if (!link.available)
+          return { done: false, text: 'Betreiber, aber auf dem Host ist keine Piscord-Adresse gesetzt' };
+        if (!link.enabled) return { done: false, text: 'Betreiber, Piscord aus' };
+        if (link.status !== 'connected') return { done: false, text: 'Betreiber, Piscord noch nicht verbunden' };
+        if (accounts === 0) return { done: false, text: 'Piscord verbunden, noch kein Rust+-Account für die Anzeige' };
+        return { done: true, text: `Piscord verbunden${active ? `, aktiver Rust-Server ${active.name}` : ''}` };
+      }
       if (accounts === 0) return { done: false, text: 'Betreiber, noch kein Rust+-Account am Server gekoppelt' };
       if (!active) return { done: false, text: 'Betreiber, noch kein aktiver Rust-Server' };
       return { done: true, text: `Betreiber, aktiver Rust-Server ${active.name}` };
@@ -258,8 +269,9 @@ export function OnboardingWizard(props: {
           ) : step === 'serverSetup' ? (
             <div className="stack">
               <div className="k">
-                Nur nötig, wenn der Companion-Server Daten in Piscord anzeigen soll: dafür braucht er einen eigenen
-                Rust+-Account und einen aktiven Rust-Server.
+                Nur nötig, wenn der Companion-Server Daten in Piscord anzeigen soll: dafür braucht er den Bot-Code aus
+                Piscord und einen eigenen Rust+-Account für die Anzeige. Den aktiven Rust-Server wählt er von selbst (er
+                folgt dem Haupt-Account); die Piscord-Adresse setzt der Betreiber auf dem Host (RC_PISCORD_URL).
               </div>
               <div className="m" data-testid="onboarding-operator-hint">
                 Betreiber wirst du auf dem Host des Companion-Servers: „node dist/main.js user operator &lt;SteamID&gt;“

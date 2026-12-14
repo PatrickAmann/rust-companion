@@ -19,6 +19,8 @@
 // RCP-0057: Einrichtung des Servers unter `/api/v1/setup…`, nur für Betreiber (`api_users.operator`, Token der
 // Kommandozeile gelten als Betreiber): Rust+-Accounts koppeln (Code der Facepunch-Anmeldung im Rumpf, ein
 // Geheimnis: nie im Log, in keiner Antwort, eng begrenzt), entkoppeln, Haupt-Account und aktiver Server.
+// RCP-0059: Piscord an/aus und Bot-Code einlösen (`PUT /api/v1/setup/piscord`; der Code ist ein Geheimnis wie oben),
+// Automatik des aktiven Servers (`PUT /api/v1/setup/auto`; folgt den Team-Meldungen des Haupt-Accounts).
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { AppSetup, AppTracker, SetupAccount } from '@rust-companion/core/app.js';
@@ -26,7 +28,9 @@ import type { BmScope, BmTrackOutcome } from '@rust-companion/core/bm.js';
 import { GAP_MS, KEEP_DAYS } from '@rust-companion/core/bmhistory.js';
 import type { Log } from '@rust-companion/core/log.js';
 import { CODE_PATTERN, printable } from '@rust-companion/core/rustplus/ports.js';
+import type { AutoServer } from './autoserver.js';
 import type { AuthPage, Login } from './login.js';
+import { BOT_CODE_RE, type PiscordControl, type PiscordSetOutcome } from './piscord-switch.js';
 import {
   MAP_LIMITS,
   mapRev,
@@ -108,6 +112,8 @@ export interface ApiLimits {
   setupBodyBytes: number;
   /** Kopplungen je Betreiber (RCP-0057): jede kostet Anfragen bei Facepunch, Google und Expo */
   setupLinksPerUser: { burst: number; perSec: number };
+  /** Versuche, einen Bot-Code einzulösen, je Betreiber (RCP-0059) */
+  setupBotCodesPerUser: { burst: number; perSec: number };
 }
 
 export const DEFAULT_LIMITS: ApiLimits = {
@@ -136,6 +142,7 @@ export const DEFAULT_LIMITS: ApiLimits = {
   baseBodyBytes: 16 * 1024,
   setupBodyBytes: 1024,
   setupLinksPerUser: { burst: 5, perSec: 5 / 3600 },
+  setupBotCodesPerUser: { burst: 5, perSec: 5 / 3600 },
 };
 
 export interface ApiServer {
@@ -215,8 +222,19 @@ const ROUTES: { re: RegExp; methods: string[]; name: string; account?: true }[] 
   { re: /^\/api\/v1\/setup\/accounts\/(\d{1,12})$/, methods: ['DELETE'], name: 'setupaccount' },
   { re: /^\/api\/v1\/setup\/main$/, methods: ['PUT'], name: 'setupmain' },
   { re: /^\/api\/v1\/setup\/server$/, methods: ['PUT'], name: 'setupserver' },
+  // RCP-0059, nur für Betreiber
+  { re: /^\/api\/v1\/setup\/piscord$/, methods: ['PUT'], name: 'setuppiscord' },
+  { re: /^\/api\/v1\/setup\/auto$/, methods: ['PUT'], name: 'setupauto' },
 ];
-const SETUP_ROUTES = new Set(['setup', 'setupaccounts', 'setupaccount', 'setupmain', 'setupserver']);
+const SETUP_ROUTES = new Set([
+  'setup',
+  'setupaccounts',
+  'setupaccount',
+  'setupmain',
+  'setupserver',
+  'setuppiscord',
+  'setupauto',
+]);
 /** RCP-0057: Antwort an Nicht-Betreiber, auf allen Wegen der Einrichtung gleich (auch vor jeder Prüfung des Rumpfs) */
 const NOT_OPERATOR = { error: 'not_operator', text: 'Den Server richten nur Betreiber des Companion-Servers ein' };
 const MAP_ROUTES = new Set(['mapitems', 'mapitem']);
@@ -276,8 +294,12 @@ export function createApiServer(opts: {
   tracker: AppTracker;
   tokens: TokenStore;
   version: string;
-  /** läuft der Server mit Piscord? */
+  /** läuft der Server mit Piscord? (mit `piscordControl`: eingeschaltet und verfügbar) */
   piscord: boolean;
+  /** RCP-0059: Piscord zur Laufzeit an/aus, Bot-Code einlösen; ohne: `PUT /setup/piscord` gibt es nicht */
+  piscordControl?: PiscordControl;
+  /** RCP-0059: aktiver Server folgt dem Haupt-Account; ohne: `PUT /setup/auto` gibt es nicht */
+  autoServer?: AutoServer;
   log: Log;
   now?: () => number;
   limits?: Partial<ApiLimits>;
@@ -288,7 +310,9 @@ export function createApiServer(opts: {
   /** Einrichtung des Servers (RCP-0057); ohne: die Wege `/api/v1/setup…` gibt es nicht */
   setup?: AppSetup;
 }): ApiServer {
-  const { tracker, tokens, version, log, account, steam, setup } = opts;
+  const { tracker, tokens, version, log, account, steam, setup, piscordControl, autoServer } = opts;
+  /** RCP-0059: Piscord eingeschaltet (bzw. ohne Schalter: konfiguriert) */
+  const piscordOn = () => (piscordControl ? piscordControl.state().enabled : opts.piscord);
   const now = opts.now ?? Date.now;
   const limits = { ...DEFAULT_LIMITS, ...opts.limits };
   const byAddress = buckets(limits.perAddress, now);
@@ -303,6 +327,7 @@ export function createApiServer(opts: {
   const revealsByUser = buckets(limits.codeRevealsPerUser, now);
   const revealsByCode = buckets(limits.codeRevealsPerCode, now);
   const setupLinks = buckets(limits.setupLinksPerUser, now);
+  const botCodes = buckets(limits.setupBotCodesPerUser, now);
   /** Betreiber mit laufender Kopplung (RCP-0057): höchstens eine je Betreiber */
   const linkingBy = new Set<string>();
   /** eigene Abrufe der Online-Liste je Nutzer und Rust-Server (Nacharbeit RCP-0053) */
@@ -444,7 +469,7 @@ export function createApiServer(opts: {
       version,
       api: API_VERSION,
       device,
-      piscord: opts.piscord,
+      piscord: piscordOn(),
       server: server ? { name: server.name } : null,
       battlemetrics: { enabled: tracker.enabled, server: mapping },
       missing,
@@ -904,6 +929,8 @@ export function createApiServer(opts: {
           'Deine SteamID steht nicht in der Meldung: in der App ist ein anderer Steam-Account gekoppelt als angemeldet',
         );
       }
+      // RCP-0059: der aktive Server folgt dem Haupt-Account (nur dessen Meldungen zählen)
+      autoServer?.reported(user.steamId, input.relayId, input.serverName);
       return send(res, 200, teamView(user.id, input.relayId));
     }
     if (name === 'mapitems' || name === 'mapitem') return mapRoute(req, res, who, method, url, found.m![1]);
@@ -1076,9 +1103,14 @@ export function createApiServer(opts: {
         accounts: core.accounts().map(accountWire),
         servers: core.servers(),
         connection: core.status(),
-        piscord: opts.piscord,
+        piscord: piscordOn(),
+        // RCP-0059: fehlen die Felder, kennt der Server sie nicht (ältere Version)
+        ...(piscordControl && { piscordLink: piscordControl.state() }),
+        ...(autoServer && { autoServer: autoServer.state() }),
       });
     }
+    if (name === 'setuppiscord' && !piscordControl) throw new HttpError(404, 'not_found', 'unbekannter Pfad');
+    if (name === 'setupauto' && !autoServer) throw new HttpError(404, 'not_found', 'unbekannter Pfad');
     const wait = writesByToken.take(String(who.id));
     if (wait) throw new HttpError(429, 'rate_limited', 'zu viele Änderungen', { 'Retry-After': seconds(wait) });
     if (name === 'setupaccounts') {
@@ -1162,10 +1194,73 @@ export function createApiServer(opts: {
       log('api', `${device}: Haupt-Account #${r.account.id}`);
       return send(res, 200, { result: 'main', account: accountWire(r.account) });
     }
+    if (name === 'setuppiscord') return setupPiscord(res, who, device, body);
+    if (name === 'setupauto') {
+      if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'bad_request', '„enabled“: true oder false');
+      const state = autoServer!.setEnabled(body.enabled);
+      log('api', `${device}: Automatik des aktiven Servers ${body.enabled ? 'an' : 'aus'}`);
+      return send(res, 200, { result: 'auto', autoServer: state });
+    }
     const r = core.useServer(idField(body, 'server'));
     if (r.code === 'not_found') throw new HttpError(404, 'not_found', 'kein Server mit dieser Kennung');
+    // RCP-0059: die Handwahl gilt; die Automatik wartet danach ihre Pause ab
+    autoServer?.manual();
     log('api', `${device}: aktiver Server ${r.server.name}`);
     return send(res, 200, { result: 'active', server: r.server });
+  }
+
+  /**
+   * RCP-0059: Piscord an/aus, optional mit Bot-Code. Der Code ist ein Geheimnis: nur im Rumpf, nie im Log, in keiner
+   * Antwort; Fehlertexte nennen ihn nicht. Ein abgelehnter Code ändert nichts, der Dienst läuft weiter.
+   */
+  async function setupPiscord(
+    res: http.ServerResponse,
+    who: Who,
+    device: string,
+    body: Record<string, unknown>,
+  ): Promise<void> {
+    if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'bad_request', '„enabled“: true oder false');
+    const code = body.code;
+    if (code !== undefined && (typeof code !== 'string' || !BOT_CODE_RE.test(code))) {
+      throw new HttpError(400, 'bad_request', '„code“ hat nicht die Form eines Bot-Codes aus Piscord');
+    }
+    if (code !== undefined && !body.enabled) {
+      throw new HttpError(400, 'bad_request', '„code“ nur mit „enabled“: true');
+    }
+    const control = piscordControl!;
+    if (!control.state().available) {
+      throw new HttpError(
+        409,
+        'piscord_unavailable',
+        'Auf dem Host ist keine Piscord-Adresse gesetzt (RC_PISCORD_URL); erst danach lässt sich Piscord einschalten',
+      );
+    }
+    if (code !== undefined) {
+      const key = who.userId === null ? `t${who.id}` : `u${who.userId}`;
+      const wait = botCodes.take(key);
+      if (wait) throw new HttpError(429, 'rate_limited', 'zu viele Bot-Codes', { 'Retry-After': seconds(wait) });
+    }
+    const r: PiscordSetOutcome = await control.set(body.enabled, code as string | undefined);
+    if (r.code === 'ok') {
+      log(
+        'api',
+        `${device}: Piscord ${r.result === 'disabled' ? 'ausgeschaltet' : r.result === 'redeemed' ? 'mit neuem Bot-Code eingeschaltet' : 'eingeschaltet'}`,
+      );
+      return send(res, 200, { result: r.result, piscordLink: r.state });
+    }
+    if (r.code === 'busy') throw new HttpError(409, 'busy', 'Eine Änderung an Piscord läuft schon');
+    if (r.code === 'unavailable') throw new HttpError(409, 'piscord_unavailable', 'Keine Piscord-Adresse auf dem Host');
+    if (r.code === 'code_invalid') {
+      throw new HttpError(
+        400,
+        'bot_code_invalid',
+        'Piscord hat den Bot-Code abgelehnt (ungültig, abgelaufen oder schon benutzt); erzeuge in Piscord unter Bots einen neuen',
+      );
+    }
+    if (r.code === 'unreachable') {
+      throw new HttpError(504, 'piscord_unreachable', 'Piscord ist nicht erreichbar; nichts geändert');
+    }
+    throw new HttpError(502, 'piscord_refused', `Piscord hat die Anmeldung abgelehnt (${r.error}); nichts geändert`);
   }
 
   /** Ein geteilter Karteneintrag in der Form der API, aus der Sicht `a` (RCP-0054) */

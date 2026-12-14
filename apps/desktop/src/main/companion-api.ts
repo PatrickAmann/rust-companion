@@ -430,7 +430,45 @@ export interface CompanionSetup {
     main: number | null;
   };
   piscord: boolean;
+  /** RCP-0059: Piscord am Server (Schalter, Identität, Stand); fehlt bei älteren Servern */
+  piscordLink?: CompanionPiscordLink;
+  /** RCP-0059: Automatik des aktiven Servers; fehlt bei älteren Servern */
+  autoServer?: CompanionAutoServer;
 }
+
+/** Stand der Verbindung des Servers zu Piscord (RCP-0059); ohne Adresse, Code und Schlüssel */
+export interface CompanionPiscordLink {
+  /** auf dem Host ist eine Piscord-Adresse gesetzt */
+  available: boolean;
+  enabled: boolean;
+  /** der Bot hat eine Identität (bei Piscord registriert) */
+  identity: boolean;
+  status: (typeof PISCORD_STATUS)[number];
+  error: (typeof PISCORD_ERRORS)[number] | null;
+  since: number | null;
+  redeeming: boolean;
+}
+
+/** Automatik des aktiven Servers (RCP-0059) */
+export interface CompanionAutoServer {
+  enabled: boolean;
+  hint: { code: (typeof AUTO_HINTS)[number]; server: string; at: number } | null;
+  last: { at: number; server: { id: number; name: string } } | null;
+}
+
+export const PISCORD_STATUS = [
+  'unavailable',
+  'off',
+  'connecting',
+  'connected',
+  'reconnecting',
+  'needs_code',
+  'failed',
+] as const;
+export const PISCORD_ERRORS = ['code_invalid', 'bot_removed', 'banned', 'rejected', 'protocol', 'internal'] as const;
+export const AUTO_HINTS = ['unknown_server', 'not_linked', 'expired'] as const;
+/** Form eines Bot-Codes aus Piscord; ein anderer geht nicht hinaus (wie `BOT_CODE_RE` des Servers) */
+export const BOT_CODE_RE = /^[A-Za-z0-9_-]{8,128}$/;
 
 /** Höchstzahl der Accounts und Server, die die App aus `GET /api/v1/setup` annimmt */
 export const SETUP_MAX = 500;
@@ -445,6 +483,16 @@ export interface CompanionSetupApi {
   setupUnlink(id: number): Promise<{ unregistered: boolean }>;
   setupMain(id: number): Promise<CompanionSetupAccount>;
   setupServer(id: number): Promise<{ id: number; name: string }>;
+  /**
+   * RCP-0059: Piscord am Server an/aus; `code` (nur mit `enabled`) ist ein Bot-Code aus Piscord, ein Geheimnis: er
+   * geht nur in diesem Rumpf hinaus, die Antwort enthält ihn nie
+   */
+  setupPiscord(
+    enabled: boolean,
+    code?: string,
+  ): Promise<{ result: 'enabled' | 'disabled' | 'redeemed'; link: CompanionPiscordLink }>;
+  /** RCP-0059: Automatik des aktiven Servers an/aus */
+  setupAuto(enabled: boolean): Promise<CompanionAutoServer>;
 }
 
 /** Wege ohne Token: gibt es die Anmeldung per Steam, Token einlösen (RCP-0052) */
@@ -836,6 +884,39 @@ export function parseSetup(v: unknown): CompanionSetup {
       main: c.main === null ? null : id(c.main),
     },
     piscord: bool(o.piscord),
+    // RCP-0059: nur, wenn der Server die Felder kennt
+    ...(o.piscordLink !== undefined && { piscordLink: parsePiscordLink(o.piscordLink) }),
+    ...(o.autoServer !== undefined && { autoServer: parseAutoServer(o.autoServer) }),
+  };
+}
+
+export function parsePiscordLink(v: unknown): CompanionPiscordLink {
+  const o = obj(v);
+  return {
+    available: bool(o.available),
+    enabled: bool(o.enabled),
+    identity: bool(o.identity),
+    status: oneOf(o.status, PISCORD_STATUS),
+    error: o.error === null ? null : oneOf(o.error, PISCORD_ERRORS),
+    since: timeOrNull(o.since),
+    redeeming: bool(o.redeeming),
+  };
+}
+
+export function parseAutoServer(v: unknown): CompanionAutoServer {
+  const o = obj(v);
+  const hint = o.hint === null ? null : obj(o.hint);
+  const last = o.last === null ? null : obj(o.last);
+  const server = last ? obj(last.server) : null;
+  return {
+    enabled: bool(o.enabled),
+    hint: hint
+      ? { code: oneOf(hint.code, AUTO_HINTS), server: str(hint.server, NAME_MAX, true), at: time(hint.at) }
+      : null,
+    last:
+      last && server
+        ? { at: time(last.at), server: { id: id(server.id), name: str(server.name, NAME_MAX, true) } }
+        : null,
   };
 }
 
@@ -1194,6 +1275,20 @@ export function companionApi(
       const srv = obj(o.server);
       if (o.result !== 'active') return invalid();
       return { id: id(srv.id), name: str(srv.name, NAME_MAX, true) };
+    },
+    async setupPiscord(enabled, code) {
+      if (typeof enabled !== 'boolean') return invalid();
+      // nur genau die Form eines Bot-Codes geht hinaus, nur in diesem Rumpf (nie in der Adresse), nur mit „an“
+      if (code !== undefined && (!enabled || typeof code !== 'string' || !BOT_CODE_RE.test(code))) return invalid();
+      const o = obj(await call('PUT', '/api/v1/setup/piscord', code === undefined ? { enabled } : { enabled, code }));
+      const result = oneOf(o.result, ['enabled', 'disabled', 'redeemed'] as const);
+      return { result, link: parsePiscordLink(o.piscordLink) };
+    },
+    async setupAuto(enabled) {
+      if (typeof enabled !== 'boolean') return invalid();
+      const o = obj(await call('PUT', '/api/v1/setup/auto', { enabled }));
+      if (o.result !== 'auto') return invalid();
+      return parseAutoServer(o.autoServer);
     },
     async revokeDevice(deviceId) {
       if (!Number.isInteger(deviceId) || deviceId < 1) return invalid();

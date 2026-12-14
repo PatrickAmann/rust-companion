@@ -86,7 +86,10 @@ export interface BridgeDeps {
   companion?: Pick<DesktopCompanion, 'state' | 'set' | 'remove' | 'check'> &
     Partial<Pick<DesktopCompanion, 'login' | 'joinCode' | 'cancelLogin' | 'logout' | 'revokeDevice'>>;
   /** „Server einrichten“ am Companion-Server (RCP-0057); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
-  serverSetup?: Pick<DesktopServerSetup, 'state' | 'link' | 'unlink' | 'setMain' | 'setServer'>;
+  serverSetup?: Pick<
+    DesktopServerSetup,
+    'state' | 'link' | 'unlink' | 'setMain' | 'setServer' | 'setPiscord' | 'setAuto'
+  >;
   /** Öffnet die Token-Seite von Battlemetrics; nimmt bewusst keine Adresse entgegen */
   openBmTokens?: () => boolean;
   /** Eigener Steam-Web-API-Schlüssel (RCP-0047); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
@@ -610,6 +613,19 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
     ipc.handle(
       CHANNELS.serverSetupServer,
       main((id) => (isId(id) ? setup.setServer(id) : BAD_INPUT)),
+    );
+    // RCP-0059: der Bot-Code ist ein Geheimnis; er geht nur hinein, keine Antwort enthält ihn
+    ipc.handle(
+      CHANNELS.serverSetupPiscord,
+      main((enabled, code) =>
+        typeof enabled === 'boolean' && (code === undefined || (typeof code === 'string' && code.length <= 200))
+          ? setup.setPiscord(enabled, code)
+          : BAD_INPUT,
+      ),
+    );
+    ipc.handle(
+      CHANNELS.serverSetupAuto,
+      main((enabled) => (typeof enabled === 'boolean' ? setup.setAuto(enabled) : BAD_INPUT)),
     );
   }
   const steamKey = deps.steamKey;

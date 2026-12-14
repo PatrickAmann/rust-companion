@@ -4,8 +4,8 @@ import path from 'node:path';
 import { UdpA2s } from '@rust-companion/core/a2s.js';
 import { createApp } from '@rust-companion/core/app.js';
 import { BattlemetricsApi } from '@rust-companion/core/battlemetrics/api.js';
-import type { ChatPort } from '@rust-companion/core/chat.js';
 import { createApiServer } from './api.js';
+import { createAutoServer } from './autoserver.js';
 import { ConfigError, loadConfig, type Config } from './config.js';
 import { createLogin } from './login.js';
 import { steamOpenId } from './steam-openid.js';
@@ -18,8 +18,7 @@ import { createUserStore } from './users.js';
 import { openDb } from '@rust-companion/core/db/index.js';
 import { log } from '@rust-companion/core/log.js';
 import { renderMap } from './mapimage.js';
-import { NullChat } from './null-chat.js';
-import { PiscordChat } from './piscord-chat.js';
+import { createPiscordSwitch } from './piscord-switch.js';
 import { createTokenStore } from './tokens.js';
 import { FacepunchAuth, FacepunchPush } from '@rust-companion/core/rustplus/facepunch.js';
 import { FacepunchRelay } from '@rust-companion/core/rustplus/relay.js';
@@ -59,16 +58,21 @@ try {
 }
 
 const db = openDb(path.join(config.dataDir, 'rust-companion.sqlite'));
-/** Ohne `RC_PISCORD_URL` läuft der Server ohne Chat (RCP-0051): leerer Chat, nur Kopplungen, Battlemetrics und API */
+/**
+ * Piscord (RCP-0059): zur Laufzeit an- und abschaltbar (Schalter in `rust_state`, Bot-Code aus der App). Ohne
+ * `RC_PISCORD_URL` nie verfügbar: dann läuft der Server ohne Chat (RCP-0051), nur Kopplungen, Battlemetrics und API.
+ */
+const piscord = createPiscordSwitch({
+  url: config.piscordUrl,
+  keyFile: path.join(config.dataDir, 'bot.key'),
+  envCode: config.botCode,
+  db,
+  log,
+});
+const chat = piscord.chat;
+/** Piscord gibt es auf diesem Host (Adresse gesetzt); ob es gerade läuft, sagt `piscord.control.active()` */
 const withChat = config.piscordUrl !== undefined;
-const chat: ChatPort = config.piscordUrl
-  ? new PiscordChat({
-      url: config.piscordUrl,
-      keyFile: path.join(config.dataDir, 'bot.key'),
-      botCode: config.botCode,
-      log,
-    })
-  : new NullChat();
+const chatActive = () => piscord.control.active();
 /** Teams (RCP-0052) für die Sichtbarkeit der Trackerliste; erst nach `createApp` angelegt (braucht `app.team`) */
 let teams: Teams | undefined;
 /** Gültige eigene Meldung eines nicht gesperrten Nutzers (Nacharbeit RCP-0053) */
@@ -86,8 +90,9 @@ const app = createApp({
   a2s: new UdpA2s(),
   renderMap,
   version,
-  // ohne Piscord: kein Modul sendet oder fasst gemerkte Nachrichten an (gemerkte Zuordnungen bleiben)
-  withoutChat: !withChat,
+  // ohne Piscord (oder ausgeschaltet, RCP-0059): kein Modul sendet oder fasst gemerkte Nachrichten an (gemerkte
+  // Zuordnungen bleiben)
+  withoutChat: () => !chatActive(),
   // RCP-0053: Einträge der Teammitglieder (nur mit Anmeldung per Steam gibt es Teams)
   teammates: (userId, relayId, o) =>
     (teams?.teammates(userId, relayId, o) ?? []).flatMap((m) =>
@@ -116,27 +121,40 @@ const bmTick = () => {
 const bmTimer = config.bmToken ? setInterval(bmTick, BM_TICK_INTERVAL_MS) : undefined;
 
 const infoTick = () => app.infoTick().catch((e: unknown) => log('info', `Aktualisierung fehlgeschlagen: ${String(e)}`));
-// Karten, Team, Events, Geräte, Kartenbild und Spielzeit haben ohne Chat keinen Empfänger: ohne Piscord keine Takte
-const infoTimer = withChat ? setInterval(() => void infoTick(), INFO_INTERVAL_MS) : undefined;
+/**
+ * Karten, Team, Events, Geräte, Kartenbild und Spielzeit haben ohne Chat keinen Empfänger: ohne Piscord-Adresse keine
+ * Takte; mit Adresse laufen sie nur, solange Piscord eingeschaltet und nicht gescheitert ist (RCP-0059)
+ */
+const chatTimer = (tick: () => unknown, ms: number) =>
+  withChat
+    ? setInterval(() => {
+        if (chatActive()) void tick();
+      }, ms)
+    : undefined;
+const infoTimer = chatTimer(infoTick, INFO_INTERVAL_MS);
 
 const teamTick = () => app.teamTick().catch((e: unknown) => log('team', `Aktualisierung fehlgeschlagen: ${String(e)}`));
 // RCP-0052: mit Anmeldung per Steam liest der Bot das Team seines Haupt-Accounts auch ohne Piscord (Bot als
 // Teilnehmer); ohne Chat sendet das Modul nichts (`withoutChat`)
 const teamFeed = withChat || config.login !== undefined;
-const teamTimer = teamFeed ? setInterval(() => void teamTick(), TEAM_INTERVAL_MS) : undefined;
+const teamTimer = teamFeed
+  ? setInterval(() => {
+      if (chatActive() || config.login !== undefined) void teamTick();
+    }, TEAM_INTERVAL_MS)
+  : undefined;
 
 const eventsTick = () => app.eventsTick().catch((e: unknown) => log('events', `Abfrage fehlgeschlagen: ${String(e)}`));
-const eventsTimer = withChat ? setInterval(() => void eventsTick(), EVENTS_INTERVAL_MS) : undefined;
+const eventsTimer = chatTimer(eventsTick, EVENTS_INTERVAL_MS);
 
 const devicesTick = () =>
   app.devicesTick().catch((e: unknown) => log('devices', `Aktualisierung fehlgeschlagen: ${String(e)}`));
-const devicesTimer = withChat ? setInterval(() => void devicesTick(), DEVICES_INTERVAL_MS) : undefined;
+const devicesTimer = chatTimer(devicesTick, DEVICES_INTERVAL_MS);
 
 const mapTick = () => app.mapTick().catch((e: unknown) => log('map', `Aktualisierung fehlgeschlagen: ${String(e)}`));
-const mapTimer = withChat ? setInterval(() => void mapTick(), MAP_INTERVAL_MS) : undefined;
+const mapTimer = chatTimer(mapTick, MAP_INTERVAL_MS);
 
 const timeTick = () => app.timeTick().catch((e: unknown) => log('time', `Abfrage fehlgeschlagen: ${String(e)}`));
-const timeTimer = withChat ? setInterval(() => void timeTick(), TIME_INTERVAL_MS) : undefined;
+const timeTimer = chatTimer(timeTick, TIME_INTERVAL_MS);
 
 /**
  * Schlüssel der geteilten Türcodes (RCP-0055): `codes.key` im Datenordner oder `RC_API_CODE_KEY_FILE`. Fehlt er bei
@@ -218,6 +236,8 @@ if (config.operators) {
   const changed = config.operators.filter((id) => users.setOperator(id, true) === 'changed').length;
   if (changed > 0) log('api', `${changed} Nutzer als Betreiber gesetzt (RC_API_OPERATORS)`);
 }
+/** RCP-0059: der aktive Server folgt den Team-Meldungen des Haupt-Accounts (nur mit Anmeldung per Steam) */
+const autoServer = config.apiListen && config.login ? createAutoServer({ db, setup: app.setup, log }) : undefined;
 const api = config.apiListen
   ? createApiServer({
       tracker: app.tracker,
@@ -226,6 +246,9 @@ const api = config.apiListen
       tokens: withAccount?.tokens ?? createTokenStore(db),
       version,
       piscord: withChat,
+      // RCP-0059: Piscord an/aus und Bot-Code aus der App, Automatik des aktiven Servers
+      piscordControl: piscord.control,
+      ...(autoServer && { autoServer }),
       log,
       ...(withAccount && { account: withAccount.account }),
       ...(config.steamKey && { steam: steamLookup(config.steamKey) }),
@@ -243,6 +266,7 @@ async function shutdown(code: number): Promise<never> {
   clearInterval(devicesTimer);
   clearInterval(mapTimer);
   clearInterval(timeTimer);
+  autoServer?.stop();
   try {
     await api?.close();
     await app.stop();
@@ -253,11 +277,31 @@ async function shutdown(code: number): Promise<never> {
   process.exit(code);
 }
 
-chat.onStatus((s) => {
-  if (s === 'failed' && !stopping) {
+/**
+ * Endgültig gescheiterte Piscord-Verbindung (RCP-0059): ohne API endet der Dienst (wie bisher, nichts anderes zu tun),
+ * ebenso, wenn beim Start der Bot-Code aus `RC_BOT_CODE` abgelehnt wurde (Weg über die env-Datei). Mit API läuft er
+ * sonst weiter; der Betreiber sieht den Stand in der App (Einstellungen, Piscord) und kann einen neuen Code eintragen.
+ */
+piscord.control.onFailure((f) => {
+  if (stopping) return;
+  if (!config.apiListen || (f.envCode && f.error === 'code_invalid')) {
     log('app', 'Piscord-Verbindung fehlgeschlagen, beende');
     void shutdown(1);
+    return;
   }
+  log(
+    'app',
+    `Piscord-Verbindung fehlgeschlagen (${f.error}); der Dienst läuft weiter, Einrichtung in der App (Piscord)`,
+  );
+});
+/** Kommt Piscord zur Laufzeit dazu, gleich einmal alle Karten aktualisieren (wie beim Start) */
+let started = false;
+piscord.control.onConnected(() => {
+  if (!started || stopping) return;
+  void infoTick();
+  void teamTick();
+  void devicesTick();
+  void mapTick();
 });
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => {
@@ -267,7 +311,10 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   });
 }
 
-log('app', `rust-companion ${version} startet${withChat ? '' : ' (ohne Piscord)'}`);
+log(
+  'app',
+  `rust-companion ${version} startet${!withChat ? ' (ohne Piscord)' : piscord.control.state().enabled ? '' : ' (Piscord ausgeschaltet)'}`,
+);
 if (api && config.apiListen) {
   const { host, port } = config.apiListen;
   api.listen(host, port).then(
@@ -286,10 +333,12 @@ if (api && config.apiListen) {
 }
 app.start().then(
   () => {
+    if (stopping) return;
+    started = true;
     log('app', 'bereit');
     if (bmTimer) bmTick();
-    if (!withChat) {
-      if (teamFeed) void teamTick();
+    if (!chatActive()) {
+      if (config.login !== undefined) void teamTick();
       return;
     }
     void infoTick();

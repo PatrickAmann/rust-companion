@@ -639,7 +639,7 @@ describe('RCP-0057 D: Piscord', () => {
     await app.tick();
     const dms = chat.sent.filter((m) => m.channelId === 900).map((m) => m.content);
     expect(dms.filter((d) => d.includes('läuft am'))).toEqual([
-      `Deine Rust+-Kopplung (Alice) läuft am ${until} ab. Erneuern geschieht jetzt in der App: ein Betreiber des Companion-Servers koppelt den Account dort neu (Einstellungen, Companion-Server, Server einrichten).`,
+      `Deine Rust+-Kopplung (Alice) läuft am ${until} ab. Erneuern geschieht jetzt in der App: ein Betreiber des Companion-Servers koppelt den Account dort neu (Einstellungen, Companion-Server, Piscord).`,
     ]);
     await app.stop();
   });

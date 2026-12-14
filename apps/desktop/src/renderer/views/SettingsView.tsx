@@ -7,6 +7,8 @@ import type {
   CompanionAccountState,
   CompanionState,
   NotifySettings,
+  ServerSetupAuto,
+  ServerSetupPiscord,
   ServerSetupState,
   UpdateState,
 } from '../../shared/api.js';
@@ -785,11 +787,53 @@ export function Companion(props: { compact?: boolean }) {
   );
 }
 
+/** Stand der Verbindung des Companion-Servers zu Piscord als Text (RCP-0059) */
+function piscordStatusText(l: ServerSetupPiscord): string {
+  switch (l.status) {
+    case 'unavailable':
+      return 'keine Piscord-Adresse auf dem Host';
+    case 'off':
+      return 'aus';
+    case 'connected':
+      return l.since !== null ? `verbunden seit ${duration(Date.now() - l.since)}` : 'verbunden';
+    case 'connecting':
+      return 'verbindet …';
+    case 'reconnecting':
+      return 'Verbindung unterbrochen, verbindet neu …';
+    case 'needs_code':
+      return 'Bot-Code nötig: in Piscord unter Bots einen Bot anlegen und den Code unten eintragen';
+    default:
+      return l.error === 'code_invalid'
+        ? 'Bot-Code abgelehnt (ungültig, abgelaufen oder benutzt): neuen Code eintragen'
+        : l.error === 'bot_removed'
+          ? 'Der Bot wurde in Piscord entfernt: neuen Bot anlegen und dessen Code eintragen'
+          : l.error === 'banned'
+            ? 'Der Bot ist in Piscord gebannt'
+            : l.error === 'protocol'
+              ? 'Piscord spricht eine andere Version (Bot-Paket aktualisieren)'
+              : 'Piscord hat die Anmeldung des Bots abgelehnt';
+  }
+}
+
+/** Hinweis der Automatik (RCP-0059) */
+function autoHintText(h: NonNullable<ServerSetupAuto['hint']>): string {
+  switch (h.code) {
+    case 'not_linked':
+      return `Der Haupt-Account spielt auf „${h.server}“, ist dort aber nicht gekoppelt: im Spiel auf diesem Server „Pair with Server“ wählen, dann folgt der Companion-Server.`;
+    case 'unknown_server':
+      return `Der Haupt-Account spielt auf „${h.server}“; diesen Server kennt der Companion-Server noch nicht: im Spiel „Pair with Server“ wählen.`;
+    default:
+      return `Der Haupt-Account spielt auf „${h.server}“, seine Kopplung ist aber abgelaufen: oben neu koppeln.`;
+  }
+}
+
 /**
- * „Server einrichten“ (RCP-0057): nur für Betreiber des Companion-Servers. Rust+-Accounts am Server koppeln (eigene
- * Anmeldung im Facepunch-Fenster, das Ergebnis geht einmal an den Server), erneuern, entkoppeln, Haupt-Account und
- * aktiven Rust-Server wählen. Die Oberfläche sieht nur Namen, gekürzte SteamIDs und Zeitpunkte; Rücksprung und Code
- * des Fensters bleiben im Hauptprozess. Auch im Assistenten (RCP-0058).
+ * „Piscord“ (RCP-0059; ältere Server ohne Schalter: „Server einrichten“, RCP-0057): nur für Betreiber des
+ * Companion-Servers. Piscord an/aus und Bot-Code; Rust+-Account für die Anzeige (eigene Anmeldung im
+ * Facepunch-Fenster, das Ergebnis geht einmal an den Server), erneuern, entkoppeln, Haupt-Account (nur bei mehreren
+ * Accounts); aktiver Rust-Server automatisch oder von Hand. Die Oberfläche sieht nur Namen, gekürzte SteamIDs und
+ * Zeitpunkte; Rücksprung und Code des Fensters bleiben im Hauptprozess, der Bot-Code geht nur hinein. Auch im
+ * Assistenten (RCP-0058).
  */
 export function ServerSetup() {
   const [state, setState] = useState<ServerSetupState>();
@@ -798,6 +842,8 @@ export function ServerSetup() {
   const [other, setOther] = useState(false);
   const [confirm, setConfirm] = useState<number>();
   const [note, setNote] = useState<Notice & { other?: boolean }>();
+  /** Bot-Code: unkontrolliert, der Wert steht nur im Feld und wird nach dem Absenden geleert */
+  const botCode = useRef<HTMLInputElement>(null);
   const load = () => window.rc.serverSetup().then(setState, () => undefined);
   useEffect(() => {
     void load();
@@ -830,19 +876,40 @@ export function ServerSetup() {
         void load();
       });
   };
+  const sendCode = () => {
+    const field = botCode.current;
+    const code = field?.value.trim() ?? '';
+    if (field) field.value = '';
+    if (!code) {
+      setNote({ ok: false, text: 'Bitte einen Bot-Code eintragen.' });
+      return;
+    }
+    act(() => window.rc.serverSetupPiscord(true, code));
+  };
   const linking = state.busy !== null;
   const conn = state.connection;
   const soon = state.accounts.filter((a) => a.expiresSoon);
+  const link = state.piscordLink;
+  /** RCP-0059: der Server kennt den Schalter; sonst wie RCP-0057 */
+  const withPiscord = state.role === 'operator' && link !== null;
+  // RCP-0059: der Haupt-Account erscheint nur, wenn mehr als ein Account gekoppelt ist
+  const showMain = !withPiscord || state.accounts.length > 1;
+  const auto = state.autoServer;
   return (
-    <div className="panel" data-testid="server-setup" data-role={state.role}>
-      <h2>Server einrichten</h2>
+    <div
+      className="panel"
+      data-testid="server-setup"
+      data-role={state.role}
+      data-piscord={state.role !== 'operator' ? undefined : withPiscord ? 'yes' : 'old'}
+    >
+      <h2>{state.role === 'operator' && !withPiscord ? 'Server einrichten' : 'Piscord'}</h2>
       {state.role === 'unknown' ? (
         <SkelLines rows={2} />
       ) : state.role === 'notOperator' ? (
         <div className="m" data-testid="server-setup-not-operator">
-          Diesen Companion-Server richtet ein Betreiber ein (Rust+-Accounts koppeln, aktiven Rust-Server wählen). Du
-          nutzt ihn mit deinem eigenen Gerät; den aktiven Rust-Server siehst du oben, sobald du mit dem Bot des Servers
-          im Team bist.
+          Die Anbindung dieses Companion-Servers an Piscord richtet ein Betreiber ein (Bot-Code, Rust+-Account für die
+          Anzeige). Du nutzt den Server mit deinem eigenen Gerät; den aktiven Rust-Server siehst du oben, sobald du mit
+          dem Bot des Servers im Team bist.
         </div>
       ) : state.role === 'unsupported' ? (
         <div className="m" data-testid="server-setup-unsupported">
@@ -854,6 +921,84 @@ export function ServerSetup() {
           {state.problem ? (
             <div className="m warn" role="status" data-testid="server-setup-problem">
               {state.problem}
+            </div>
+          ) : null}
+          {withPiscord && link ? (
+            <div data-testid="piscord-link" data-status={link.status}>
+              <div className="sw">
+                <div>
+                  Mit Piscord verbinden
+                  <div className="m">
+                    Aus: der Companion-Server ist nicht mit Piscord verbunden; App, Tracker und Team laufen weiter.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  className={`toggle${link.enabled ? ' on' : ''}${state.busy === 'piscord' ? ' busy' : ''}`}
+                  aria-checked={link.enabled}
+                  aria-label="Mit Piscord verbinden"
+                  data-testid="piscord-toggle"
+                  disabled={!link.available || busy || linking}
+                  onClick={() => act(() => window.rc.serverSetupPiscord(!link.enabled))}
+                />
+              </div>
+              <div className="kv wide">
+                <span>Piscord</span>
+                <span
+                  className={link.status === 'connected' ? 'ok' : link.status === 'off' ? '' : 'warn'}
+                  data-testid="piscord-status"
+                >
+                  {piscordStatusText(link)}
+                </span>
+              </div>
+              {!link.available ? (
+                <div className="m warn" data-testid="piscord-unavailable">
+                  Auf dem Host des Companion-Servers ist keine Piscord-Adresse gesetzt. Die setzt der Betreiber dort
+                  (RC_PISCORD_URL in der env-Datei, danach den Dienst neu starten); erst dann lassen sich Schalter und
+                  Bot-Code bedienen.
+                </div>
+              ) : (
+                <form
+                  className="tform"
+                  data-testid="piscord-code-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    sendCode();
+                  }}
+                >
+                  <input
+                    ref={botCode}
+                    className="input"
+                    type="password"
+                    maxLength={128}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder={link.identity ? 'Neuer Bot-Code (ersetzt die bisherige Identität)' : 'Bot-Code'}
+                    aria-label="Bot-Code"
+                    data-testid="piscord-code"
+                    disabled={busy || linking}
+                  />
+                  <button
+                    type="submit"
+                    className="btn sm pri"
+                    disabled={busy || linking}
+                    data-testid="piscord-code-save"
+                  >
+                    {state.busy === 'piscord' ? 'Löst ein …' : 'Einlösen'}
+                  </button>
+                </form>
+              )}
+              {link.available ? (
+                <div className="m" data-testid="piscord-code-hint">
+                  Den Bot-Code erzeugt ein Admin in Piscord unter Bots; er gilt 24 Stunden und nur einmal. Der
+                  Companion-Server löst ihn ein und merkt sich danach die Identität des Bots; die App speichert den Code
+                  nicht.
+                  {link.identity
+                    ? ' Einen neuen Code brauchst du nur, wenn der Bot in Piscord entfernt wurde oder neu angelegt werden soll.'
+                    : ''}
+                </div>
+              ) : null}
             </div>
           ) : null}
           {soon.map((a) => (
@@ -868,19 +1013,28 @@ export function ServerSetup() {
               </div>
             </div>
           ))}
-          <div className="kv wide">
-            <span>Verbindung zu Rust+</span>
-            <span className={conn?.connected ? 'ok' : 'warn'} data-testid="server-setup-connection">
-              {conn === null
-                ? '—'
-                : conn.connected
-                  ? `verbunden mit ${conn.server ?? '?'}${conn.since !== null ? ` seit ${duration(Date.now() - conn.since)}` : ''}`
-                  : (conn.reason ?? 'nicht verbunden')}
-            </span>
-            <span>Piscord</span>
-            <span>{state.piscord ? 'angebunden' : 'ohne Piscord'}</span>
-          </div>
-          <h2 className="sub2">Gekoppelte Rust+-Accounts</h2>
+          {withPiscord ? null : (
+            <div className="kv wide">
+              <span>Verbindung zu Rust+</span>
+              <span className={conn?.connected ? 'ok' : 'warn'} data-testid="server-setup-connection">
+                {conn === null
+                  ? '—'
+                  : conn.connected
+                    ? `verbunden mit ${conn.server ?? '?'}${conn.since !== null ? ` seit ${duration(Date.now() - conn.since)}` : ''}`
+                    : (conn.reason ?? 'nicht verbunden')}
+              </span>
+              <span>Piscord</span>
+              <span>{state.piscord ? 'angebunden' : 'ohne Piscord'}</span>
+            </div>
+          )}
+          <h2 className="sub2">{withPiscord ? 'Rust+-Account für die Anzeige' : 'Gekoppelte Rust+-Accounts'}</h2>
+          {withPiscord ? (
+            <div className="m" data-testid="server-setup-account-why">
+              Nur für die Anzeige in Piscord nötig: über diesen Account liest der Companion-Server Team, Alarme, Geräte
+              und Karte des aktiven Rust-Servers und zeigt sie in Piscord. Tracker, Team-Meldungen, geteilte Karte und
+              Basen der App brauchen ihn nicht.
+            </div>
+          ) : null}
           {state.accounts.length === 0 ? (
             <div className="k" data-testid="server-setup-no-accounts">
               Noch kein Rust+-Account am Companion-Server gekoppelt.
@@ -891,14 +1045,14 @@ export function ServerSetup() {
                 <div className="line" key={a.id} data-testid="server-setup-account" data-account={a.id}>
                   <div className="grow">
                     <span className="sel">{a.steamName}</span> <span className="k">{a.steamId}</span>{' '}
-                    {a.main ? <span className="badge acc">Haupt-Account</span> : null}{' '}
+                    {a.main && showMain ? <span className="badge acc">Haupt-Account</span> : null}{' '}
                     <span className="badge">{a.via === 'app' ? 'über die App' : 'aus Piscord'}</span>
                     <div className={`m ${a.status === 'expired' || a.expiresSoon ? 'warn' : ''}`}>
                       {a.status === 'expired' ? 'abgelaufen' : `gültig bis ${DATE.format(a.expiresAt)}`} ·{' '}
                       {a.servers === 1 ? '1 Server' : `${a.servers} Server`}
                     </div>
                   </div>
-                  {a.main || a.status === 'expired' ? null : (
+                  {a.main || a.status === 'expired' || !showMain ? null : (
                     <button
                       type="button"
                       className="btn sm"
@@ -939,6 +1093,12 @@ export function ServerSetup() {
               ))}
             </div>
           )}
+          {withPiscord && showMain ? (
+            <div className="m" data-testid="server-setup-main-hint">
+              Der Haupt-Account bestimmt, über welchen Account der Companion-Server liest und welchem Spieler der aktive
+              Server folgt.
+            </div>
+          ) : null}
           {confirm !== undefined ? (
             <div className="m warn" data-testid="server-setup-unlink-hint">
               Entkoppeln löscht am Companion-Server Token und Spieler-Token dieses Accounts und meldet seinen
@@ -998,7 +1158,52 @@ export function ServerSetup() {
               </button>
             </div>
           )}
-          <h2 className="sub2">Rust-Server</h2>
+          <h2 className="sub2">{withPiscord ? 'Aktiver Rust-Server' : 'Rust-Server'}</h2>
+          {withPiscord && auto ? (
+            <div data-testid="server-setup-auto" data-enabled={auto.enabled}>
+              <div className="sw">
+                <div>
+                  Automatisch: folgt dem Haupt-Account
+                  <div className="m">
+                    Spielt der Haupt-Account auf einem anderen gekoppelten Server, wechselt der Companion-Server dorthin
+                    (höchstens einmal je Minute). Aus: es gilt deine Wahl unten.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  className={`toggle${auto.enabled ? ' on' : ''}`}
+                  aria-checked={auto.enabled}
+                  aria-label="Aktiven Server automatisch wählen"
+                  data-testid="server-setup-auto-toggle"
+                  disabled={busy || linking}
+                  onClick={() => act(() => window.rc.serverSetupAuto(!auto.enabled))}
+                />
+              </div>
+              {auto.enabled && auto.hint ? (
+                <div className="m warn" role="status" data-testid="server-setup-auto-hint">
+                  {autoHintText(auto.hint)}
+                </div>
+              ) : null}
+              {auto.last ? (
+                <div className="k" data-testid="server-setup-auto-last">
+                  Zuletzt automatisch gewechselt: {auto.last.server}, {STAMP.format(auto.last.at)}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {withPiscord ? (
+            <div className="kv wide">
+              <span>Verbindung zu Rust+</span>
+              <span className={conn?.connected ? 'ok' : 'warn'} data-testid="server-setup-connection">
+                {conn === null
+                  ? '—'
+                  : conn.connected
+                    ? `verbunden mit ${conn.server ?? '?'}${conn.since !== null ? ` seit ${duration(Date.now() - conn.since)}` : ''}`
+                    : (conn.reason ?? 'nicht verbunden')}
+              </span>
+            </div>
+          ) : null}
           {state.servers.length === 0 ? (
             <div className="k" data-testid="server-setup-no-servers">
               Noch kein Rust-Server gekoppelt: im Spiel mit einem gekoppelten Account „Pair with Server“ wählen.
@@ -1035,8 +1240,9 @@ export function ServerSetup() {
             </div>
           )}
           <div className="m">
-            Der aktive Rust-Server bestimmt, was Piscord anzeigt und welches Team als das Team des Companion-Servers
-            gilt (das Team seines Haupt-Accounts).
+            {withPiscord
+              ? 'Der aktive Rust-Server bestimmt, was Piscord anzeigt und welches Team als das Team des Companion-Servers gilt. „Aktiv setzen“ ist die Wahl von Hand; mit der Automatik gilt sie, bis der Haupt-Account auf einem anderen Server spielt.'
+              : 'Der aktive Rust-Server bestimmt, was Piscord anzeigt und welches Team als das Team des Companion-Servers gilt (das Team seines Haupt-Accounts).'}
           </div>
           {note ? (
             <div className={`m ${note.ok ? 'ok' : 'warn'}`} role="status" data-testid="server-setup-note">

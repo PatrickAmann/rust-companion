@@ -73,8 +73,9 @@ export interface AppOptions {
    * Betrieb ohne Chat (RCP-0051, Server ohne Piscord): `channelFor` liefert nie einen Kanal, also sendet, bearbeitet
    * und löscht kein Modul Nachrichten in Kanälen und keines fasst gemerkte Nachrichten an; gemerkte Kanalzuordnungen
    * bleiben stehen. Erinnerungen vor dem Ablauf einer Kopplung gelten nicht als zugestellt. Standard: aus.
+   * RCP-0059: auch als Funktion, die bei jedem Gebrauch gefragt wird (Piscord zur Laufzeit an- und abschaltbar).
    */
-  withoutChat?: boolean;
+  withoutChat?: boolean | (() => boolean);
   /**
    * Teilnehmer, mit denen ein Nutzer des Companion-Servers auf einem Rust-Server gerade in einer Team-Beziehung steht
    * (RCP-0052/0053, `Teams.teammates` des Bots; nur solche mit eigenem Nutzer). Ohne: niemand (jeder sieht nur seine
@@ -271,9 +272,9 @@ type Account = typeof accounts.$inferSelect;
 
 const HELP_COMMAND = /^!rust(?:\s+(?:help|hilfe))?\s*$/i;
 const STATUS_COMMAND = /^!rust status(?!\S)/i;
-/** RCP-0057: Antwort auf `!rust link`, `!rust unlink`, `!rust server use`, `!rust main` und auf Codes per DM */
+/** RCP-0057 (Ort in der App seit RCP-0059 „Piscord“): Antwort auf `!rust link`, `!rust unlink`, `!rust server use`, `!rust main` und auf Codes per DM */
 export const SETUP_IN_APP =
-  'Rust+-Accounts koppeln, entkoppeln, den aktiven Server und den Haupt-Account wählen geschieht jetzt in der App durch einen Betreiber des Companion-Servers (Einstellungen, Companion-Server, Server einrichten); Piscord zeigt sie nur an.';
+  'Rust+-Accounts koppeln, entkoppeln, den aktiven Server und den Haupt-Account wählen geschieht jetzt in der App durch einen Betreiber des Companion-Servers (Einstellungen, Companion-Server, Piscord); der aktive Server folgt dem Haupt-Account auch von selbst. Piscord zeigt sie nur an.';
 const LINK_COMMAND = /^!rust link(?!\S)/i;
 const UNLINK_COMMAND = /^!rust unlink(?!\S)/i;
 const ACCOUNTS_COMMAND = /^!rust accounts(?!\S)/i;
@@ -321,6 +322,9 @@ export function createApp(opts: AppOptions): App {
   const { chat, db, auth, push, relay, version } = opts;
   const now = opts.now ?? Date.now;
   const log = createLog(opts.log ?? ((line: string) => process.stdout.write(`${line}\n`)), now);
+  /** RCP-0059: ohne Chat, fest oder zur Laufzeit umschaltbar */
+  const withoutChat = (): boolean =>
+    typeof opts.withoutChat === 'function' ? opts.withoutChat() : opts.withoutChat === true;
 
   const servers = createServerLink({
     db,
@@ -967,7 +971,7 @@ export function createApp(opts: AppOptions): App {
   }
 
   function channelFor(role: ChannelRole): number | undefined {
-    if (opts.withoutChat) return undefined;
+    if (withoutChat()) return undefined;
     const row = db.select().from(channelRoles).where(eq(channelRoles.role, role)).get();
     const channels = chat.channels();
     if (row && (!welcomed || channels.some((c) => c.id === row.channelId))) return row.channelId;
@@ -1195,12 +1199,12 @@ export function createApp(opts: AppOptions): App {
             ).catch(failed('Ablauf-DM')),
           );
         }
-      } else if (member && account.expiresAt - t <= REMINDER_MS && !account.reminded && !opts.withoutChat) {
+      } else if (member && account.expiresAt - t <= REMINDER_MS && !account.reminded && !withoutChat()) {
         messages.push(async () => {
           try {
             await sendDm(
               account.fingerprint,
-              `Deine Rust+-Kopplung (${account.steamName}) läuft am ${formatDate(account.expiresAt)} ab. Erneuern geschieht jetzt in der App: ein Betreiber des Companion-Servers koppelt den Account dort neu (Einstellungen, Companion-Server, Server einrichten).`,
+              `Deine Rust+-Kopplung (${account.steamName}) läuft am ${formatDate(account.expiresAt)} ab. Erneuern geschieht jetzt in der App: ein Betreiber des Companion-Servers koppelt den Account dort neu (Einstellungen, Companion-Server, Piscord).`,
             );
             db.update(accounts).set({ reminded: true }).where(same).run();
           } catch (e) {

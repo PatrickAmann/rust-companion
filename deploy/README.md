@@ -94,7 +94,9 @@ Then, for each Piscord instance `<instance>`:
    journalctl -u rust-companion@<instance> -f
    ```
 
-   Expected: `piscord: connected`. Write `!rust status` in a channel the bot can see; it answers with version, uptime and connection state. After the first successful start, delete `RC_BOT_CODE` from the env file (no restart needed). An invalid bot code ends the service with exit code 1 (message in the journal); systemd retries every 5 s until a valid code is in the env file (create a new one with `bot add`).
+   Expected: `piscord: connected`. Write `!rust status` in a channel the bot can see; it answers with version, uptime and connection state. After the first successful start, delete `RC_BOT_CODE` from the env file (no restart needed). An invalid bot code from the env file ends the service with exit code 1 (message in the journal); systemd retries every 5 s until a valid code is in the env file (create a new one with `bot add`).
+
+   With the companion server API (`RC_API_LISTEN`, see below) you can skip `RC_BOT_CODE`: an operator enters the bot code in the desktop app instead (settings "Companion-Server", section "Piscord", since RCP-0059), and turns the Piscord connection on and off there. See [Piscord from the app](#piscord-from-the-app-since-rcp-0059).
 
 ## Update
 
@@ -106,7 +108,7 @@ Run the installer again (`install.sh` or `install.sh --version <x.y.z>`). It rep
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `RC_PISCORD_URL`       | WebSocket URL of the Piscord instance; without it the service runs without chat (needs the API)                                                                          |
 | `RC_DATA_DIR`          | data directory with `bot.key` and `rust-companion.sqlite` (required)                                                                                                     |
-| `RC_BOT_CODE`          | bot code for the first start only                                                                                                                                        |
+| `RC_BOT_CODE`          | bot code for the first start only (with the API an operator can enter it in the app instead, RCP-0059)                                                                   |
 | `RC_BM_TOKEN`          | Battlemetrics API token; enables the Battlemetrics module (optional)                                                                                                     |
 | `RC_API_LISTEN`        | `<host>:<port>` for the companion server API, e.g. `127.0.0.1:8787` (optional, default: no listen)                                                                       |
 | `RC_API_PUBLIC_URL`    | public address of the API behind the reverse proxy, e.g. `https://companion.example.org` (only with `RC_API_LISTEN`; with `RC_API_JOIN_CODE` enables sign-in with Steam) |
@@ -126,7 +128,7 @@ Installer variables (mainly for tests): `RC_INSTALL_ROOT` (prefix for all target
 
 Back up and protect these files (directory mode `0700`):
 
-- `<RC_DATA_DIR>/bot.key`: the bot's identity in Piscord. Losing it means creating the bot anew.
+- `<RC_DATA_DIR>/bot.key`: the bot's identity in Piscord. Losing it means creating the bot anew (a new bot code, from the env file or from the app). A bot code entered in the app creates a new identity and replaces this file once Piscord accepts the code; a temporary `bot.key.new` exists only while the code is redeemed. The Piscord on/off switch is stored in the database (`rust_state`).
 - `<RC_DATA_DIR>/rust-companion.sqlite`: contains the Rust+ tokens and push credentials of linked accounts and the server player tokens. Stop the service before copying the file, or use `sqlite3 <file> ".backup <target>"` while it runs.
 - `/etc/rust-companion/<instance>.env`: contains the bot code until it is removed, and the join code (`RC_API_JOIN_CODE`).
 - `<RC_DATA_DIR>/team.key` (only with sign-in with Steam, or the file in `RC_API_TEAM_KEY_FILE`): key for the hashed team reports. Losing it makes all stored team reports useless until the apps report again (within 15 minutes). By default it lies next to the database: the hashing only protects the SteamIDs of other team members if the database leaks **alone** (e.g. a copied backup of `rust-companion.sqlite`); whoever gets the whole data directory can test known SteamIDs against it. To keep the key apart, put it elsewhere with `RC_API_TEAM_KEY_FILE` (readable for the service user only) and back it up separately.
@@ -134,7 +136,7 @@ Back up and protect these files (directory mode `0700`):
 
 ## Linking Rust+ accounts (since RCP-0057: in the desktop app, by an operator)
 
-Rust+ accounts are linked to the service from the desktop app, by an **operator** (see [Setting up the server from the app](#setting-up-the-server-from-the-app-since-rcp-0057)): settings "Companion-Server", section "Server einrichten". The operator signs in with Facepunch in a separate window of the app; the app passes the one-time login code to the service once (in the body of a request, never in an address) and stores nothing. The service redeems it, registers push, reads the history and takes over servers and devices, as `!rust link` did before. A link is valid for 14 days. `!rust accounts` still lists links in Piscord.
+Rust+ accounts are linked to the service from the desktop app, by an **operator** (see [Setting up the server from the app](#setting-up-the-server-from-the-app-since-rcp-0057)): settings "Companion-Server", section "Piscord" ("Server einrichten" with services older than RCP-0059), "Rust+-Account für die Anzeige". The account is only needed for what Piscord displays (team, alarms, devices, map of the active server). The operator signs in with Facepunch in a separate window of the app; the app passes the one-time login code to the service once (in the body of a request, never in an address) and stores nothing. The service redeems it, registers push, reads the history and takes over servers and devices, as `!rust link` did before. A link is valid for 14 days. `!rust accounts` still lists links in Piscord.
 
 `!rust link`, `!rust unlink`, `!rust server use` and `!rust main` (and a login code sent by DM) now answer with a fixed sentence pointing to the app and change nothing. Links made earlier with `!rust link` stay valid and appear in the app; their members still get the reminder DM 3 days before expiry and the "expired" DM, which now say that an operator renews the link in the app. Links made in the app get no DMs; the operator's app shows a notice 7 days before expiry and offers to renew. Tokens and push credentials are stored in `rust-companion.sqlite` (back it up like `bot.key`).
 
@@ -149,7 +151,7 @@ The bot never changes anything in the game: it sends no `setEntityValue` and no 
 - The device cards in the `geraete` channel are display only, without buttons (cards from older versions lose their buttons at the next update of the card). `!rust geraete` still lists the devices; `!rust geraet <n> name …` and `!rust geraet <n> entfernen`, and a click on a button of an old card, answer with a fixed sentence and change nothing.
 - The team chat bridge only goes from the game to the `team` channel. Messages written in the `team` channel no longer go into the game and get no answer.
 - The bot no longer answers `!time` in the in-game team chat; `!time` in Piscord (channel and DM) still works. In the game the desktop app answers `!time` and `!timer` (setting "Befehle im Teamchat beantworten", on by default), as long as the app of a team member runs.
-- Since RCP-0057 linking accounts, choosing the active server and the main account happen in the desktop app by an operator; Piscord keeps `!rust accounts`, `!rust server`, `!rust status` (display), `!rust setup` (channel assignment) and the test alarm.
+- Since RCP-0057 linking accounts, choosing the active server and the main account happen in the desktop app by an operator (since RCP-0059 the active server follows the main account by itself); Piscord keeps `!rust accounts`, `!rust server`, `!rust status` (display), `!rust setup` (channel assignment) and the test alarm.
 
 ## Companion server API (optional)
 
@@ -200,7 +202,7 @@ The app reports the wipe key of its confirmed Rust+ connection. A member's store
 
 Endpoints (shapes in `docs/specs/RCP-0055-companion-server-basen-codes.md`): `GET /bases?relay=<id>&wipe=<key>`, `POST /bases`, `PATCH`/`DELETE /bases/<id>`, `POST /bases/<id>/codes`, `GET`/`PATCH`/`DELETE /bases/<id>/codes/<code-id>` (all with `relay` and `wipe`), `DELETE /me/bases`. The update adds three tables and a column (migration runs at start) and creates `codes.key` on the first start.
 
-Linking Rust+ accounts and choosing the active Rust server happen in the desktop app by an operator (RCP-0057, see below); the Battlemetrics server is assigned automatically by name or from the app. Until an account is linked, `GET /api/v1/info` lists what is missing (`missing`: `rustServer`, `battlemetrics`, `bmServer`).
+Linking Rust+ accounts happens in the desktop app by an operator (RCP-0057, see below); the active Rust server follows the main account (RCP-0059) or is chosen there by hand; the Battlemetrics server is assigned automatically by name or from the app. Until an account is linked, `GET /api/v1/info` lists what is missing (`missing`: `rustServer`, `battlemetrics`, `bmServer`).
 
 ### Setting up the server from the app (since RCP-0057)
 
@@ -219,10 +221,22 @@ Setting up a server **without Piscord** from scratch:
 
 1. Install as described, with `RC_API_LISTEN`, `RC_API_PUBLIC_URL`, `RC_API_JOIN_CODE` and `RC_API_OPERATORS=<your SteamID64>` in the env file, without `RC_PISCORD_URL` (and `RC_BM_TOKEN` if you want Battlemetrics). Set up the reverse proxy.
 2. In the desktop app: settings "Companion-Server", enter the address, "Mit Steam anmelden". As an operator you need no join code.
-3. Section "Server einrichten", "Rust+-Account koppeln": read the notice, open the Facepunch window and sign in with the Steam account the service should use (normally your own; another account, e.g. a second account for the server, only with "Anderen Account koppeln").
-4. In the game, pair that account with your Rust server ("Pair with Server"); the server appears in the list and becomes active (choose another with "Aktiv setzen"). With several linked accounts choose "Als Haupt-Account"; the main account's team counts as the team of the service.
+3. Section "Piscord" ("Server einrichten" before RCP-0059), "Rust+-Account koppeln": read the notice, open the Facepunch window and sign in with the Steam account the service should use (normally your own; another account, e.g. a second account for the server, only with "Anderen Account koppeln").
+4. In the game, pair that account with your Rust server ("Pair with Server"); the server appears in the list and becomes active. Later the active server follows the main account by itself (RCP-0059, below); choose another by hand with "Aktiv setzen". With several linked accounts the app offers "Als Haupt-Account"; the main account's team counts as the team of the service.
 
 The link request carries a one-time Facepunch login code in its body; the service never logs it and answers without it. Limits: one link at a time and 5 links per hour per operator. The service checks that the signed-in Steam account is the operator's own unless the app sends the explicit confirmation. Unlinking deletes the token and player tokens of that account and unregisters its push at Facepunch. Endpoints and shapes: `docs/specs/RCP-0057-companion-server-einrichtung.md`. The update adds a column to `api_users` and `servers` (migration runs at start).
+
+### Piscord from the app (since RCP-0059)
+
+Section "Piscord" in the desktop app (operators only; same rules as above, `403 not_operator` for everyone else):
+
+- **Piscord address stays on the host.** Set `RC_PISCORD_URL` in the env file and restart the service. Without it the section only says so; switch and bot code are disabled.
+- **On/off.** Off: the service disconnects from Piscord without a restart, sends nothing to channels and skips the chat-only tasks (info, team, events, devices, map image, game time); API, tracker, team reports and the Rust+ connection keep running. The switch is stored in the database and survives restarts. An existing installation with `RC_PISCORD_URL` and no stored switch counts as on (as before).
+- **Bot code.** Create a bot in Piscord (Settings -> Bots or `bot add`, valid 24 h, single use) and enter its code once in the app. The service redeems it with a **new identity** (Piscord accepts a code only from an identity it does not know yet) and, once accepted, replaces `bot.key` and reconnects with it. The code goes to the service once in a request body; neither the app nor the service stores or logs it. A rejected code changes nothing and the service keeps running (`400 bot_code_invalid`); at most 5 codes per operator and hour. Remove the old bot member in Piscord yourself if you replaced it.
+- **Failures with the API.** With `RC_API_LISTEN`, a failing Piscord connection (bot removed, banned, no identity yet) no longer stops the service: it keeps running and the app shows the state. Only an invalid `RC_BOT_CODE` from the env file at start still exits with code 1. Without the API every final Piscord failure exits with 1, as before.
+- **Active server follows the main account.** When the app of the member whose SteamID is the main account's reports a different Rust server (team report, needs sign-in with Steam) and the main account is linked there (player token), the service switches to that server, at most once per minute. The app shows a hint when the main account plays on a server it is not paired with. Operators can turn this off ("Automatisch: folgt dem Haupt-Account"); then only the choice by hand counts. A choice by hand also starts the one-minute pause.
+
+Endpoints and shapes: `docs/specs/RCP-0059-piscord-anbindung-ueber-die-app.md` (`GET /api/v1/setup` with `piscordLink` and `autoServer`, `PUT /api/v1/setup/piscord`, `PUT /api/v1/setup/auto`). No migration.
 
 ### Device tokens
 
@@ -295,7 +309,7 @@ with `RC_API_PUBLIC_URL=https://companion.example.org/rc`. A proxy that passes `
 
 ### Running without Piscord
 
-Leave out `RC_PISCORD_URL` and set `RC_API_LISTEN`. The service then has no chat: no channels, no commands, no messages, and it skips everything that only produces chat output (info, team, events, devices, map image and game time). It keeps checking the Rust+ links, keeps the relay connection of the active server and polls Battlemetrics. It never sends, edits or deletes chat messages and leaves the stored channel assignments and message references untouched, so the cards in Piscord continue where they were when Piscord is configured again (link-expiry reminders are not marked as sent while running without Piscord). `RC_BOT_CODE` and `bot.key` are not needed. Accounts and the Battlemetrics server mapping that were set up while the service was connected to Piscord stay in the database and keep working.
+Leave out `RC_PISCORD_URL` and set `RC_API_LISTEN` (or keep the address and switch Piscord off in the app, RCP-0059). The service then has no chat: no channels, no commands, no messages, and it skips everything that only produces chat output (info, team, events, devices, map image and game time). It keeps checking the Rust+ links, keeps the relay connection of the active server and polls Battlemetrics. It never sends, edits or deletes chat messages and leaves the stored channel assignments and message references untouched, so the cards in Piscord continue where they were when Piscord is configured again (link-expiry reminders are not marked as sent while running without Piscord). `RC_BOT_CODE` and `bot.key` are not needed. Accounts and the Battlemetrics server mapping that were set up while the service was connected to Piscord stay in the database and keep working.
 
 ### Sign-in with Steam (optional)
 

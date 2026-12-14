@@ -533,6 +533,13 @@ export interface DesktopApi {
   serverSetupMain(id: number): Promise<ActionResult>;
   /** RCP-0057: setzt den aktiven Rust-Server am Companion-Server */
   serverSetupServer(id: number): Promise<ActionResult>;
+  /**
+   * RCP-0059: Piscord am Companion-Server an/aus; `code` (nur mit `enabled`): Bot-Code aus Piscord, ein Geheimnis, geht
+   * einmal an den Server und kommt nie zurück. Nur im Hauptfenster.
+   */
+  serverSetupPiscord(enabled: boolean, code?: string): Promise<ActionResult>;
+  /** RCP-0059: Automatik des aktiven Servers am Companion-Server an/aus. Nur im Hauptfenster. */
+  serverSetupAuto(enabled: boolean): Promise<ActionResult>;
   /** Verlauf eines getrackten Spielers (BM-Spieler-ID); `null`: nicht getrackt oder Modul aus */
   trackerHistory(playerId: string): Promise<TrackerHistory | null>;
   /** Prüft den Battlemetrics-Token und hinterlegt ihn; er kommt nie zurück an die Oberfläche */
@@ -719,6 +726,8 @@ export const CHANNELS = {
   serverSetupUnlink: 'rc:server-setup-unlink',
   serverSetupMain: 'rc:server-setup-main',
   serverSetupServer: 'rc:server-setup-server',
+  serverSetupPiscord: 'rc:server-setup-piscord',
+  serverSetupAuto: 'rc:server-setup-auto',
   setBmToken: 'rc:bm-token-set',
   removeBmToken: 'rc:bm-token-remove',
   openBmTokens: 'rc:bm-token-open',
@@ -1615,13 +1624,42 @@ export interface ServerSetupState {
   } | null;
   /** Läuft der Companion-Server mit Piscord? */
   piscord: boolean | null;
+  /**
+   * RCP-0059: Piscord am Companion-Server; `null`: unbekannt oder der Server kennt den Schalter nicht (ältere Version,
+   * dann wie RCP-0057 „Server einrichten“)
+   */
+  piscordLink: ServerSetupPiscord | null;
+  /** RCP-0059: Automatik des aktiven Servers; `null`: unbekannt oder ältere Version */
+  autoServer: ServerSetupAuto | null;
   /** letzter erfolgreicher Abruf (eigene Uhr) */
   at: number | null;
-  /** `window`: Facepunch-Fenster offen; `link`: der Server koppelt gerade */
-  busy: 'window' | 'link' | null;
+  /** `window`: Facepunch-Fenster offen; `link`: der Server koppelt gerade; `piscord`: Bot-Code/Schalter (RCP-0059) */
+  busy: 'window' | 'link' | 'piscord' | null;
   problem: string | null;
   /** Gibt es das Facepunch-Fenster in dieser App? (ohne: kein Koppeln) */
   canLink: boolean;
+}
+
+/** Piscord am Companion-Server (RCP-0059); ohne Adresse, Code und Schlüssel */
+export interface ServerSetupPiscord {
+  /** Piscord-Adresse auf dem Host gesetzt (sonst sind Schalter und Code nicht bedienbar) */
+  available: boolean;
+  enabled: boolean;
+  /** der Bot hat eine Identität (Bot-Code früher eingelöst) */
+  identity: boolean;
+  status: 'unavailable' | 'off' | 'connecting' | 'connected' | 'reconnecting' | 'needs_code' | 'failed';
+  error: 'code_invalid' | 'bot_removed' | 'banned' | 'rejected' | 'protocol' | 'internal' | null;
+  since: number | null;
+  redeeming: boolean;
+}
+
+/** Automatik des aktiven Servers (RCP-0059) */
+export interface ServerSetupAuto {
+  enabled: boolean;
+  /** warum die letzte Meldung des Haupt-Accounts nicht zum Wechsel führte */
+  hint: { code: 'unknown_server' | 'not_linked' | 'expired'; server: string; at: number } | null;
+  /** letzter automatischer Wechsel */
+  last: { at: number; server: string } | null;
 }
 
 /** Ergebnis von „Koppeln“; `other`: im Fenster war ein anderer Steam-Account angemeldet (Bestätigung nötig) */

@@ -6,7 +6,8 @@ export const ONBOARDING_PATHS: readonly OnboardingPath[] = ['solo', 'team', 'ope
 
 /**
  * Schritte des Assistenten: `path` Wahl des Wegs, `link` eigene Rust+-Kopplung (RCP-0029), `companion`
- * Companion-Server mit Anmeldung per Steam (RCP-0052), `serverSetup` „Server einrichten“ (RCP-0057), `tokens` eigene
+ * Companion-Server mit Anmeldung per Steam (RCP-0052), `serverSetup` „Piscord“ (RCP-0059, früher „Server einrichten“,
+ * RCP-0057), `tokens` eigene
  * Token für den Tracker (RCP-0041, RCP-0047), `client` „Log des Rust-Clients lesen“ (RCP-0037, RCP-0048), `summary`
  * Zusammenfassung.
  */
@@ -60,7 +61,7 @@ export const ONBOARDING_STEP_LABEL: Record<OnboardingStep, string> = {
   path: 'Nutzungsart',
   link: 'Rust+-Account',
   companion: 'Companion-Server',
-  serverSetup: 'Server einrichten',
+  serverSetup: 'Piscord',
   tokens: 'Tracker',
   client: 'Rust-Client',
   summary: 'Zusammenfassung',

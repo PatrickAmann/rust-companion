@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|adoptTrackerList|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionJoin|companionLogin|companionLogout|copyBaseCode|copySharedCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteMySharedBases|deleteRule|deleteScene|deleteSharedBase|deleteSharedCode|devices|dismissTrackerAdopt|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|onboarding|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revealSharedCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|saveSharedBase|saveSharedCode|searchBmServers|serverSetup|serverSetupLink|serverSetupMain|serverSetupServer|serverSetupUnlink|setAutoServer|setAutomationOptions|setBaseCodeVisibility|setBaseVisibility|setBasesShowTeam|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setOnboarding|setRuleEnabled|setSettings|setSteamKey|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|adoptTrackerList|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionJoin|companionLogin|companionLogout|copyBaseCode|copySharedCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteMySharedBases|deleteRule|deleteScene|deleteSharedBase|deleteSharedCode|devices|dismissTrackerAdopt|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|onboarding|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revealSharedCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|saveSharedBase|saveSharedCode|searchBmServers|serverSetup|serverSetupAuto|serverSetupLink|serverSetupMain|serverSetupPiscord|serverSetupServer|serverSetupUnlink|setAutoServer|setAutomationOptions|setBaseCodeVisibility|setBaseVisibility|setBasesShowTeam|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setOnboarding|setRuleEnabled|setSettings|setSteamKey|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -2220,6 +2220,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
         links: 1,
         allCodes: true,
         sawToken: false,
+        botCodes: 0,
       });
       // aktiven Server wechseln: die App sagt, was das bewirkt
       await click('[data-testid=server-setup-activate]');
@@ -2248,6 +2249,153 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       for (const t of [logText, state]) {
         expect(t).not.toContain('probe-code-0123456789-abcdef');
         expect(t).not.toContain('#code=');
+      }
+    },
+    120_000,
+  );
+
+  // RCP-0059: Abschnitt „Piscord“ am unechten Companion-Server: Schalter, Bot-Code (abgelehnt, eingelöst), Automatik
+  // mit Hinweis, Haupt-Account erst bei zwei Accounts, ohne Piscord-Adresse, älterer Server
+  it.skipIf(!!packagedApp)(
+    '[RCP-0059] Piscord: Schalter, Bot-Code, Automatik, Haupt-Account nur bei mehreren Accounts, ohne Adresse, älterer Server',
+    async () => {
+      const dataDir = tmp();
+      const app = await paired(dataDir);
+      const { cdp } = app;
+      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
+      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const center = (sel: string) =>
+        cdp.eval(
+          `document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ behavior: "instant", block: "center" })`,
+        );
+      const note = (part: string, what: string) =>
+        cdp.waitFor(
+          `document.querySelector("[data-testid=server-setup-note]")?.innerText.includes(${JSON.stringify(part)})`,
+          what,
+        );
+      const WRONG = 'probe-falscher-bot-code-2026';
+      const RIGHT = 'probe-bot-code-2026';
+      await click('nav button[data-view=settings]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion]")', 'Einstellungen');
+      expect(
+        await cdp.eval(
+          'window.rc.setCompanion("https://probe.invalid", "rc_probe-0123456789abcdefghij").then((r) => r.ok)',
+        ),
+      ).toBe(true);
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=server-setup]")?.dataset.piscord === "yes"',
+        'Piscord: Betreiber',
+      );
+      expect(await text('[data-testid=server-setup] h2')).toBe('Piscord');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=server-setup-account]").length === 1', 'Accounts');
+      expect(await text('[data-testid=piscord-status]')).toMatch(/^verbunden seit/);
+      expect(
+        await cdp.eval('document.querySelector("[data-testid=piscord-toggle]").getAttribute("aria-checked")'),
+      ).toBe('true');
+      expect(await text('[data-testid=server-setup-account-why]')).toContain('Nur für die Anzeige in Piscord nötig');
+      // ein Account: kein Haupt-Account in der Oberfläche
+      expect(await count('[data-testid=server-setup-main]')).toBe(0);
+      expect(await text('[data-testid=server-setup-accounts]')).not.toContain('Haupt-Account');
+      expect(await cdp.eval('document.querySelector("[data-testid=server-setup-auto]").dataset.enabled')).toBe('true');
+      expect(await text('[data-testid=server-setup-auto-last]')).toContain('Zuletzt automatisch gewechselt');
+      expect(await text('[data-testid=piscord-code-hint]')).toContain('unter Bots');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=skeleton]").length === 0', 'Einstellungen geladen');
+      await new Promise((r) => setTimeout(r, 300));
+      await center('[data-testid=server-setup]');
+      await cdp.eval('document.querySelector("[data-testid=server-setup]").scrollIntoView({ behavior: "instant" })');
+      await shots(cdp, 'piscord-betreiber');
+
+      // aus und wieder an
+      await click('[data-testid=piscord-toggle]');
+      await note('Piscord ist aus', 'aus');
+      await cdp.waitFor('document.querySelector("[data-testid=piscord-status]")?.innerText === "aus"', 'Stand aus');
+      await click('[data-testid=piscord-toggle]');
+      await note('Piscord ist an', 'an');
+
+      // Bot ohne Identität: Code nötig; falscher Code abgelehnt, richtiger eingelöst, das Feld ist danach leer
+      expect(await cdp.eval('window.rc.probe("companion", "piscordNoIdentity")')).toBe(true);
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=piscord-link]")?.dataset.status === "needs_code"',
+        'Bot-Code nötig',
+      );
+      expect(await text('[data-testid=piscord-status]')).toContain('Bot-Code nötig');
+      await typeInto(cdp, '[data-testid=piscord-code]', WRONG);
+      await click('[data-testid=piscord-code-save]');
+      await note('abgelehnt', 'Code abgelehnt');
+      expect(await cdp.eval('document.querySelector("[data-testid=piscord-code]").value')).toBe('');
+      await center('[data-testid=piscord-link]');
+      await shots(cdp, 'piscord-code-abgelehnt');
+      await typeInto(cdp, '[data-testid=piscord-code]', RIGHT);
+      await click('[data-testid=piscord-code-save]');
+      await note('Bot-Code eingelöst', 'Code eingelöst');
+      expect(await cdp.eval('document.querySelector("[data-testid=piscord-code]").value')).toBe('');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=piscord-link]")?.dataset.status === "connected"',
+        'verbunden',
+      );
+      expect(await cdp.eval('window.rc.probe("state").then((s) => s.companionSetup.botCodes)')).toBe(2);
+
+      // Automatik: Hinweis, wenn der Haupt-Account auf einem Server ohne Kopplung spielt; aus und an
+      expect(await cdp.eval('window.rc.probe("companion", "autoHint")')).toBe(true);
+      await cdp.waitFor('!!document.querySelector("[data-testid=server-setup-auto-hint]")', 'Hinweis der Automatik');
+      expect(await text('[data-testid=server-setup-auto-hint]')).toContain('Pair with Server');
+      await center('[data-testid=server-setup-auto]');
+      await shots(cdp, 'piscord-automatik');
+      await click('[data-testid=server-setup-auto-toggle]');
+      await note('Automatik aus', 'Automatik aus');
+      expect(await cdp.eval('document.querySelector("[data-testid=server-setup-auto]").dataset.enabled')).toBe('false');
+      expect(await count('[data-testid=server-setup-auto-hint]')).toBe(0);
+      await click('[data-testid=server-setup-auto-toggle]');
+      await note('folgt jetzt dem Haupt-Account', 'Automatik an');
+
+      // zweiter Account: jetzt erscheint der Haupt-Account
+      await click('[data-testid=server-setup-link]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=server-setup-intro]")', 'Hinweis vor dem Fenster');
+      await click('[data-testid=server-setup-link-go]');
+      const login = await app.attach('/login');
+      await login.waitFor('!!document.querySelector("#login")', 'Probe-Anmeldeseite');
+      await login.eval('document.querySelector("#login").click()');
+      await cdp.waitFor(
+        'document.querySelectorAll("[data-testid=server-setup-account]").length === 2',
+        'zwei Accounts',
+      );
+      await cdp.waitFor('document.querySelectorAll("[data-testid=server-setup-main]").length === 1', 'Haupt-Account');
+      expect(await text('[data-testid=server-setup-accounts]')).toContain('Haupt-Account');
+      expect(await count('[data-testid=server-setup-main-hint]')).toBe(1);
+      await center('[data-testid=server-setup-accounts]');
+      await shots(cdp, 'piscord-zwei-accounts');
+
+      // ohne Piscord-Adresse auf dem Host: Hinweis, Schalter gesperrt, kein Code-Feld
+      expect(await cdp.eval('window.rc.probe("companion", "piscordUnavailable")')).toBe(true);
+      await cdp.waitFor('!!document.querySelector("[data-testid=piscord-unavailable]")', 'ohne Adresse');
+      expect(await text('[data-testid=piscord-unavailable]')).toContain('RC_PISCORD_URL');
+      expect(await cdp.eval('document.querySelector("[data-testid=piscord-toggle]").disabled')).toBe(true);
+      expect(await count('[data-testid=piscord-code]')).toBe(0);
+      await center('[data-testid=piscord-link]');
+      await shots(cdp, 'piscord-ohne-adresse');
+
+      // älterer Server ohne Schalter: wie RCP-0057 „Server einrichten“
+      expect(await cdp.eval('window.rc.probe("companion", "piscordAvailable")')).toBe(true);
+      expect(await cdp.eval('window.rc.probe("companion", "piscordOld")')).toBe(true);
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=server-setup]")?.dataset.piscord === "old"',
+        'älterer Server',
+      );
+      expect(await text('[data-testid=server-setup] h2')).toBe('Server einrichten');
+      expect(await count('[data-testid=piscord-link]')).toBe(0);
+      await cdp.eval('document.querySelector("[data-testid=server-setup]").scrollIntoView({ behavior: "instant" })');
+      await shots(cdp, 'piscord-alter-server');
+
+      // die Bot-Codes stehen nirgends in der App
+      const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(logText).toContain('companion: Piscord: Bot-Code eingelöst');
+      const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
+      const state = JSON.stringify(db.select().from(rustState).all());
+      db.$client.close();
+      for (const t of [logText, state]) {
+        expect(t).not.toContain(WRONG);
+        expect(t).not.toContain(RIGHT);
       }
     },
     120_000,
@@ -2342,17 +2490,19 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await cdp.eval(`!!document.querySelector("${W}[data-testid=companion-devices]")`)).toBe(false);
       await next();
 
-      // Schritt 3: Server einrichten (Betreiber: Dresh gekoppelt, aktiver Server da)
+      // Schritt 3: Piscord (RCP-0059; Betreiber: Bot verbunden, Dresh gekoppelt, aktiver Server da)
       await cdp.waitFor(
         'document.querySelector("[data-testid=server-setup]")?.dataset.role === "operator"',
-        'Server einrichten: Betreiber',
+        'Piscord: Betreiber',
         40_000,
       );
+      expect(await text('[data-testid=onboarding-step][data-step=serverSetup]')).toContain('Piscord');
+      expect(await text('[data-testid=server-setup] h2')).toBe('Piscord');
       expect(await step()).toBe('serverSetup');
       expect(await text('[data-testid=onboarding-operator-hint]')).toContain('user operator <SteamID>');
       expect(await text('[data-testid=onboarding-operator-hint]')).toContain('RC_API_OPERATORS');
       await cdp.waitFor(
-        'document.querySelector("[data-testid=onboarding-step-status]")?.innerText.startsWith("Erledigt: Betreiber")',
+        'document.querySelector("[data-testid=onboarding-step-status]")?.innerText.startsWith("Erledigt: Piscord verbunden")',
         'eingerichtet',
       );
       await cdp.waitFor('document.querySelectorAll("[data-testid=skeleton]").length === 0', 'geladen');
@@ -2365,7 +2515,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await shots(cdp, 'einrichtung-nicht-betreiber');
       expect(await cdp.eval('window.rc.probe("companion", "operator")')).toBe(true);
       await cdp.waitFor(
-        'document.querySelector("[data-testid=onboarding-step-status]")?.innerText.startsWith("Erledigt: Betreiber")',
+        'document.querySelector("[data-testid=onboarding-step-status]")?.innerText.startsWith("Erledigt: Piscord verbunden")',
         'wieder Betreiber',
         40_000,
       );

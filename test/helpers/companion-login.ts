@@ -7,6 +7,8 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createApiServer, type ApiLimits } from '../../apps/bot/src/api.js';
+import { createAutoServer, type AutoServer } from '../../apps/bot/src/autoserver.js';
+import type { PiscordControl } from '../../apps/bot/src/piscord-switch.js';
 import { createLogin, parsePublicUrl, type LoginLimits } from '../../apps/bot/src/login.js';
 import { createSharedMap, type SharedMap } from '../../apps/bot/src/mapitems.js';
 import { createSharedBases, type SharedBases } from '../../apps/bot/src/sharedbases.js';
@@ -71,6 +73,8 @@ export interface Harness {
   map: SharedMap;
   /** Geteilte Basen und Türcodes (RCP-0055) */
   bases: SharedBases;
+  /** RCP-0059: Automatik des aktiven Servers (nur mit `autoServer`) */
+  auto: AutoServer | undefined;
   close(): Promise<void>;
   /** Anfrage an den Server; `p` ist der Pfad, wie der Server ihn sieht */
   call(
@@ -110,6 +114,10 @@ export async function harness(
     operators?: string[];
     /** RCP-0057: Kern ohne Chat (Server ohne Piscord) */
     withoutChat?: boolean;
+    /** RCP-0059: Schalter für Piscord (`PUT /setup/piscord`) */
+    piscordControl?: PiscordControl;
+    /** RCP-0059: Automatik des aktiven Servers; Zahl = Pause zwischen zwei Wechseln in ms */
+    autoServer?: boolean | number;
   } = {},
 ): Promise<Harness> {
   const dir = o.dir ?? mkdtempSync(path.join(tmpdir(), 'rc-0052-'));
@@ -216,6 +224,15 @@ export async function harness(
     key: o.codeKey === null ? undefined : (o.codeKey ?? randomBytes(32)),
     now,
   });
+  const auto = o.autoServer
+    ? createAutoServer({
+        db,
+        setup: app.setup,
+        log,
+        now,
+        ...(typeof o.autoServer === 'number' && { minMs: o.autoServer }),
+      })
+    : undefined;
   const server = createApiServer({
     tracker: app.tracker,
     tokens,
@@ -227,6 +244,8 @@ export async function harness(
     ...(o.noLogin ? {} : { account: { login, users, teams, map, bases } }),
     ...(o.steamLookup && { steam: o.steamLookup }),
     ...(o.setup && { setup: app.setup }),
+    ...(o.piscordControl && { piscordControl: o.piscordControl }),
+    ...(auto && { autoServer: auto }),
   });
   const port = await server.listen('127.0.0.1', 0);
   const base = `http://127.0.0.1:${port}`;
@@ -267,7 +286,11 @@ export async function harness(
     app,
     map,
     bases,
-    close: () => server.close(),
+    auto,
+    close: () => {
+      auto?.stop();
+      return server.close();
+    },
     call,
   };
 }
