@@ -241,8 +241,16 @@ function level(online: number, observed: number): string {
 const weekLabel = (start: string) => `ab ${start.slice(8, 10)}.${start.slice(5, 7)}.`;
 
 /** Verlauf eines Spielers: Spielzeit je Woche und Raster Wochentag × Uhrzeit */
-function History(props: { playerId: string; stamp: number | null; now: number; onClose: () => void }) {
-  const { playerId, stamp, now } = props;
+function History(props: {
+  playerId: string;
+  stamp: number | null;
+  now: number;
+  onClose: () => void;
+  /** Eintrag der Liste zu diesem Spieler und seine Gruppen (RCP-0066): Zustand als Kopf über dem Verlauf */
+  member?: TrackerMember;
+  groups?: string[];
+}) {
+  const { playerId, stamp, now, member } = props;
   const [data, setData] = useState<TrackerHistory | null>();
   useEffect(() => {
     let live = true;
@@ -267,6 +275,26 @@ function History(props: { playerId: string; stamp: number | null; now: number; o
           Schließen
         </button>
       </h2>
+      {member ? (
+        <div className="histstate" data-testid="history-status">
+          <div className={`big${member.online ? ' on' : ''}`}>
+            {member.online
+              ? member.since !== null
+                ? `online seit ${member.known ? '' : 'mind. '}${duration(now - member.since)}`
+                : 'online'
+              : 'offline'}
+          </div>
+          <div className="k">
+            {[
+              props.groups?.join(', '),
+              member.lastLogin !== null ? `letzter Login ${when(member.lastLogin, now)}` : null,
+              `diese Woche ${hours(member.weekMs)}`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </div>
+        </div>
+      ) : null}
       {data === undefined ? (
         <SkelLines rows={3} />
       ) : data === null ? (
@@ -1060,6 +1088,10 @@ function RemoteTracker(props: {
         reason: players.problem ?? players.reason ?? (players.fetchedAt === null ? 'noch keine Daten' : null),
       }
     : undefined;
+  // RCP-0066: der gewählte Spieler steht mit Zustand und Verlauf neben der Liste
+  const pickedIn = selected ? state.groups.filter((g) => g.members.some((m) => m.id === selected)) : [];
+  const picked = pickedIn[0]?.members.find((m) => m.id === selected);
+  const pickedGroups = pickedIn.map((g) => g.name);
   return (
     <section data-testid="view-tracker" data-source="server">
       {props.head(sub)}
@@ -1098,18 +1130,20 @@ function RemoteTracker(props: {
           </div>
         </div>
       ) : null}
+      {waiting ? null : (
+        <div className="trackadd">
+          <AddPlayer
+            key={`server|${props.prefill?.n ?? 0}`}
+            state={state}
+            now={now}
+            run={run}
+            notify={props.setNotice}
+            prefill={props.prefill?.text}
+          />
+        </div>
+      )}
       <div className="cols2">
         <div className="stack wide">
-          {waiting ? null : (
-            <AddPlayer
-              key={`server|${props.prefill?.n ?? 0}`}
-              state={state}
-              now={now}
-              run={run}
-              notify={props.setNotice}
-              prefill={props.prefill?.text}
-            />
-          )}
           {loaded ? <TeamToggle remote={remote} run={run} /> : null}
           {!loaded ? (
             <div className="panel">
@@ -1147,6 +1181,8 @@ function RemoteTracker(props: {
               />
             ))
           )}
+        </div>
+        <div className="stack wide">
           {selected ? (
             <History
               key={selected}
@@ -1155,10 +1191,10 @@ function RemoteTracker(props: {
               stamp={remote.serverAt}
               now={now}
               onClose={() => props.setSelected(undefined)}
+              member={picked}
+              groups={pickedGroups}
             />
           ) : null}
-        </div>
-        <div className="stack wide">
           <div className="panel" data-testid="tracker-remote">
             <h2 className="withbtn">
               <span>

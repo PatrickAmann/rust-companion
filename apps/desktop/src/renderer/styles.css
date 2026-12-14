@@ -39,6 +39,10 @@
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
 }
+/* Kontrollkästchen und Regler in der Akzentfarbe */
+input {
+  accent-color: var(--fill-accent);
+}
 html,
 body,
 #root {
@@ -3354,4 +3358,20 @@ fieldset.plain {
   left: auto;
   right: 304px;
   bottom: 14px;
+}
+
+/* ---------- Spieler & Tracker (RCP-0066): Suche über die ganze Breite, gewählter Spieler neben der Liste ---------- */
+.trackadd {
+  margin-bottom: 16px;
+}
+.histstate {
+  margin: 2px 0 10px;
+}
+.histstate .big {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.histstate .big.on {
+  color: var(--text-danger);
 }

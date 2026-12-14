@@ -1609,6 +1609,27 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await count('[data-testid=tracked][data-player="900103"] [data-testid=tracked-owner]')).toBe(0);
       expect(await count('[data-testid=tracker-group] b')).toBe(0);
       expect(await text('[data-testid=tracked][data-player="900101"] [data-testid=tracked-week]')).not.toBe('—');
+      // RCP-0066: „Spieler hinzufügen“ steht über beiden Spalten, der gewählte Spieler mit Zustand und Verlauf
+      // rechts neben der Liste
+      {
+        const box = (sel: string) =>
+          cdp.eval<{ x: number; y: number; w: number; h: number }>(
+            `(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`,
+          );
+        const add = await box('[data-testid=add-panel]');
+        const list = await box('[data-testid=tracker-group]');
+        expect(add.y + add.h).toBeLessThanOrEqual(list.y);
+        expect(add.w).toBeGreaterThan(list.w * 1.4);
+        await click('[data-testid=tracked][data-player="900101"] [data-testid=tracked-history]');
+        await cdp.waitFor('!!document.querySelector("[data-testid=history-status]")', 'Zustand über dem Verlauf');
+        expect(await text('[data-testid=history-status]')).toMatch(/online|offline/);
+        expect(await text('[data-testid=history-status]')).toContain('diese Woche');
+        const hist = await box('[data-testid=tracker-history]');
+        expect(hist.x).toBeGreaterThanOrEqual(list.x + list.w);
+        await shots(cdp, 'tracker-spieler-daneben');
+        await cdp.eval('document.querySelector("[data-testid=tracker-history] h2 button").click()');
+        await cdp.waitFor('!document.querySelector("[data-testid=tracker-history]")', 'Verlauf geschlossen');
+      }
       expect(await count('[data-testid=group-rename]')).toBe(2);
       expect(await text('[data-testid=add-steam-note]')).toContain('geht dabei an den Companion-Server');
       expect(await cdp.eval('document.querySelector("[data-testid=tracker-show-team]").checked')).toBe(true);
