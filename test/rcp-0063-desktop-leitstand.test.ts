@@ -29,7 +29,6 @@ describe('RCP-0063 Rahmen „Leitstand“', () => {
     const ids = [...app.matchAll(/\{ id: '([a-z]+)', label:/g)].map((m) => m[1]);
     expect(ids).toEqual([
       'servers',
-      'overview',
       'map',
       'minimap',
       'devices',
@@ -42,18 +41,21 @@ describe('RCP-0063 Rahmen „Leitstand“', () => {
     ]);
   });
 
-  it('[AK A] die Lage-Spalte fehlt in „Server“, „Übersicht“ und „Einstellungen“ und ohne gezeigten Server', () => {
-    expect(app).toContain("new Set(['servers', 'overview', 'settings'])");
+  it('[AK A] die Lage-Spalte fehlt in „Server“ und „Einstellungen“ und ohne gezeigten Server', () => {
+    expect(app).toContain("new Set(['servers', 'settings'])");
     // in der Karte stehen Team, Alarm und Protokoll in deren eigenen Feldern (RCP-0065)
     expect(app).toContain("{shown && view !== 'map' && !NO_LAGE.has(view) ? (");
   });
 
-  it('[AK C] der Rahmen fragt den Hauptprozess selbst nur nach der Übersicht, alles andere über bestehende Bausteine', () => {
+  it('[AK C] der Rahmen fragt den Hauptprozess selbst nur nach dem Stand der Übersicht, alles andere über bestehende Bausteine', () => {
     const direct = [...shell.matchAll(/window\.rc\.(\w+)/g)].map((m) => m[1]);
-    expect([...new Set(direct)]).toEqual(['overview']);
+    // dazu „Gelesen“ am Alarm (RCP-0067, früher in der Übersicht)
+    expect([...new Set(direct)].sort()).toEqual(['markAlarmsRead', 'overview']);
     // eigene Kennungen: die der Ansichten (Schalter, Timer, Team) bleiben eindeutig
     for (const id of [...shell.matchAll(/data-testid="([^"]+)"/g)].map((m) => m[1])) {
-      expect(id).toMatch(/^(status-strip|lage|lage-alarm|lage-member|dock-switch|dock-quick)$/);
+      expect(id).toMatch(
+        /^(status-strip|lage|lage-member|alarm-bar|alarm-bar-open|alarm-bar-read|dock-(switch|quick|scenes|scene|timers|timer|running|notice))$/,
+      );
     }
   });
 
@@ -63,5 +65,15 @@ describe('RCP-0063 Rahmen „Leitstand“', () => {
     const main = read('main/index.ts');
     expect(main).toContain("const background = () => '#0b1016';");
     expect(main).not.toMatch(/shouldUseDarkColors\s*\?/);
+  });
+
+  it('[RCP-0067] die Ansicht „Übersicht“ gibt es nicht mehr; ihr Stand speist weiter den Rahmen', () => {
+    expect(app).not.toContain('OverviewView');
+    expect(app).not.toContain("id: 'overview'");
+    expect(shell).toContain('window.rc.overview()');
+    // Szenen und Schnell-Timer tragen eigene Kennungen: die der Ansichten bleiben eindeutig
+    expect(shell).not.toContain('data-testid="scene-run"');
+    expect(shell).not.toContain('<SceneButton');
+    expect(shell).not.toContain('<QuickTimers');
   });
 });

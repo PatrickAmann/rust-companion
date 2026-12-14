@@ -65,7 +65,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     const dataDir = tmp();
     const { cdp } = await launch(dataDir);
     expect(await cdp.eval('document.title')).toBe('rust-companion');
-    expect(await cdp.eval('document.querySelectorAll("nav button").length')).toBe(11);
+    // RCP-0067: ohne „Übersicht“ sind es zehn Bereiche
+    expect(await cdp.eval('document.querySelectorAll("nav button").length')).toBe(10);
     expect(await cdp.eval('document.querySelector("nav button.on").dataset.view')).toBe('servers');
     expect(await cdp.eval('document.querySelectorAll("[data-testid=server]").length')).toBe(0);
     expect(await cdp.eval('document.querySelector("[data-testid=pair-hint]").innerText')).toContain(
@@ -205,31 +206,26 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await text('[data-testid=server-chip]')).toContain('Probe-Server');
       expect(await text('[data-testid=pair-hint]')).toContain('Server koppeln');
 
-      // RCP-0030: Übersicht mit Live-Daten der Probe (Status, Team, Geräte)
-      // ein Klick auf die Server-Kachel öffnet die Karte dieses Servers (RCP-0064), die Übersicht liegt im Dock
+      // RCP-0030, seit RCP-0067 ohne eigene Ansicht: Live-Daten der Probe stehen im Rahmen (Statusleiste, Team)
+      // ein Klick auf die Server-Kachel öffnet die Karte dieses Servers (RCP-0064)
       await cdp.eval('document.querySelector("[data-testid=server]").click()');
       await cdp.waitFor('!!document.querySelector("[data-testid=view-map]")', 'Karte nach Klick auf Server');
-      await cdp.eval('document.querySelector("nav button[data-view=overview]").click()');
-      await cdp.waitFor('!!document.querySelector("[data-testid=view-overview]")', 'Übersicht');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=member]").length === 3', 'Team in der Übersicht');
-      // geladen: keine Platzhalter mehr
-      expect(await cdp.eval('document.querySelectorAll("[data-testid=skeleton]").length')).toBe(0);
-      expect(await text('[data-testid=view-overview] h1')).toBe('Probe-Server | Solo/Duo | Monthly');
-      expect(await text('[data-testid=overview-connection]')).toContain('verbunden');
-      const status = await text('[data-testid=overview-status]');
-      expect(status).toContain('42');
-      expect(status).toContain('von 100 · Queue 3');
+      expect(await cdp.eval('document.querySelectorAll("nav button[data-view=overview]").length')).toBe(0);
+      await cdp.waitFor('document.querySelectorAll("[data-testid=lage-member]").length === 3', 'Team im Rahmen');
+      await cdp.waitFor('!!document.querySelector("[data-testid=status-strip]")', 'Statusleiste');
+      const status = (await text('[data-testid=status-strip]')).toLowerCase();
+      expect(status).toContain('42/100');
+      expect(status).toMatch(/warteschlange\s+3/);
       expect(status).toContain('14:22');
-      expect(status).toContain('vor 5 Tagen');
-      expect(status).toContain('3750');
-      expect(status).toContain('Seed 1337');
-      const team = await text('[data-testid=overview-team]');
-      expect(team).toContain('2 von 3 online');
+      expect(status).toMatch(/wipe\s+vor 5 d/);
+      const team = await text('[data-testid=map-left]');
+      expect(team.toLowerCase()).toContain('2 von 3 online');
       // Namen sind Text, kein HTML
       expect(team).toContain('Dresh <b>Fumble</b>');
-      expect(await cdp.eval('document.querySelectorAll("[data-testid=overview-team] b").length')).toBe(0);
-      expect(team).toMatch(/Leader · [A-Z]+\d+ · tot/);
-      expect(await text('[data-testid=overview-devices]')).toContain('Licht Base');
+      expect(await cdp.eval('document.querySelectorAll("[data-testid=lage-member] b").length')).toBe(0);
+      expect(team).toMatch(/Leader/);
+      expect(team).toMatch(/tot/);
+      expect(await cdp.eval('window.rc.overview().then((o) => o.info.seed)')).toBe(1337);
 
       // RCP-0031: Geräte mit Zustand, Schalten, Umbenennen, Entfernen
       const shot = async (name: string) => {
@@ -242,30 +238,32 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       };
       const toggleOf = (scope: string, name: string) =>
         `[...document.querySelectorAll(${JSON.stringify(scope)})].find((e) => e.innerText.includes(${JSON.stringify(name)}))?.querySelector("[data-testid=device-toggle]")`;
-      const line = '[data-testid=overview-devices] [data-testid=device]';
-      await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(line)}).length === 4`, 'vier Geräte');
-      await cdp.waitFor(`${toggleOf(line, 'Licht Base')}?.disabled === false`, 'Schalter bereit');
-      expect(await cdp.eval(`${toggleOf(line, 'Licht Base')}.getAttribute("aria-checked")`)).toBe('false');
+      // Schnellzugriff am unteren Rand (früher die Geräte der Übersicht): die eigenen Schalter
+      const dockOf = (name: string) =>
+        `[...document.querySelectorAll("[data-testid=dock-switch]")].find((e) => e.innerText.includes(${JSON.stringify(name)}))`;
+      await cdp.waitFor('document.querySelectorAll("[data-testid=dock-switch]").length === 2', 'zwei Schalter');
+      await cdp.waitFor(`${dockOf('Licht Base')}?.disabled === false`, 'Schalter bereit');
+      expect(await cdp.eval(`${dockOf('Licht Base')}.getAttribute("aria-checked")`)).toBe('false');
       // die Geräterunde fragt mit Abstand (RCP-0045): warten, bis auch das letzte Gerät seinen Stand hat
       await cdp.waitFor(
-        '/Tor alt\\s+nicht erreichbar/.test(document.querySelector("[data-testid=overview-devices]")?.innerText ?? "")',
+        'window.rc.devices().then((d) => d.devices.length === 4 && d.devices.every((x) => x.state !== "pending"))',
         'alle Geräte abgefragt',
       );
-      const devicesText = await text('[data-testid=overview-devices]');
-      expect(devicesText).toMatch(/Haupt-TC\s+Upkeep reicht noch 7 h \d+ min/);
-      expect(devicesText).toMatch(/Tor alt\s+nicht erreichbar/);
-      expect(devicesText).not.toContain('kommen noch');
-      // das zerstörte Gerät lässt sich nicht schalten, die App bleibt bedienbar
-      expect(await cdp.eval(`${toggleOf(line, 'Tor alt')}.disabled`)).toBe(true);
-      // Schnellschalter in der Übersicht: schalten, danach zeigt er den gemeldeten Zustand
-      await cdp.eval(`${toggleOf(line, 'Licht Base')}.click()`);
       await cdp.waitFor(
-        `${toggleOf(line, 'Licht Base')}?.getAttribute("aria-checked") === "true" && ${toggleOf(line, 'Licht Base')}.disabled === false`,
+        '/upkeep\\s+7 h \\d+ min/i.test(document.querySelector("[data-testid=status-strip]")?.innerText ?? "")',
+        'Upkeep in der Statusleiste',
+      );
+      // das zerstörte Gerät lässt sich nicht schalten, die App bleibt bedienbar
+      expect(await cdp.eval(`${dockOf('Tor alt')}.disabled`)).toBe(true);
+      // Schnellschalter: schalten, danach zeigt er den gemeldeten Zustand
+      await cdp.eval(`${dockOf('Licht Base')}.click()`);
+      await cdp.waitFor(
+        `${dockOf('Licht Base')}?.getAttribute("aria-checked") === "true" && ${dockOf('Licht Base')}.disabled === false`,
         'Licht an',
       );
-      await shot('uebersicht');
+      await shot('rahmen');
 
-      await cdp.eval('document.querySelector("[data-testid=overview-all-devices]").click()');
+      await cdp.eval('document.querySelector("nav button[data-view=devices]").click()');
       await cdp.waitFor('!!document.querySelector("[data-testid=view-devices]")', 'Ansicht Geräte');
       const card = '[data-testid=device-card]';
       await cdp.waitFor(`document.querySelectorAll(${JSON.stringify(card)}).length === 4`, 'vier Karten');
@@ -539,8 +537,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
         `document.querySelectorAll(${JSON.stringify(camCard)})[1].querySelector("[data-testid=camera-open]").click()`,
       );
       await cdp.waitFor(liveIs('PROBEPTZ', 'live'), 'PTZ noch einmal');
-      await cdp.eval('document.querySelector("nav button[data-view=overview]").click()');
-      await cdp.waitFor('!!document.querySelector("[data-testid=view-overview]")', 'Übersicht');
+      await cdp.eval('document.querySelector("nav button[data-view=stats]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-stats]")', 'andere Ansicht');
       await camIdle();
       expect((await camState()).replaced).toBe(0);
       await cdp.eval('document.querySelector("nav button[data-view=devices]").click()');
@@ -634,11 +632,14 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
         cdp.eval<{ shown: { title: string; body: string }[]; spoken: string[]; sent: string[] }>(
           'window.rc.probe("state")',
         );
-      await cdp.eval('document.querySelector("nav button[data-view=overview]").click()');
-      await cdp.waitFor('!!document.querySelector("[data-testid=overview-event]")', 'Ereignisse in der Übersicht');
+      // RCP-0067: Alarm, Protokoll und Timer stehen im Rahmen (Lage-Spalte, Schnellzugriff) statt in der Übersicht
+      await cdp.eval('document.querySelector("nav button[data-view=stats]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=lage] .lagelog")', 'Protokoll in der Lage-Spalte');
       // das Schalten von vorhin steht im Protokoll
-      expect(await text('[data-testid=overview-events]')).toContain('Licht Base eingeschaltet (App)');
-      expect(await text('[data-testid=overview-timers]')).toContain('Kein Timer läuft.');
+      expect(await cdp.eval('window.rc.events({ scope: "active" }).then((p) => JSON.stringify(p))')).toContain(
+        'Licht Base eingeschaltet (App)',
+      );
+      expect(await count('[data-testid=dock-running]')).toBe(0);
       expect(await count('[data-testid=alarm-bar]')).toBe(0);
       expect(await count('[data-testid=nav-count]')).toBe(0);
 
@@ -651,8 +652,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor('document.querySelector("[data-testid=nav-count]")?.innerText === "1"', 'Zähler 1');
       // die Liste lädt gebündelt nach (RCP-0045): warten statt sofort prüfen
       await cdp.waitFor(
-        'document.querySelector("[data-testid=overview-events]")?.innerText.includes("Raid-Alarm „Alarm Kern“")',
-        'Alarm in den Ereignissen der Übersicht',
+        '[...document.querySelectorAll("[data-testid=lage] .lagelog")].some((e) => e.innerText.includes("Raid-Alarm „Alarm Kern“"))',
+        'Alarm im Protokoll der Lage-Spalte',
       );
       const alarmNotes = (await probeState()).shown.filter((n) => n.title === 'Raid-Alarm „Alarm Kern“');
       expect(alarmNotes).toEqual([
@@ -662,13 +663,13 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
           silent: false,
         },
       ]);
-      // Schnell-Anlegen in der Übersicht
-      await cdp.eval('document.querySelector("[data-testid=overview-timers] .chip").click()');
+      // Schnell-Anlegen im Schnellzugriff
+      await cdp.eval('document.querySelector("[data-testid=dock-timer]").click()');
       await cdp.waitFor(
-        'document.querySelectorAll("[data-testid=overview-timers] [data-testid=timer]").length === 1',
-        'Timer in der Übersicht',
+        'document.querySelectorAll("[data-testid=dock-running]").length === 1',
+        'Timer im Schnellzugriff',
       );
-      expect(await text('[data-testid=overview-timers] [data-testid=timer-left]')).toMatch(/^[45]:\d\d$/);
+      expect(await text('[data-testid=dock-running] .val')).toMatch(/^[45]:\d\d$/);
       await shot('uebersicht-alarm');
 
       // Klick auf die Benachrichtigung öffnet „Alarme & Timer“; das setzt den Zähler zurück
@@ -745,15 +746,15 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await text('[data-testid=wipe-left]')).toMatch(/^Wipe in (9 d 23 h|10 d)$/);
       await shot('alarme');
 
-      // Übersicht: „Ereignisse“ zeigt höchstens 8 Zeilen und wächst nicht mit neuen Ereignissen
-      await cdp.eval('document.querySelector("nav button[data-view=overview]").click()');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=overview-event]").length === 8', 'acht Ereignisse');
+      // Lage-Spalte: das Protokoll zeigt höchstens 5 Zeilen und wächst nicht mit neuen Ereignissen
+      await cdp.eval('document.querySelector("nav button[data-view=stats]").click()');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=lage] .lagelog").length === 5', 'fünf Ereignisse');
       for (const ms of [150, 160]) expect(await cdp.eval(`window.rc.probe("timer", ${ms})`)).toBe(true);
       await cdp.waitFor(
-        '[...document.querySelectorAll("[data-testid=overview-event]")].filter((e) => e.innerText.includes("Probe-Timer“ ist abgelaufen")).length >= 2',
+        '[...document.querySelectorAll("[data-testid=lage] .lagelog")].filter((e) => e.innerText.includes("Probe-Timer“ ist abgelaufen")).length >= 2',
         'neue Ereignisse oben',
       );
-      expect(await count('[data-testid=overview-event]')).toBe(8);
+      expect(await count('[data-testid=lage] .lagelog')).toBe(5);
 
       await cdp.eval('document.querySelector("nav button[data-view=settings]").click()');
       await cdp.waitFor('!!document.querySelector("[data-testid=account-name]")', 'Account in den Einstellungen');
@@ -1401,8 +1402,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor('document.querySelectorAll("[data-testid=device-card]").length === 4', 'Geräte über Rust+');
       expect(await cdp.eval('window.rc.state().then((s) => s.connection.connected)')).toBe(true);
       await shots(cdp, 'geraete-ohne-companion');
-      await nav('overview');
-      await cdp.waitFor('!!document.querySelector("[data-testid=view-overview]")', 'Übersicht');
+      await nav('stats');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-stats]")', 'Statistik');
       expect(await cdp.eval('window.rc.overview().then((o) => o.server)')).toBe('Probe-Server | Solo/Duo | Monthly');
 
       // „Kein Zugang“: wieder erreichbar, abmelden, mit einem fremden Account anmelden
@@ -3333,22 +3334,22 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(events).toContain('Regel (Alarm): Szene „Abend“: 1 von 2 geschaltet, Tor alt: Gerät nicht erreichbar');
       await shots(cdp, 'regeln');
 
-      // Übersicht: Szenen als Schnellknöpfe im Geräte-Feld
-      await click('nav button[data-view=overview]');
+      // Schnellzugriff (früher Übersicht): Szenen als Schnellknöpfe, laufende Timer daneben
+      await click('nav button[data-view=stats]');
       await cdp.waitFor(
-        '!!document.querySelector("[data-testid=overview-scenes] [data-testid=scene-run]")',
+        '!!document.querySelector("[data-testid=dock-scenes] [data-testid=dock-scene]")',
         'Schnellknopf',
       );
-      expect(await text('[data-testid=overview-scenes]')).toContain('Abend');
-      expect(await text('[data-testid=overview-timers]')).toContain('Oil Rig (groß)');
+      expect(await text('[data-testid=dock-scenes]')).toContain('Abend');
+      expect(await text('[data-testid=dock-quick]')).toContain('Oil Rig (groß)');
       await lightOff();
       await cdp.waitFor(
-        'document.querySelector("[data-testid=overview-scenes] [data-testid=scene-run]")?.disabled === false',
+        'document.querySelector("[data-testid=dock-scenes] [data-testid=dock-scene]")?.disabled === false',
         'Schnellknopf bereit',
       );
-      await click('[data-testid=overview-scenes] [data-testid=scene-run]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=overview-scene-notice]")', 'Ergebnis in der Übersicht');
-      expect(await text('[data-testid=overview-scene-notice]')).toContain('Abend: 1 von 2 geschaltet');
+      await click('[data-testid=dock-scenes] [data-testid=dock-scene]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=dock-notice]")', 'Ergebnis im Schnellzugriff');
+      expect(await text('[data-testid=dock-notice]')).toContain('Abend: 1 von 2 geschaltet');
       expect(await lightOn()).toBe(true);
       await shots(cdp, 'uebersicht-szenen');
 
@@ -3451,8 +3452,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       // Verlassen der Ansicht verdeckt ebenfalls
       await click('[data-testid=code-toggle]');
       await cdp.waitFor('document.querySelector("[data-testid=code-shown]")?.dataset.open === "true"', 'angezeigt');
-      await click('nav button[data-view=overview]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=view-overview]")', 'Übersicht');
+      await click('nav button[data-view=stats]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-stats]")', 'andere Ansicht');
       expect(await inDom()).toBe(false);
       await click('nav button[data-view=bases]');
       await cdp.waitFor('!!document.querySelector("[data-testid=code-row]")', 'zurück in Basen');
@@ -3670,8 +3671,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
       const nav = (view: string) => click(`nav button[data-view=${view}]`);
 
-      // zehn Bereiche unter der Titelleiste, „Einstellungen“ und die Version in der Fußleiste
-      expect(await count('.topnav button[data-view]')).toBe(10);
+      // neun Bereiche unter der Titelleiste (RCP-0067: ohne „Übersicht“), „Einstellungen“ und die Version in der Fußleiste
+      expect(await count('.topnav button[data-view]')).toBe(9);
       expect(await count('footer.dock .footbar nav button[data-view=settings]')).toBe(1);
       expect(await count('footer.dock .footbar [data-testid=version]')).toBe(1);
       const navBox = await cdp.eval<number>('document.querySelector(".topnav").getBoundingClientRect().top');
@@ -3685,12 +3686,9 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       // die Kartengröße steht dort nicht mehr
       expect(strip).not.toContain('karte');
 
-      // „Server“ und „Übersicht“ ohne Lage-Spalte, „Geräte & Kameras“ mit
+      // „Server“ ohne Lage-Spalte, „Geräte & Kameras“ mit
       await nav('servers');
       await cdp.waitFor('!!document.querySelector("[data-testid=view-servers]")', 'Ansicht Server');
-      expect(await count('[data-testid=lage]')).toBe(0);
-      await nav('overview');
-      await cdp.waitFor('!!document.querySelector("[data-testid=view-overview]")', 'Ansicht Übersicht');
       expect(await count('[data-testid=lage]')).toBe(0);
       await nav('devices');
       await cdp.waitFor('document.querySelectorAll("[data-testid=lage-member]").length > 0', 'Team in der Lage-Spalte');
@@ -3715,8 +3713,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await shots(cdp, 'leitstand-kaempfe');
       await nav('tracker');
       await shots(cdp, 'leitstand-tracker');
-      await nav('overview');
-      await shots(cdp, 'leitstand-uebersicht');
+      await nav('alarms');
+      await shots(cdp, 'leitstand-alarme');
     },
     120_000,
   );

@@ -3085,7 +3085,7 @@ fieldset.plain {
   background: var(--fill-danger);
   color: #1a0907;
 }
-.lagealarm .ttl {
+.lagealarm .atext {
   font-size: 15px;
   font-weight: 600;
   user-select: text;
@@ -3374,4 +3374,51 @@ fieldset.plain {
 }
 .histstate .big.on {
   color: var(--text-danger);
+}
+
+/* ---------- Ohne „Übersicht“ (RCP-0067): Alarm mit Aktionen in der Lage, Szenen und Schnell-Timer unten ---------- */
+.lagealarm .acts {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.lagealarm .acts button {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid #1a0907;
+  border-radius: 6px;
+  background: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: inherit;
+}
+.lagealarm .acts button:first-child {
+  background: #1a0907;
+  color: #fff;
+}
+.dockgroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 4px 0 10px;
+}
+.dockgroup .cap {
+  font: 600 10px var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
+}
+.docknote {
+  font-size: 12px;
+  color: var(--text-success);
+}
+/* Namen, die der Nutzer vergeben hat, bleiben in ihrer Schreibung */
+.dockinfo .cap .nm {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.dockinfo .cap {
+  justify-content: flex-start;
+  gap: 4px;
 }

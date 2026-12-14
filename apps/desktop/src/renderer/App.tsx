@@ -3,7 +3,6 @@ import {
   IconBuildingCastle,
   IconChartBar,
   IconChevronDown,
-  IconLayoutDashboard,
   IconMap2,
   IconPictureInPicture,
   IconPlugConnected,
@@ -24,7 +23,6 @@ import { FightsView } from './views/FightsView.js';
 import { MapView } from './views/MapView.js';
 import { MinimapView } from './views/MinimapView.js';
 import { OnboardingWizard } from './views/OnboardingWizard.js';
-import { OverviewView } from './views/OverviewView.js';
 import { Placeholder } from './views/Placeholder.js';
 import { ServersView } from './views/ServersView.js';
 import { SettingsView } from './views/SettingsView.js';
@@ -37,17 +35,7 @@ import { DockQuick, Lage, LageAlarm, LageLog, LageTeam, StatusStrip, useShellOve
 const POLL_MS = 3_000;
 
 type ViewId =
-  | 'servers'
-  | 'overview'
-  | 'map'
-  | 'minimap'
-  | 'devices'
-  | 'alarms'
-  | 'stats'
-  | 'fights'
-  | 'tracker'
-  | 'bases'
-  | 'settings';
+  'servers' | 'map' | 'minimap' | 'devices' | 'alarms' | 'stats' | 'fights' | 'tracker' | 'bases' | 'settings';
 
 interface NavItem {
   id: ViewId;
@@ -57,7 +45,6 @@ interface NavItem {
 
 const SERVER_NAV: NavItem = { id: 'servers', label: 'Server', icon: IconServer2 };
 const ACTIVE_NAV: NavItem[] = [
-  { id: 'overview', label: 'Übersicht', icon: IconLayoutDashboard },
   { id: 'map', label: 'Karte', icon: IconMap2 },
   { id: 'minimap', label: 'Minimap', icon: IconPictureInPicture },
   { id: 'devices', label: 'Geräte & Kameras', icon: IconPlugConnected },
@@ -69,8 +56,8 @@ const ACTIVE_NAV: NavItem[] = [
 ];
 const SETTINGS_NAV: NavItem = { id: 'settings', label: 'Einstellungen', icon: IconSettings };
 const ALL_NAV = [SERVER_NAV, ...ACTIVE_NAV, SETTINGS_NAV];
-/** Ansichten ohne Lage-Spalte: ohne Bezug zum aktiven Server oder mit demselben Inhalt (RCP-0063) */
-const NO_LAGE: ReadonlySet<ViewId> = new Set(['servers', 'overview', 'settings']);
+/** Ansichten ohne Lage-Spalte: ohne Bezug zum aktiven Server (RCP-0063) */
+const NO_LAGE: ReadonlySet<ViewId> = new Set(['servers', 'settings']);
 
 function NavButton(props: {
   item: NavItem;
@@ -278,7 +265,12 @@ export function App() {
         ) : null}
         {/* in der Karte liegen Team, Alarm und Protokoll in deren eigenen Feldern (RCP-0065) */}
         {shown && view !== 'map' && !NO_LAGE.has(view) ? (
-          <Lage overview={overview} alarms={alarms.data} goAlarms={() => select('alarms')} />
+          <Lage
+            overview={overview}
+            alarms={alarms.data}
+            goAlarms={() => select('alarms')}
+            reloadAlarms={alarms.reload}
+          />
         ) : null}
         <main className="content">
           {info?.startError && (
@@ -288,18 +280,6 @@ export function App() {
           )}
           {view === 'servers' ? (
             <ServersView state={state} error={error} notice={notice} actions={actions} />
-          ) : view === 'overview' ? (
-            <OverviewView
-              key={shown?.id ?? 0}
-              serverId={shown?.id}
-              relayId={shown?.relayId}
-              name={shown?.name}
-              alarms={alarms.data}
-              reloadAlarms={alarms.reload}
-              goServers={() => select('servers')}
-              goDevices={() => select('devices')}
-              goAlarms={() => select('alarms')}
-            />
           ) : view === 'devices' ? (
             <DevicesView
               key={shown?.id ?? 0}
@@ -315,7 +295,11 @@ export function App() {
               goMinimap={() => select('minimap')}
               focus={mapFocus}
               left={shown ? <LageTeam overview={overview} /> : null}
-              rightTop={shown ? <LageAlarm alarms={alarms.data} goAlarms={() => select('alarms')} /> : null}
+              rightTop={
+                shown ? (
+                  <LageAlarm alarms={alarms.data} goAlarms={() => select('alarms')} reloadAlarms={alarms.reload} />
+                ) : null
+              }
               rightBottom={shown ? <LageLog /> : null}
             />
           ) : view === 'minimap' ? (
@@ -395,7 +379,9 @@ export function App() {
         </main>
       </div>
       <footer className="dock">
-        {shown ? <DockQuick key={shown.id} relayId={shown.relayId} alarms={alarms.data} /> : null}
+        {shown ? (
+          <DockQuick key={shown.id} relayId={shown.relayId} alarms={alarms.data} reloadAlarms={alarms.reload} />
+        ) : null}
         <div className="footbar">
           <nav aria-label="App">
             <NavButton

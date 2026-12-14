@@ -3,14 +3,15 @@
 // keine eigene Anfrage an Rust+ und keine eigenen Kanäle.
 import { useEffect, useState } from 'react';
 import type { AlarmsState, DeviceSummary, Overview, TeamMemberSummary } from '../shared/api.js';
-import { ago, countdown, useEvents, useNow } from './alarms.js';
+import { ago, countdown, QUICK_MINUTES, teamOnlineText, useEvents, useNow, useTimerActions } from './alarms.js';
+import { stepsText, useAutomation } from './automation.js';
 import { useDevices } from './devices.js';
 import { CLOCK, duration, NUMBER } from './ui.js';
 
 const OVERVIEW_POLL_MS = 5_000;
 /** Höchstens so viele Schalter und Timer stehen im Dock */
 const DOCK_SWITCHES = 4;
-const DOCK_TIMERS = 2;
+const DOCK_TIMERS = 4;
 const LOG_ROWS = 5;
 const DAY_MS = 24 * 3_600_000;
 
@@ -92,20 +93,45 @@ function memberState(m: TeamMemberSummary, now: number): { text: string; tone: '
   return { text: m.spawnAt > 0 ? `lebt seit ${duration(now - m.spawnAt)}` : 'lebt', tone: 'ok' };
 }
 
-/** Jüngster ungelesener Alarm der letzten 10 Minuten; führt zu „Alarme & Timer“. Ohne Alarm nichts. */
-export function LageAlarm(props: { alarms: AlarmsState | undefined; goAlarms: () => void }) {
+/**
+ * Jüngster ungelesener Alarm der letzten 10 Minuten mit dem, was beim Alarm bekannt war (wer vom Team online war,
+ * wie oft er auslöste); „Zeitleiste“ führt zu „Alarme & Timer“, „Gelesen“ nimmt ihn weg. Ohne Alarm nichts.
+ */
+export function LageAlarm(props: { alarms: AlarmsState | undefined; goAlarms: () => void; reloadAlarms: () => void }) {
   const now = useNow(15_000);
   const alarm = props.alarms?.alarm ?? null;
   if (!alarm) return null;
+  const team = alarm.alarm ? teamOnlineText(alarm.alarm) : undefined;
+  const lines = [
+    alarm.server,
+    team === undefined ? null : `Team online: ${team ?? '…'}`,
+    alarm.alarm && alarm.alarm.count > 1 ? `${alarm.alarm.count}× ausgelöst` : null,
+  ].filter(Boolean);
   return (
-    <button type="button" className="lagealarm" onClick={props.goAlarms} data-testid="lage-alarm">
+    <div className="lagealarm" role="alert" data-testid="alarm-bar">
       <span className="cap">
         <span>Raid-Alarm</span>
-        <span>{ago(alarm.at, now)}</span>
+        <span>{ago(alarm.alarm?.last ?? alarm.at, now)}</span>
       </span>
-      <span className="ttl">{alarm.text}</span>
-      {alarm.server ? <span className="sub">{alarm.server}</span> : null}
-    </button>
+      <span className="atext">{alarm.text}</span>
+      {lines.map((l) => (
+        <span className="sub" key={l}>
+          {l}
+        </span>
+      ))}
+      <span className="acts">
+        <button type="button" onClick={props.goAlarms} data-testid="alarm-bar-open">
+          Zeitleiste
+        </button>
+        <button
+          type="button"
+          data-testid="alarm-bar-read"
+          onClick={() => void window.rc.markAlarmsRead().finally(props.reloadAlarms)}
+        >
+          Gelesen
+        </button>
+      </span>
+    </div>
   );
 }
 
@@ -169,10 +195,15 @@ export function LageLog() {
 }
 
 /** Linke Spalte: jüngster Alarm, Team und die letzten Ereignisse des aktiven Servers */
-export function Lage(props: { overview: Overview | undefined; alarms: AlarmsState | undefined; goAlarms: () => void }) {
+export function Lage(props: {
+  overview: Overview | undefined;
+  alarms: AlarmsState | undefined;
+  goAlarms: () => void;
+  reloadAlarms: () => void;
+}) {
   return (
     <aside className="lage" aria-label="Lage" data-testid="lage">
-      <LageAlarm alarms={props.alarms} goAlarms={props.goAlarms} />
+      <LageAlarm alarms={props.alarms} goAlarms={props.goAlarms} reloadAlarms={props.reloadAlarms} />
       <LageTeam overview={props.overview} />
       <LageLog />
     </aside>
@@ -200,14 +231,26 @@ function DockSwitch(props: { device: DeviceSummary; connected: boolean; busy: bo
   );
 }
 
-/** Schnellzugriff im Dock: die ersten Schalter und die nächsten Timer */
-export function DockQuick(props: { relayId: string | undefined; alarms: AlarmsState | undefined }) {
+/**
+ * Schnellzugriff am unteren Rand: die ersten Schalter, die Szenen, Timer mit einem Klick und die nächsten laufenden
+ * Timer. Szenen und Schnell-Timer standen früher in der „Übersicht“ (RCP-0067).
+ */
+export function DockQuick(props: {
+  relayId: string | undefined;
+  alarms: AlarmsState | undefined;
+  reloadAlarms: () => void;
+}) {
   const devices = useDevices(props.relayId);
+  const automation = useAutomation(props.relayId);
+  const timerActions = useTimerActions(props.reloadAlarms);
   const now = useNow(1000);
   const list = devices.data?.devices ?? [];
   const switches = list.filter((d) => d.kind === 'switch' && !d.foreign).slice(0, DOCK_SWITCHES);
+  const scenes = automation.data?.scenes ?? [];
+  const sceneBusy = automation.pending.size > 0 || scenes.some((s) => s.running);
   const timers = (props.alarms?.timers ?? []).slice(0, DOCK_TIMERS);
-  if (switches.length === 0 && timers.length === 0) return null;
+  const notice =
+    devices.notice && !devices.notice.ok ? devices.notice : (automation.notice ?? timerActions.notice ?? undefined);
   return (
     <div className="dockquick" data-testid="dock-quick">
       {switches.map((d) => (
@@ -219,17 +262,54 @@ export function DockQuick(props: { relayId: string | undefined; alarms: AlarmsSt
           onToggle={() => devices.toggle(d)}
         />
       ))}
-      {devices.notice && !devices.notice.ok ? (
-        <span className="dockerr" role="status">
-          {devices.notice.text}
+      {scenes.length > 0 ? (
+        <span className="dockgroup" data-testid="dock-scenes">
+          <span className="cap">Szenen</span>
+          {scenes.map((s) => (
+            <button
+              type="button"
+              className="chip"
+              key={s.id}
+              title={stepsText(s)}
+              aria-busy={automation.pending.has(s.id) || s.running}
+              disabled={sceneBusy || !automation.data?.connection.connected}
+              data-testid="dock-scene"
+              data-scene={s.name}
+              onClick={() => automation.run(s)}
+            >
+              {s.name}
+            </button>
+          ))}
         </span>
       ) : null}
+      <span className="dockgroup" data-testid="dock-timers">
+        <span className="cap">Timer</span>
+        {QUICK_MINUTES.map((m) => (
+          <button
+            type="button"
+            className="chip"
+            key={m}
+            disabled={!props.alarms}
+            data-testid="dock-timer"
+            onClick={() => void timerActions.create(`${m} Minuten`, m)}
+          >
+            {m} min
+          </button>
+        ))}
+      </span>
       {timers.map((t) => (
-        <div className="dockinfo timer" key={t.id}>
-          <span className="cap">Timer · {t.name}</span>
+        <div className="dockinfo timer" key={t.id} data-testid="dock-running">
+          <span className="cap">
+            Timer · <span className="nm">{t.name}</span>
+          </span>
           <span className="val mono">{countdown(t.endsAt - now)}</span>
         </div>
       ))}
+      {notice ? (
+        <span className={notice.ok ? 'docknote' : 'dockerr'} role="status" data-testid="dock-notice">
+          {notice.text}
+        </span>
+      ) : null}
     </div>
   );
 }
