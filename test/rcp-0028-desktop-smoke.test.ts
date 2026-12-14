@@ -1631,6 +1631,17 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
         await cdp.eval('document.querySelector("[data-testid=tracker-history] h2 button").click()');
         await cdp.waitFor('!document.querySelector("[data-testid=tracker-history]")', 'Verlauf geschlossen');
       }
+      // RCP-0068: die Lage-Spalte nennt die getrackten Spieler, die online sind, aus demselben Stand
+      await cdp.waitFor('!!document.querySelector("[data-testid=lage-tracked]")', 'Getrackte in der Lage');
+      expect(await text('[data-testid=lage-tracked]')).toMatch(/\d+ von \d+ online/i);
+      const tracked = await cdp.eval<{ online: number; tracked: number }>(
+        'window.rc.tracker().then((t) => ({ online: t.online.length, tracked: t.tracked }))',
+      );
+      expect(tracked.tracked).toBeGreaterThan(0);
+      await cdp.waitFor(
+        `document.querySelectorAll("[data-testid=lage-tracked-row]").length === ${Math.min(5, tracked.online)}`,
+        'Zeilen der Getrackten',
+      );
       expect(await count('[data-testid=group-rename]')).toBe(2);
       expect(await text('[data-testid=add-steam-note]')).toContain('geht dabei an den Companion-Server');
       expect(await cdp.eval('document.querySelector("[data-testid=tracker-show-team]").checked')).toBe(true);
@@ -3417,6 +3428,9 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await text('[data-testid=base-marker-line]')).toContain('Marker „Zuhause“');
       expect(await text('[data-testid=base-note-text]')).toBe('Eingang im Norden.\nTC im Keller.');
       expect(await text('[data-testid=base-refs]')).toContain('Licht Base');
+      // RCP-0068: der Zustand des zugeordneten Geräts steht daneben (nur Anzeige)
+      await cdp.waitFor('!!document.querySelector("[data-testid=base-ref-state]")', 'Zustand des Geräts');
+      expect(await text('[data-testid=base-ref-state]')).toMatch(/^(an|aus)$/);
       expect(await text('[data-testid=codes-empty]')).toBe('Noch kein Code eingetragen.');
 
       // Code hinzufügen: nur Ziffern, danach verdeckt
@@ -3773,9 +3787,30 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(img.x + img.w).toBeLessThanOrEqual(side.x + 1);
       await shots(cdp, 'buehne-karte');
 
+      // RCP-0068: „Felder ausblenden“ gibt der Karte den ganzen Raum, „ganze Karte“ nutzt ihn
+      await click('[data-testid=map-fields]');
+      await cdp.waitFor(
+        'getComputedStyle(document.querySelector("[data-testid=map-left]")).display === "none"',
+        'Felder weg',
+      );
+      expect(await cdp.eval('getComputedStyle(document.querySelector(".mapside")).display')).toBe('none');
+      await click('[data-testid=map-fit]');
+      await new Promise((r) => setTimeout(r, 200));
+      const wide = await rect('[data-testid=map-box] img');
+      expect(wide.w).toBeGreaterThanOrEqual(img.w);
+      await shots(cdp, 'karte-ohne-felder');
+      await click('[data-testid=map-fields]');
+      await cdp.waitFor(
+        'getComputedStyle(document.querySelector("[data-testid=map-left]")).display !== "none"',
+        'Felder da',
+      );
+
       // danach liegt das Kartenbild hinter den Feldern der anderen Ansichten
       await click('nav button[data-view=devices]');
       await cdp.waitFor('!!document.querySelector("[data-testid=stage-image]")', 'Kartenbild hinter dem Feld');
+      // RCP-0068: Szenen und Geräte links, die Kameras in einer eigenen Spalte
+      expect(await count('.devcols > .devmain [data-testid=device-card]')).toBeGreaterThan(0);
+      expect(await count('.devcols > .devside [data-testid=cameras]')).toBe(1);
       await shots(cdp, 'buehne-geraete');
       await click('nav button[data-view=map]');
       await cdp.waitFor('!!document.querySelector("[data-testid=view-map]")', 'Karte');

@@ -42,6 +42,8 @@ import {
 } from '../../shared/bases.js';
 import { Notice, SkelLines, type Notice as NoticeData } from '../ui.js';
 import { onChangedReload } from '../changed.js';
+import { useNow } from '../alarms.js';
+import { deviceState, useDevices } from '../devices.js';
 
 const POLL_MS = 5_000;
 const HIDDEN = '••••';
@@ -741,6 +743,9 @@ function Detail(props: {
   const [askMarker, setAskMarker] = useState<string>();
   const marker = base.marker;
   const shared = base.shared;
+  /** Zustand der zugeordneten Geräte (RCP-0068): nur der Stand, den „Geräte & Kameras“ ohnehin zeigt */
+  const devices = useDevices(ctx.relayId);
+  const now = useNow(30_000);
   const team = props.state.team?.available === true;
   const editable = !shared || (shared.writable && !shared.missing);
   const toTeam = (choice?: BaseMarkerChoice) =>
@@ -748,8 +753,8 @@ function Detail(props: {
       kind === 'marker' ? setAskMarker(text) : props.fail(text),
     );
   return (
-    <div className="stack wide" data-testid="base-detail" data-base={base.id}>
-      <div className="panel">
+    <div className="stack wide basedetail" data-testid="base-detail" data-base={base.id}>
+      <div className="panel basemain">
         <div className="basehead">
           <div className="grow">
             <div className="basename sel" data-testid="base-title">
@@ -911,20 +916,33 @@ function Detail(props: {
         fail={props.fail}
       />
       {base.devices.length > 0 || base.cameras.length > 0 ? (
-        <div className="panel" data-testid="base-refs">
+        <div className="panel baserefs" data-testid="base-refs">
           <h2>Geräte und Kameras dieser Basis</h2>
-          {base.devices.map((d) => (
-            <div className="line" key={`d${d.entityId}`} data-testid="base-ref">
-              <div className="grow">{d.name}</div>
-              <span className="k">{d.type ?? 'nicht mehr gekoppelt'}</span>
-            </div>
-          ))}
+          {base.devices.map((d) => {
+            const live = devices.data?.devices.find((x) => x.entityId === d.entityId);
+            const state = live ? deviceState(live, now) : null;
+            return (
+              <div className="line" key={`d${d.entityId}`} data-testid="base-ref">
+                <div className="grow">
+                  <div>{d.name}</div>
+                  <div className="k">{d.type ?? 'nicht mehr gekoppelt'}</div>
+                </div>
+                {state ? (
+                  <span className={state.tone} data-testid="base-ref-state">
+                    {state.text}
+                  </span>
+                ) : null}
+              </div>
+            );
+          })}
           {base.cameras.map((c) => (
             <div className="line" key={`c${c.id}`} data-testid="base-ref">
-              <div className="grow">{c.name ?? c.id}</div>
-              <span className="k">
-                {c.name === null ? 'Kamera, nicht mehr eingetragen' : `Kamera · Kennung ${c.id}`}
-              </span>
+              <div className="grow">
+                <div>{c.name ?? c.id}</div>
+                <div className="k">
+                  {c.name === null ? 'Kamera, nicht mehr eingetragen' : `Kamera · Kennung ${c.id}`}
+                </div>
+              </div>
             </div>
           ))}
           <div className="m">Nur eine Zuordnung: Schalten und Ansehen bleiben unter „Geräte &amp; Kameras“.</div>

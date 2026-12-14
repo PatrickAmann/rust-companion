@@ -254,7 +254,6 @@ export function DevicesView(props: { relayId: string | undefined; name: string |
       {tab === 'rules' ? <RulesSection handle={automation} devices={data?.devices} /> : null}
       {tab === 'devices' ? (
         <>
-          <ScenesSection handle={automation} devices={data?.devices} />
           {cameras.error && (
             <div className="alertbar" role="alert">
               Die Kameras konnten nicht gelesen werden: {cameras.error}
@@ -269,46 +268,54 @@ export function DevicesView(props: { relayId: string | undefined; name: string |
               view={cameras.data.view}
             />
           ) : null}
-          {!data ? (
-            <div className="devgrid" aria-busy="true">
-              {[0, 1, 2].map((i) => (
-                <div className="panel dev" key={i} data-testid="skeleton">
-                  <Skel w="lg" tall />
-                  <Skel w="md" />
+          {/* Mockup 07 (RCP-0068): Szenen und Geräte links, Kameras daneben */}
+          <div className="devcols">
+            <div className="devmain">
+              <ScenesSection handle={automation} devices={data?.devices} />
+              {!data ? (
+                <div className="devgrid" aria-busy="true">
+                  {[0, 1, 2].map((i) => (
+                    <div className="panel dev" key={i} data-testid="skeleton">
+                      <Skel w="lg" tall />
+                      <Skel w="md" />
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          ) : data.devices.length === 0 ? (
-            <div className="panel soon" data-testid="devices-empty">
-              <IconPlugConnected size={28} stroke={1.5} aria-hidden="true" />
-              <div className="newsrv-title">Noch keine Geräte gekoppelt</div>
-              <div className="k">
-                Im Spiel das Gerät ansehen, E halten und „Pair“ wählen.
-                <br />
-                Es erscheint hier automatisch.
-              </div>
-            </div>
-          ) : (
-            GROUPS.map((g) => {
-              const list = data.devices.filter((d) => d.kind === g.kind);
-              if (list.length === 0) return null;
-              return (
-                <div className="devgroup" key={g.kind} data-testid={`devices-${g.kind}`}>
-                  <div className="ttl">
-                    {g.title} <span>{list.length}</span>
-                  </div>
-                  <div className="devgrid">
-                    {list.map((d) => (
-                      <DeviceCard key={d.entityId} device={d} icon={g.icon} connected={connected} handle={handle} />
-                    ))}
+              ) : data.devices.length === 0 ? (
+                <div className="panel soon" data-testid="devices-empty">
+                  <IconPlugConnected size={28} stroke={1.5} aria-hidden="true" />
+                  <div className="newsrv-title">Noch keine Geräte gekoppelt</div>
+                  <div className="k">
+                    Im Spiel das Gerät ansehen, E halten und „Pair“ wählen.
+                    <br />
+                    Es erscheint hier automatisch.
                   </div>
                 </div>
-              );
-            })
-          )}
-          {props.relayId !== undefined ? (
-            <CameraList relayId={props.relayId} data={cameras.data} handle={cameras} onOpen={select} />
-          ) : null}
+              ) : (
+                GROUPS.map((g) => {
+                  const list = data.devices.filter((d) => d.kind === g.kind);
+                  if (list.length === 0) return null;
+                  return (
+                    <div className="devgroup" key={g.kind} data-testid={`devices-${g.kind}`}>
+                      <div className="ttl">
+                        {g.title} <span>{list.length}</span>
+                      </div>
+                      <div className="devgrid">
+                        {list.map((d) => (
+                          <DeviceCard key={d.entityId} device={d} icon={g.icon} connected={connected} handle={handle} />
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            <div className="devside">
+              {props.relayId !== undefined ? (
+                <CameraList relayId={props.relayId} data={cameras.data} handle={cameras} onOpen={select} />
+              ) : null}
+            </div>
+          </div>
         </>
       ) : null}
     </section>

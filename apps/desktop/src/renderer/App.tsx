@@ -30,7 +30,7 @@ import { StatsView } from './views/StatsView.js';
 import { TrackerView } from './views/TrackerView.js';
 import { onChangedReload } from './changed.js';
 import { useStageImage } from './map/useMap.js';
-import { DockQuick, Lage, LageAlarm, LageLog, LageTeam, StatusStrip, useShellOverview } from './shell.js';
+import { DockQuick, Lage, LageAlarm, LageLog, LageTeam, LageTracked, StatusStrip, useShellOverview } from './shell.js';
 
 const POLL_MS = 3_000;
 
@@ -270,6 +270,8 @@ export function App() {
             alarms={alarms.data}
             goAlarms={() => select('alarms')}
             reloadAlarms={alarms.reload}
+            relayId={shown.relayId}
+            goTracker={() => select('tracker')}
           />
         ) : null}
         <main className="content">
@@ -295,12 +297,20 @@ export function App() {
               goMinimap={() => select('minimap')}
               focus={mapFocus}
               left={shown ? <LageTeam overview={overview} /> : null}
+              alert={shown !== undefined && (alarms.data?.alarm ?? null) !== null}
               rightTop={
                 shown ? (
                   <LageAlarm alarms={alarms.data} goAlarms={() => select('alarms')} reloadAlarms={alarms.reload} />
                 ) : null
               }
-              rightBottom={shown ? <LageLog /> : null}
+              rightBottom={
+                shown ? (
+                  <>
+                    <LageTracked relayId={shown.relayId} goTracker={() => select('tracker')} />
+                    <LageLog />
+                  </>
+                ) : null
+              }
             />
           ) : view === 'minimap' ? (
             <MinimapView goMap={() => select('map')} />

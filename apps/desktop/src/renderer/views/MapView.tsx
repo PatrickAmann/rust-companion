@@ -29,6 +29,8 @@ import { Notice, Skel, STAMP, type Notice as NoticeData } from '../ui.js';
 
 /** Ausschnitt der zuletzt gezeigten Karte: ein Wechsel der Ansicht soll ihn nicht verlieren */
 let remembered: { id: string; view: MapViewport } | undefined;
+/** Felder über der Karte ausgeblendet (RCP-0068); gilt für diesen Lauf der App */
+let fieldsHidden = false;
 
 const HOURS_NAMES: Record<MapPathOptions['hours'], string> = { 1: '1 h', 6: '6 h', 24: '24 h', 0: 'Wipe' };
 
@@ -77,7 +79,11 @@ export function MapView(props: {
   left?: ReactNode;
   rightTop?: ReactNode;
   rightBottom?: ReactNode;
+  /** Ein Alarm steht an: die Felder bleiben sichtbar, auch wenn sie ausgeblendet wurden (RCP-0068) */
+  alert?: boolean;
 }) {
+  const [hidden, setHidden] = useState(fieldsHidden);
+  const fields = !hidden || props.alert === true;
   const handle = useMap();
   const { data, error } = handle;
   const canvas = useRef<MapCanvasHandle>(null);
@@ -141,7 +147,7 @@ export function MapView(props: {
   };
 
   return (
-    <section data-testid="view-map" className="mapview">
+    <section data-testid="view-map" className={`mapview${fields ? '' : ' nofields'}`}>
       <div className="head">
         <div>
           <h1>Karte</h1>
@@ -157,6 +163,24 @@ export function MapView(props: {
           </div>
         </div>
         <div className="acts">
+          <button
+            type="button"
+            className="btn"
+            aria-pressed={!hidden}
+            disabled={hidden && props.alert === true}
+            title={
+              hidden && props.alert === true
+                ? 'Solange ein Alarm ansteht, bleiben die Felder sichtbar'
+                : 'Team, Ebenen, Marker und Protokoll über der Karte ein- oder ausblenden'
+            }
+            data-testid="map-fields"
+            onClick={() => {
+              fieldsHidden = !hidden;
+              setHidden(fieldsHidden);
+            }}
+          >
+            {hidden ? 'Felder einblenden' : 'Felder ausblenden'}
+          </button>
           <button
             type="button"
             className="btn"
@@ -187,7 +211,7 @@ export function MapView(props: {
             state={{ ...data, map }}
             imageUrl={handle.imageUrl}
             layers={data.layers}
-            pad={STAGE_PAD}
+            pad={fields ? STAGE_PAD : 0}
             padTop={STAGE_TOP}
             initialView={
               props.focus ? { ...props.focus, zoom: FOCUS_ZOOM } : remembered?.id === map.id ? remembered.view : null

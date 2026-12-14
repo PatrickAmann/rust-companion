@@ -229,6 +229,7 @@ Folgepunkte aus PSC-0014 (Details in Piscords `docs/specs/PSC-0014-bot-paket.md`
 ## Vorgemerkt / Offen (rust-companion)
 
 - Offen nach RCP-0063 (2026-12-14, Rahmen „Leitstand“ der Desktop-App nach Mockup 07): Karte als Startansicht und als Bühne (erledigt mit RCP-0064, hinter den Feldern nur das Bild ohne Marker); „Übersicht“ auflösen (erledigt mit RCP-0067) und „Alarme & Timer“ einordnen; die Ansichten einzeln auf das Mockup umbauen; IBM Plex bündeln oder bei der Systemschrift bleiben; getrackte Gegner in der Lage-Spalte. Entschieden mit der Spec: nur noch dunkel, nach dem Öffnen eines Servers weiter die „Übersicht“.
+- Erledigt mit RCP-0068 (2026-12-14): getrackte Gegner in der Lage-Spalte, „Basen“ und „Geräte & Kameras“ nach Mockup 07, Felder der Karte einklappbar. Entschieden: „Alarme & Timer“ bleibt eine eigene Ansicht, es bleibt bei der Systemschrift (kein IBM Plex). Aus dem Mockup nicht gebaut: Suche „Strg K“.
 - Offen nach RCP-0060 (2026-12-14): nicht gegen das echte Steam geprüft, ob die geteilte Sitzung der Anmeldefenster im zweiten Fenster ohne Passwort durchgeht.
 
 - Restgrenze Push-Empfang (RCP-0002): `listen` nutzt `@liamcottle/push-receiver` für die MCS-Verbindung. `stop()` während eines `checkIn`-Wiederholversuchs der Bibliothek endet erst, wenn Google wieder erreichbar ist (Wiederholung ohne Obergrenze und ohne Abbruchmöglichkeit); danach wird die Verbindung sofort geschlossen, empfangen wird nichts mehr. Die Registrierung (`register`) ist davon nicht betroffen: sie läuft in `src/rustplus/fcm.ts` mit `fetch` und 60-s-Abbruch.

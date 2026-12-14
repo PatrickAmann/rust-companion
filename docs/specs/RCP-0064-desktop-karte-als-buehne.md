@@ -46,8 +46,8 @@ In der Ansicht „Karte“ ist die Karte die Bühne: Sie füllt den ganzen Raum 
 
 ## Offen
 
-- Felder der Karte einklappen (mehr Karte bei schmalem Fenster).
-- „Übersicht“ auflösen, da die Karte jetzt Startansicht ist.
+- Felder der Karte einklappen: umgesetzt mit RCP-0068.
+- „Übersicht“ auflösen: umgesetzt mit RCP-0067.
 - Ebenen-Auswahl nach links zur Lage (Mockup 07): umgesetzt mit RCP-0065.
 
 ## Tests

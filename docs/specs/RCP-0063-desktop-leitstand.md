@@ -56,10 +56,10 @@ Die Bereiche standen zuerst im Dock unten. Jetzt: Bereichsleiste oben unter der 
 ## Offen
 
 - Karte als Startansicht und Karte als Bühne: umgesetzt mit RCP-0064 (hinter den Feldern nur das Bild, keine laufende Karte).
-- „Übersicht“ auflösen (Inhalt steht in Lage-Spalte und Dock) und „Alarme & Timer“ einordnen.
-- Ansichten einzeln auf das Mockup umbauen: Karte mit Ebenen links, Geräte als Kacheln, Tracker mit Wochenraster neben der Liste, Basen zweispaltig.
-- IBM Plex bündeln (OFL) oder bei der Systemschrift bleiben.
-- Getrackte Gegner in der Lage-Spalte: bräuchte den Stand des Companion-Servers außerhalb von „Spieler & Tracker“ (heute nur bei offener Ansicht abgerufen).
+- „Übersicht“ auflösen: umgesetzt mit RCP-0067. „Alarme & Timer“ bleibt eine eigene Ansicht (RCP-0068).
+- Ansichten einzeln auf das Mockup umbauen: umgesetzt mit RCP-0065 (Karte), RCP-0066 (Tracker) und RCP-0068 (Geräte, Basen).
+- IBM Plex bündeln (OFL) oder bei der Systemschrift bleiben: Systemschrift (RCP-0068).
+- Getrackte Gegner in der Lage-Spalte: umgesetzt mit RCP-0068 (der Hauptprozess ruft die Liste ohnehin alle 60 s ab).
 
 ## Tests
 

@@ -528,16 +528,6 @@ h2 {
   text-overflow: ellipsis;
   min-height: 18px;
 }
-.ovgrid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-  align-items: start;
-}
-.ovgrid .panel {
-  border-radius: 12px;
-  padding: 18px 20px;
-}
 .ttl {
   font-size: 12px;
   font-weight: 600;
@@ -568,22 +558,6 @@ h2 {
   flex: 1;
   min-width: 0;
 }
-.ava {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--bg-success);
-  color: var(--text-success);
-  flex: none;
-}
-.ava.off {
-  background: var(--bg-neutral);
-  color: var(--text-muted);
-}
 .empty {
   padding: 12px 0 4px;
   border-top: 1px solid var(--border);
@@ -601,9 +575,6 @@ h2 {
   .status > div:nth-child(n + 3) {
     border-top: 1px solid var(--border);
   }
-  .ovgrid {
-    grid-template-columns: 1fr;
-  }
 }
 /* Geräte */
 .bad {
@@ -618,7 +589,7 @@ h2 {
 }
 .devgrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
   gap: 12px;
   align-items: start;
 }
@@ -782,39 +753,6 @@ nav button .cnt {
   color: var(--text-danger);
   font-weight: 600;
 }
-.ovalarm {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 12px 16px;
-  border-radius: 12px;
-  background: var(--bg-danger);
-  margin-bottom: 16px;
-  flex-wrap: wrap;
-}
-.ovic {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  background: var(--fill-danger);
-  color: var(--on-fill);
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-.ovtxt {
-  flex: 1;
-  min-width: 200px;
-}
-.ovtxt b {
-  display: block;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-danger);
-}
-.ovtxt span {
-  font-size: 12px;
-}
 .acts.flat {
   margin: 0;
 }
@@ -882,14 +820,6 @@ nav button .cnt {
 .chip:focus-visible {
   outline: 2px solid var(--fill-accent);
   outline-offset: 1px;
-}
-.foot.quick {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  border-top: 1px solid var(--border);
-  padding-top: 10px;
 }
 .m.more {
   padding: 2px 0 8px;
@@ -3147,6 +3077,13 @@ fieldset.plain {
   border-radius: 2px;
   background: var(--fill-danger);
 }
+.mdot.foe {
+  background: var(--fill-accent);
+}
+.lagebox .link {
+  align-self: flex-start;
+  font-size: 12px;
+}
 .mdot.off {
   background: none;
   border: 2px solid var(--text-secondary);
@@ -3359,6 +3296,22 @@ fieldset.plain {
   right: 304px;
   bottom: 14px;
 }
+/* Felder ausgeblendet (RCP-0068): nur Kopf und Werkzeuge bleiben über der Karte */
+.mapview.nofields .mapleft,
+.mapview.nofields .mapside {
+  display: none;
+}
+.mapview.nofields > .head,
+.mapview.nofields > .alertbar {
+  margin: 0 14px 10px;
+}
+.mapview.nofields .maptools,
+.mapview.nofields .mapread {
+  left: 14px;
+}
+.mapview.nofields .maperror {
+  right: 14px;
+}
 
 /* ---------- Spieler & Tracker (RCP-0066): Suche über die ganze Breite, gewählter Spieler neben der Liste ---------- */
 .trackadd {
@@ -3421,4 +3374,67 @@ fieldset.plain {
 .dockinfo .cap {
   justify-content: flex-start;
   gap: 4px;
+}
+
+/* Basen nach Mockup 07 (RCP-0068): Basen als Karten, Geräte und Kameras neben den Türcodes */
+.baselist {
+  padding: 0;
+  gap: 8px;
+  border: 0;
+  background: none;
+}
+.baserow {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.baserow.on {
+  border-color: var(--fill-accent);
+}
+.baserefs .line .ok {
+  color: var(--text-success);
+}
+.baserefs .line .warn {
+  color: var(--text-accent);
+}
+.baserefs .line .bad {
+  color: var(--text-danger);
+}
+@media (min-width: 1500px) {
+  .basedetail:has(> .baserefs) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 280px;
+  }
+  .basedetail > .basemain {
+    grid-column: 1 / -1;
+  }
+  .basedetail > .baserefs {
+    grid-column: 2;
+    grid-row: 2;
+  }
+}
+
+/* Geräte & Kameras nach Mockup 07 (RCP-0068): Geräte als Kacheln, Kameras in einer Spalte daneben */
+.devcols {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.devmain,
+.devside {
+  min-width: 0;
+}
+@media (min-width: 1200px) {
+  .devcols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    gap: 20px;
+    align-items: start;
+  }
+  .devside .camgrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .devside > .devgroup:first-child > .ttl {
+    margin-top: 0;
+  }
 }

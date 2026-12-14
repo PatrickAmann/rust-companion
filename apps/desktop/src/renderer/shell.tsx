@@ -2,9 +2,10 @@
 // Nur Anzeige aus Ständen, die der Hauptprozess ohnehin führt (Übersicht, Alarme, Geräte, Protokoll);
 // keine eigene Anfrage an Rust+ und keine eigenen Kanäle.
 import { useEffect, useState } from 'react';
-import type { AlarmsState, DeviceSummary, Overview, TeamMemberSummary } from '../shared/api.js';
+import type { AlarmsState, DeviceSummary, Overview, TeamMemberSummary, TrackerState } from '../shared/api.js';
 import { ago, countdown, QUICK_MINUTES, teamOnlineText, useEvents, useNow, useTimerActions } from './alarms.js';
 import { stepsText, useAutomation } from './automation.js';
+import { onChangedReload } from './changed.js';
 import { useDevices } from './devices.js';
 import { CLOCK, duration, NUMBER } from './ui.js';
 
@@ -13,6 +14,9 @@ const OVERVIEW_POLL_MS = 5_000;
 const DOCK_SWITCHES = 4;
 const DOCK_TIMERS = 4;
 const LOG_ROWS = 5;
+/** Getrackte Gegner in der Lage-Spalte: höchstens so viele Zeilen, gelesen in diesem Takt */
+const TRACKED_ROWS = 5;
+const TRACKED_POLL_MS = 15_000;
 const DAY_MS = 24 * 3_600_000;
 
 /** Stand der Übersicht für den Rahmen; `key` ist der gezeigte Server (bei einem Wechsel beginnt der Stand neu) */
@@ -194,17 +198,83 @@ export function LageLog() {
   );
 }
 
+/**
+ * Getrackte Gegner, die online sind (RCP-0068): liest nur den Stand, den der Hauptprozess ohnehin führt
+ * (`tracker()` ohne `open`: kein Abruf am Companion-Server). Ohne Anmeldung oder ohne getrackte Spieler kein Feld.
+ */
+export function LageTracked(props: { relayId: string | undefined; goTracker: () => void }) {
+  const [data, setData] = useState<TrackerState>();
+  const now = useNow(30_000);
+  useEffect(() => {
+    let alive = true;
+    setData(undefined);
+    const load = () =>
+      window.rc.tracker().then(
+        (t) => {
+          if (alive) setData(t);
+        },
+        () => undefined,
+      );
+    void load();
+    const timer = setInterval(load, TRACKED_POLL_MS);
+    // An- und Abmelden und neue Listen meldet der Hauptprozess: dann sofort (gebremst) neu lesen
+    const off = onChangedReload(() => (alive ? load() : undefined));
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      off();
+    };
+  }, [props.relayId]);
+  if (!data || data.remote === null || data.tracked === 0 || data.relayId !== (props.relayId ?? null)) return null;
+  const rest = data.online.length - TRACKED_ROWS;
+  return (
+    <div className="lagebox" data-testid="lage-tracked">
+      <div className="cap">
+        <span>Getrackte Gegner</span>
+        <span>
+          {data.online.length} von {data.tracked} online
+        </span>
+      </div>
+      {data.online.length === 0 ? <div className="sub">Niemand online</div> : null}
+      {data.online.slice(0, TRACKED_ROWS).map((p) => (
+        <div className="lagemember" key={p.id} data-testid="lage-tracked-row">
+          <span className="mdot foe" aria-hidden="true" />
+          <span className="who">
+            <span className="nm">{p.name}</span>
+            <span className="sub">
+              {p.known ? 'seit' : 'mindestens seit'} {duration(Math.max(0, now - p.since))}
+              {p.groups.length > 0 ? ` · ${p.groups.join(', ')}` : ''}
+            </span>
+          </span>
+        </div>
+      ))}
+      {rest > 0 ? <div className="sub">… und {rest} weitere</div> : null}
+      {data.stale || data.reason !== null ? (
+        <div className="sub" data-testid="lage-tracked-stale">
+          {data.reason ?? 'Letzter Stand, älter als 5 min'}
+        </div>
+      ) : null}
+      <button type="button" className="link" data-testid="lage-tracked-open" onClick={props.goTracker}>
+        Spieler &amp; Tracker
+      </button>
+    </div>
+  );
+}
+
 /** Linke Spalte: jüngster Alarm, Team und die letzten Ereignisse des aktiven Servers */
 export function Lage(props: {
   overview: Overview | undefined;
   alarms: AlarmsState | undefined;
   goAlarms: () => void;
   reloadAlarms: () => void;
+  relayId: string | undefined;
+  goTracker: () => void;
 }) {
   return (
     <aside className="lage" aria-label="Lage" data-testid="lage">
       <LageAlarm alarms={props.alarms} goAlarms={props.goAlarms} reloadAlarms={props.reloadAlarms} />
       <LageTeam overview={props.overview} />
+      <LageTracked relayId={props.relayId} goTracker={props.goTracker} />
       <LageLog />
     </aside>
   );

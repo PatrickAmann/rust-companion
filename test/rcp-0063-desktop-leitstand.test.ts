@@ -49,12 +49,14 @@ describe('RCP-0063 Rahmen „Leitstand“', () => {
 
   it('[AK C] der Rahmen fragt den Hauptprozess selbst nur nach dem Stand der Übersicht, alles andere über bestehende Bausteine', () => {
     const direct = [...shell.matchAll(/window\.rc\.(\w+)/g)].map((m) => m[1]);
-    // dazu „Gelesen“ am Alarm (RCP-0067, früher in der Übersicht)
-    expect([...new Set(direct)].sort()).toEqual(['markAlarmsRead', 'overview']);
+    // dazu „Gelesen“ am Alarm (RCP-0067, früher in der Übersicht) und der Stand der Trackerliste (RCP-0068)
+    expect([...new Set(direct)].sort()).toEqual(['markAlarmsRead', 'overview', 'tracker']);
+    // die Lage-Spalte löst keinen Abruf am Companion-Server aus: `tracker()` ohne `open`
+    expect(shell).toContain('window.rc.tracker()');
     // eigene Kennungen: die der Ansichten (Schalter, Timer, Team) bleiben eindeutig
     for (const id of [...shell.matchAll(/data-testid="([^"]+)"/g)].map((m) => m[1])) {
       expect(id).toMatch(
-        /^(status-strip|lage|lage-member|alarm-bar|alarm-bar-open|alarm-bar-read|dock-(switch|quick|scenes|scene|timers|timer|running|notice))$/,
+        /^(status-strip|lage|lage-member|lage-tracked|lage-tracked-row|lage-tracked-stale|lage-tracked-open|alarm-bar|alarm-bar-open|alarm-bar-read|dock-(switch|quick|scenes|scene|timers|timer|running|notice))$/,
       );
     }
   });
