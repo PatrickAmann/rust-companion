@@ -1,6 +1,6 @@
 // Verlauf getrackter Spieler (RCP-0041, in den Kern gezogen mit RCP-0051): aus jedem erfolgreichen
 // Battlemetrics-Abruf je getracktem Spieler aneinander anschließende Abschnitte „online“ oder „offline“ in
-// `bm_observed`. Nutzen Desktop-App (solange sie läuft) und Bot (rund um die Uhr) in derselben Fassung.
+// `bm_observed`. Nutzt der Bot (rund um die Uhr); die Desktop-App hat seit RCP-0061 keinen eigenen Verlauf mehr.
 import { and, desc, eq, gt, inArray, lt, lte, sql } from 'drizzle-orm';
 import type { BmSnapshot } from './bm.js';
 import type { Db } from './db/index.js';
@@ -100,8 +100,9 @@ export function createBmHistory(opts: {
   /**
    * Läuft der Prozess dauerhaft (Bot), bliebe `plausible` nach einer Pause über `PLAUSIBLE_MS` bis zum Neustart falsch
    * und die Aufbewahrung liefe nie. Mit `confirmMs` gilt eine neue Zeit, sobald erfolgreiche Abrufe so lange ohne
-   * Rücksprung jenseits der bekannten Zeit weitergelaufen sind. Ohne Angabe (Desktop-App, die oft neu startet und
-   * dabei die Zeit aus `bm_observed` übernimmt) nie: dort schützt der Lauf vor jeder vorgestellten Uhr.
+   * Rücksprung jenseits der bekannten Zeit weitergelaufen sind. Ohne Angabe (so nutzte es die Desktop-App bis RCP-0061,
+   * die oft neu startete und dabei die Zeit aus `bm_observed` übernahm) nie: dann schützt der Lauf vor jeder
+   * vorgestellten Uhr.
    */
   confirmMs?: number;
 }): BmHistory {

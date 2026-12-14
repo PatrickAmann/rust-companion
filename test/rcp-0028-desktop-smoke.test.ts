@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { openDb } from '../packages/core/src/db/index.js';
-import { devices, rustState, servers } from '../packages/core/src/db/schema.js';
+import { bmTracked, devices, rustState, servers } from '../packages/core/src/db/schema.js';
 import {
   desktopDir,
   electronBinary,
@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|adoptTrackerList|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionLogin|companionLogout|copyBaseCode|copySharedCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteMySharedBases|deleteRule|deleteScene|deleteSharedBase|deleteSharedCode|devices|dismissTrackerAdopt|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|onboarding|openBmTokens|openCamera|openRelease|openSteamKeys|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeBmToken|removeCamera|removeCompanion|removeDevice|removeSteamKey|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revealSharedCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|saveSharedBase|saveSharedCode|searchBmServers|serverSetup|serverSetupAuto|serverSetupLink|serverSetupMain|serverSetupPiscord|serverSetupServer|serverSetupUnlink|setAutoServer|setAutomationOptions|setBaseCodeVisibility|setBaseVisibility|setBasesShowTeam|setBmToken|setCompanion|setMapLayers|setMapPaths|setMinimap|setOilRig|setOnboarding|setRuleEnabled|setSettings|setSteamKey|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|steamKey|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionLogin|companionLogout|copyBaseCode|copySharedCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteMySharedBases|deleteRule|deleteScene|deleteSharedBase|deleteSharedCode|devices|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|onboarding|openCamera|openRelease|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeCamera|removeCompanion|removeDevice|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revealSharedCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|saveSharedBase|saveSharedCode|searchBmServers|serverSetup|serverSetupAuto|serverSetupLink|serverSetupMain|serverSetupPiscord|serverSetupServer|serverSetupUnlink|setAutoServer|setAutomationOptions|setBaseCodeVisibility|setBaseVisibility|setBasesShowTeam|setMapLayers|setMapPaths|setMinimap|setOilRig|setOnboarding|setRuleEnabled|setSettings|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -134,15 +134,17 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     );
     expect(await cdp.eval('document.querySelector("[data-testid=server-chip]").innerText')).toContain('Weekly');
 
-    // RCP-0041: „Spieler & Tracker“ ohne Token erklärt das Modul (bis dahin stand hier der Platzhalter)
+    // RCP-0061: „Spieler & Tracker“ ohne Anmeldung am Companion-Server erklärt, wie es dazu kommt
     await cdp.eval('document.querySelector("nav button[data-view=tracker]").click()');
-    await cdp.waitFor('!!document.querySelector("[data-testid=tracker-intro]")', 'Erklärung ohne Token');
-    expect(await cdp.eval('document.querySelector("[data-testid=tracker-intro]").innerText')).toContain('Freiwillig');
+    await cdp.waitFor('!!document.querySelector("[data-testid=tracker-signin]")', 'Erklärung ohne Anmeldung');
+    expect(await cdp.eval('document.querySelector("[data-testid=tracker-signin]").innerText')).toContain(
+      'Melde dich am Companion-Server an',
+    );
     expect(await cdp.eval('document.querySelector("h1").innerText')).toBe('Spieler & Tracker');
     expect(await cdp.eval('!!document.querySelector("[data-testid=view-placeholder]")')).toBe(false);
-    expect(await cdp.eval('window.rc.tracker().then((t) => [t.available, t.token, t.online.length])')).toEqual([
-      true,
-      false,
+    expect(await cdp.eval('window.rc.tracker().then((t) => [t.remote, t.refusal, t.online.length])')).toEqual([
+      null,
+      null,
       0,
     ]);
 
@@ -997,7 +999,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const rust = path.join(dataDir, 'probe-rust');
       const enemy = 'Probe Gegner (Eins)';
       const steamId = '76561190000000042';
-      expect(await cdp.eval('window.rc.setBmToken("probe-bm-token-0123456789").then((r) => r.ok)')).toBe(true);
+      // RCP-0061: „Tracken“ gibt es nur mit Anmeldung am Companion-Server
+      expect(await cdp.eval('window.rc.companionLogin("https://probe.invalid", "PC").then((r) => r.ok)')).toBe(true);
 
       // aus: die Ansicht sagt es und führt zur Einstellung
       await nav('fights');
@@ -1104,7 +1107,9 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await click('[data-testid=fight-track]');
       await cdp.waitFor('!!document.querySelector("[data-testid=view-tracker] [data-testid=add-input]")', 'Tracker');
       expect(await cdp.eval('document.querySelector("[data-testid=add-input]").value')).toBe(steamId);
-      expect(await cdp.eval('window.rc.tracker().then((t) => t.tracked)')).toBe(0);
+      expect(await cdp.eval('window.rc.tracker().then((t) => JSON.stringify(t.groups).includes("Probe Gegner"))')).toBe(
+        false,
+      );
       await shots(cdp, 'kaempfe-tracken');
 
       // RCP-0050: Fallen, Geschütze, NPCs unter „Umwelt“ (Tiere zählen nicht); einem Unbekannten einen Namen zuweisen und wieder aufheben
@@ -1134,6 +1139,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const unknown = 'gegen Unbekannt #3';
       // der neueste Kampf: der Unbekannte aus dem Probe-Log
       expect(await text('[data-testid=fight] [data-testid=fight-who]')).toBe(unknown);
+      // RCP-0061: getrackte Spieler zur Auswahl kommen aus der Liste des Companion-Servers
+      await cdp.waitFor('window.rc.tracker().then((t) => t.groups.length > 0)', 'Liste vom Server');
       await click('[data-testid=fight] [data-testid=fight-assign]');
       await cdp.waitFor('!!document.querySelector("[data-testid=assign-name]")', 'Zuweisen-Feld');
       const info = await text('[data-testid=assign-panel]');
@@ -1143,7 +1150,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
         await cdp.eval(
           '[...document.querySelectorAll("[data-testid=assign-select] option")].map((o) => o.textContent)',
         ),
-      ).toEqual(['Freier Name …', enemy]);
+      ).toEqual(['Freier Name …', enemy, 'Hannelore', 'sprinkles', 'xX<b>RoofCamper</b>Xx']);
       await typeInto(cdp, '[data-testid=assign-name]', 'Probe Zugewiesen');
       await shots(cdp, 'kaempfe-zuweisen');
       await click('[data-testid=assign-submit]');
@@ -1267,573 +1274,155 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     90_000,
   );
 
-  // RCP-0041: Spieler und Tracker gegen das unechte Battlemetrics des Probe-Modus (kein Netz)
+  // RCP-0061: nur noch mit Companion-Server; Aufräumen der entfallenen Geheimnisse beim ersten Start, Tracker ohne
+  // Anmeldung, fester Assistent, Ausfall des Servers (Rust+ läuft weiter), „Kein Zugang“
   it.skipIf(!!packagedApp)(
-    '[RCP-0041] Token hinterlegen, Server zuordnen, tracken mit Gruppe, Login-Ereignis, Verlauf, entfernen, Token entfernen',
+    '[RCP-0061] Aufräumen beim Start, Einstellungen ohne Token, Tracker ohne Anmeldung, Ausfall des Servers, Kein Zugang',
     async () => {
       const dataDir = tmp();
+      // Bestand einer älteren Fassung: eigener Battlemetrics-Token, Steam-Schlüssel, Geräte-Token von Hand, lokale Liste
+      const bmToken = 'GEHEIM-bm-token-0061-abcdefghijklmnop';
+      const steamKey = 'GEHEIMSTEAMKEY0061ABCDEFGHIJKLMNO';
+      const handToken = 'rc_GEHEIM-hand-token-0061-abcdefghij';
+      {
+        const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
+        db.insert(rustState)
+          .values([
+            { key: 'desktopBmToken', value: JSON.stringify(bmToken) },
+            { key: 'desktopSteamKey', value: JSON.stringify(steamKey) },
+            { key: 'desktopTrackerSteamIds', value: JSON.stringify({ '900105': '76561190000000555' }) },
+            {
+              key: 'desktopServerToken',
+              value: JSON.stringify({ address: 'https://probe.invalid', token: handToken, via: 'token' }),
+            },
+            { key: 'desktopServerCache', value: JSON.stringify({ address: 'https://probe.invalid' }) },
+            { key: 'desktopOnboarding', value: JSON.stringify({ v: 1, path: 'solo', status: 'skipped' }) },
+          ])
+          .run();
+        db.insert(bmTracked)
+          .values({ bmPlayerId: '900105', groupKey: 'eigene', groupName: 'Eigene', name: '.psY' })
+          .run();
+        db.$client.close();
+      }
       const { cdp } = await paired(dataDir);
       const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
       const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
       const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
       const nav = (view: string) => click(`nav button[data-view=${view}]`);
-      const token = 'probe-bm-token-0123456789';
+      const top = () => cdp.eval('document.querySelector(".content").scrollTop = 0');
 
-      // ohne Token: Erklärung, Link nur über den festen Kanal, keine Anfrage
-      await nav('tracker');
-      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-intro]")', 'Erklärung ohne Token');
-      expect(await text('[data-testid=tracker-intro]')).toContain('offizielle API');
-      expect(await count('[data-testid=view-tracker] [data-testid=skeleton]')).toBe(0);
-      await shots(cdp, 'tracker-ohne-token');
-      await click('[data-testid=tracker-token-page]');
-      await cdp.waitFor('window.rc.probe("state").then((s) => s.opened.length === 1)', 'Token-Seite geöffnet');
-      expect(await cdp.eval('window.rc.probe("state").then((s) => [s.opened, s.bmRequests])')).toEqual([
-        ['https://www.battlemetrics.com/developers'],
-        0,
-      ]);
+      const startLog = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(startLog).toContain('app: Aufgeräumt (RCP-0061)');
+      for (const secret of [bmToken, steamKey, handToken, '76561190000000555']) expect(startLog).not.toContain(secret);
+      {
+        const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
+        const keys = db
+          .select()
+          .from(rustState)
+          .all()
+          .map((r) => r.key);
+        const tracked = db.select().from(bmTracked).all();
+        db.$client.close();
+        for (const gone of [
+          'desktopBmToken',
+          'desktopSteamKey',
+          'desktopTrackerSteamIds',
+          'desktopServerToken',
+          'desktopServerCache',
+        ]) {
+          expect(keys, gone).not.toContain(gone);
+        }
+        expect(keys).toContain('desktopOnboarding');
+        expect(tracked).toEqual([]);
+      }
 
-      // Einstellungen: falscher Token wird abgelehnt, richtiger geprüft und hinterlegt; das Feld ist ein Passwortfeld
-      await click('[data-testid=tracker-settings]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=bm-token-state]")', 'Abschnitt Battlemetrics');
-      expect(await text('[data-testid=bm-token-state]')).toBe('nicht hinterlegt');
-      expect(await cdp.eval('document.querySelector("[data-testid=bm-token]").type')).toBe('password');
-      await typeInto(cdp, '[data-testid=bm-token]', 'falscher-token-0123456789');
-      await click('[data-testid=bm-token-save]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=bm-token-note]")', 'Meldung zum Token');
-      expect(await text('[data-testid=bm-token-note]')).toContain('lehnt den Token ab');
-      expect(await text('[data-testid=bm-token-state]')).toBe('nicht hinterlegt');
-      await typeInto(cdp, '[data-testid=bm-token]', token);
-      await click('[data-testid=bm-token-save]');
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=bm-token-state]")?.innerText === "hinterlegt"',
-        'Token hinterlegt',
-      );
-      expect(await text('[data-testid=bm-token-note]')).toBe('Token geprüft und hinterlegt.');
-      expect(await cdp.eval('document.querySelector("[data-testid=bm-token]").value')).toBe('');
-      // der Token steht nirgends in der Oberfläche und kommt über keinen Aufruf zurück
-      expect(await cdp.eval(`document.documentElement.outerHTML.includes(${JSON.stringify(token)})`)).toBe(false);
-      expect(
-        await cdp.eval(
-          `Promise.all([window.rc.tracker(), window.rc.settings(), window.rc.state()]).then((a) => JSON.stringify(a).includes(${JSON.stringify(token)}))`,
-        ),
-      ).toBe(false);
-      await cdp.eval('document.querySelector("[data-testid=battlemetrics]").scrollIntoView()');
-      await shots(cdp, 'einstellungen-battlemetrics');
-
-      // Zuordnung: der Name des Probe-Servers ist bei Battlemetrics nicht genau gleich, also von Hand über die Suche
-      await nav('tracker');
-      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-mapping]")', 'Zuordnung');
-      expect(await text('[data-testid=tracker-mapping]')).toContain('noch kein Battlemetrics-Server zugeordnet');
-      expect(await cdp.eval('document.querySelector("[data-testid=mapping-input]").value')).toBe(
-        'Probe-Server | Solo/Duo | Monthly',
-      );
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=online-reason]")?.innerText.includes("kein Server zugeordnet")',
-        'Grund ohne Zuordnung',
-      );
-      await click('[data-testid=mapping-submit]');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=mapping-hit]").length === 2', 'zwei Treffer');
-      await click('[data-testid=mapping-hit] button');
-      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-mapped]")', 'zugeordnet');
-      expect(await text('[data-testid=tracker-mapped]')).toContain('Probe-Server | Solo/Duo | Monthly [EU]');
-      expect(await text('[data-testid=tracker-mapped]')).toContain('ID 9000001');
-
-      // Online-Liste: längste Sitzung zuerst, Namen als Text, Suche
-      await cdp.waitFor('document.querySelectorAll("[data-testid=online-player]").length === 6', 'sechs online');
-      expect(await text('[data-testid=online-player]')).toContain('Hannelore');
-      expect(await text('[data-testid=online-player]')).toMatch(/9 h \d+ min/);
-      expect(await text('[data-testid=tracker-online]')).toContain('xX<b>RoofCamper</b>Xx');
-      expect(await count('[data-testid=tracker-online] b')).toBe(0);
-      expect(await text('[data-testid=tracker-online]')).toContain('mind.');
-      expect(await text('[data-testid=online-stand]')).toMatch(/^Stand vor \d+ s · 6 online$/);
-      expect(await text('[data-testid=tracker-sub]')).toContain('eigener Token, offizielle API');
-      await typeInto(cdp, '[data-testid=online-search]', 'NOXX');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=online-player]").length === 1', 'Suche');
-      await typeInto(cdp, '[data-testid=online-search]', '');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=online-player]").length === 6', 'Suche geleert');
-      expect(await text('[data-testid=tracker-empty]')).toContain('Noch kein Spieler getrackt');
-
-      // tracken per Klick aus der Liste, mit Gruppe
-      const requests = () => cdp.eval<number>('window.rc.probe("state").then((s) => s.bmRequests)');
-      const before = await requests();
-      await click('[data-testid=online-player][data-player="900101"] [data-testid=online-track]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=track-form]")', 'Formular');
-      await typeInto(cdp, '[data-testid=track-group]', 'Nachbarn Ost');
-      await click('[data-testid=track-submit]');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 1', 'ein Spieler getrackt');
-      expect(await text('[data-testid=tracker-group] h2')).toContain('Gruppe „Nachbarn Ost“');
-      expect(await text('[data-testid=group-online]')).toBe('1 von 1 online');
-      expect(await text('[data-testid=notice]')).toBe('Getrackt: Hannelore (Gruppe Nachbarn Ost)');
-      // aus der Online-Liste: keine zusätzliche Anfrage
-      expect(await requests()).toBe(before);
-      expect(await text('[data-testid=online-player][data-player="900101"]')).toContain('Nachbarn Ost');
-
-      // tracken per ID (offline) über „Spieler hinzufügen“ (RCP-0046: die Zeile ist immer da)
-      expect(await cdp.eval('document.querySelector("[data-testid=add-input]").placeholder')).toBe(
-        'Name im Spiel, z. B. .psY',
-      );
-      await typeInto(cdp, '[data-testid=add-group]', 'Nachbarn Ost');
-      await typeInto(cdp, '[data-testid=add-input]', 'https://www.battlemetrics.com/players/900104');
-      await click('[data-testid=add-submit]');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 2', 'zwei getrackt');
-      expect(await requests()).toBe(before + 1);
-      expect(await cdp.eval('document.querySelector("[data-testid=add-input]").value')).toBe('');
-      expect(await count('[data-testid=add-lookup]')).toBe(0);
-      expect(await text('[data-testid=tracked][data-player="900104"] [data-testid=tracked-status]')).toMatch(
-        /^offline · seit /,
-      );
-      expect(await text('[data-testid=group-online]')).toBe('1 von 2 online');
-
-      // Login per Probe-Auslöser: Status, Ereignis der Art „Tracker“, Benachrichtigung
-      expect(await cdp.eval('window.rc.probe("bm")')).toBe(true);
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=tracked][data-player=\\"900104\\"] [data-testid=tracked-status]")?.innerText === "online"',
-        'Bärbel online',
-      );
-      expect(await text('[data-testid=group-online]')).toBe('2 von 2 online');
-      expect(
-        await cdp.eval(
-          'window.rc.events({ kinds: ["tracker"] }).then((p) => p.events.map((e) => [e.kind, e.type, e.text]))',
-        ),
-      ).toEqual([['tracker', 'login', 'Login: Bärbel (Nachbarn Ost)']]);
-      expect(await cdp.eval('window.rc.probe("state").then((s) => s.shown.map((n) => n.title))')).toContain(
-        'Login: Bärbel (Nachbarn Ost)',
-      );
-
-      // Raid-Alarm trägt die Zeilen des Moduls
-      await cdp.eval('window.rc.probe("alarm")');
-      await cdp.waitFor(
-        'window.rc.events({ kinds: ["alarm"], scope: "all" }).then((p) => p.events.length === 1)',
-        'Alarm im Protokoll',
-      );
-      const enemies = await cdp.eval<string[]>(
-        'window.rc.events({ kinds: ["alarm"], scope: "all" }).then((p) => p.events[0].alarm.enemies)',
-      );
-      expect(enemies[0]).toMatch(/^Getrackte Gegner online: Nachbarn Ost 2 von 2: Hannelore \(9 h \d+ min\), Bärbel/);
-      expect(enemies[1]).toMatch(/^Zuletzt eingeloggt: Bärbel \d\d:\d\d$/);
-      await nav('alarms');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=timeline-enemies]").length === 2', 'Gegner im Alarm');
-      expect(await text('[data-testid=timeline-item]')).toContain('Getrackte Gegner online');
-      await click('[data-filter=tracker]');
-      await cdp.waitFor(
-        'document.querySelectorAll("[data-testid=eventlog] [data-testid=event]").length === 1',
-        'Filter Tracker',
-      );
-      await shots(cdp, 'alarme-gegner');
-
-      // Verlauf: gestellte Beobachtung, Wochenwerte und Raster
-      await nav('tracker');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 2', 'Ansicht wieder da');
-      expect(await cdp.eval('window.rc.probe("bmHistory", "900104")')).toBe(true);
-      await click('[data-testid=tracked][data-player="900104"] [data-testid=tracked-history]');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=history-week]").length === 8', 'acht Wochen');
-      expect(await count('[data-testid=history-heat] .hc')).toBe(168);
-      expect(await count('[data-testid=history-heat] .hc.nd')).toBeGreaterThan(40);
-      expect(await count('[data-testid=history-heat] .hc:not(.nd):not(.h0)')).toBeGreaterThan(10);
-      expect(await text('[data-testid=history-coverage]')).toMatch(/^Beobachtet seit .+ online\. Die App sieht nur/);
-      expect(await text('[data-testid=tracker-history] h2')).toContain('Bärbel');
-      expect(await text('[data-testid=tracked][data-player="900104"]')).toMatch(/\d+ (h|min)/);
-      await shots(cdp, 'tracker');
-      await cdp.eval('document.querySelector("[data-testid=tracker-history]").scrollIntoView()');
-      await shots(cdp, 'tracker-verlauf');
-
-      // RCP-0046: per SteamID hinzufügen. Der Probe-Token darf nicht abgleichen: Ausweichweg über den Steam-Namen,
-      // Kandidatenliste, der Nutzer wählt; die SteamID steht danach als eigene Angabe am Spieler.
-      const steamId = '76561190000000101';
-      const steamRequests = () => cdp.eval<number>('window.rc.probe("state").then((s) => s.steamRequests)');
-      expect(await steamRequests()).toBe(0);
-      // Vanity-Adresse: abgelehnt, ohne Anfrage
-      const beforeAdd = await requests();
-      await typeInto(cdp, '[data-testid=add-input]', 'steamcommunity.com/id/irgendwer');
-      await click('[data-testid=add-submit]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=add-problem]")', 'Vanity-Adresse abgelehnt');
-      expect(await text('[data-testid=add-problem]')).toContain('17-stellige SteamID64');
-      expect([await requests(), await steamRequests()]).toEqual([beforeAdd, 0]);
-      await typeInto(cdp, '[data-testid=add-input]', `steamcommunity.com/profiles/${steamId}`);
-      await click('[data-testid=add-submit]');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=add-candidate]").length === 2', 'zwei Kandidaten');
-      expect(await count('[data-testid=add-problem]')).toBe(0);
-      expect(await cdp.eval('document.querySelector("[data-testid=add-lookup]").dataset.via')).toBe('steamName');
-      expect(await text('[data-testid=add-note]')).toBe(
-        'Battlemetrics verrät zu Spielern keine SteamID. Gefunden über den Steam-Namen „noxx“; bitte den richtigen Spieler wählen.',
-      );
-      expect(await text('[data-testid=add-candidate][data-player="900106"]')).toMatch(/noxx\s+online · BM-ID 900106/);
-      expect(await text('[data-testid=add-candidate][data-player="900198"]')).toMatch(
-        /noxx_tv\s+offline · zuletzt gesehen .+ · BM-ID 900198/,
-      );
-      // Abgleich (abgelehnt) und Namenssuche: zwei Anfragen an Battlemetrics, eine an Steam; noch niemand getrackt
-      expect([await requests(), await steamRequests()]).toEqual([beforeAdd + 2, 1]);
-      expect(await count('[data-testid=tracked]')).toBe(2);
-      await cdp.eval('document.querySelector("[data-testid=add-panel]").scrollIntoView()');
-      await shots(cdp, 'tracker-kandidaten');
-      // ein Spieler, der nicht in der Liste stand, lässt sich über die Brücke nicht tracken
-      expect(await cdp.eval('window.rc.pickTrackedPlayer("900199", "")')).toEqual({
-        ok: false,
-        text: 'Dieser Spieler stammt nicht aus der letzten Suche. Bitte erneut suchen.',
-      });
-      await click('[data-testid=add-candidate][data-player="900198"] [data-testid=add-pick]');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 3', 'Kandidat getrackt');
-      expect(await text('[data-testid=notice]')).toBe('Getrackt: noxx_tv (Gruppe Nachbarn Ost)');
-      expect(await text('[data-testid=tracked-steam][data-player="900198"]')).toBe(
-        `SteamID (eigene Angabe) ${steamId}`,
-      );
-      expect(await count('[data-testid=tracked-steam]')).toBe(1);
-      expect(await requests()).toBe(beforeAdd + 3);
-      // der Kandidat zeigt jetzt seine Gruppe
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=add-candidate][data-player=\\"900198\\"]") !== null',
-        'Liste bleibt',
-      );
-      await shots(cdp, 'tracker-steamid');
-      // die zweite Suche direkt danach: Namenssuche, der Abgleich wird nicht noch einmal versucht (gemerkte Sperre)
-      await new Promise((r) => setTimeout(r, 2100));
-      await typeInto(cdp, '[data-testid=add-input]', steamId);
-      await click('[data-testid=add-submit]');
-      await cdp.waitFor('window.rc.probe("state").then((s) => s.steamRequests === 2)', 'zweite Suche');
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=add-candidate][data-player=\\"900198\\"] .badge")?.innerText === "Nachbarn Ost"',
-        'Kandidat mit Gruppe',
-      );
-      expect(await requests()).toBe(beforeAdd + 4);
-      await click('[data-testid=add-close]');
-      await cdp.waitFor('!document.querySelector("[data-testid=add-lookup]")', 'Liste geschlossen');
-      // wieder entfernen: die SteamID fällt mit weg (die folgenden Schritte rechnen mit zwei Spielern)
-      expect(await cdp.eval('window.rc.untrackPlayer("900198", null).then((r) => r.ok)')).toBe(true);
-      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 2', 'wieder zwei');
-
-      // Logout per Probe-Auslöser
-      await cdp.eval('window.rc.probe("bm")');
-      await cdp.waitFor(
-        'window.rc.events({ kinds: ["tracker"] }).then((p) => p.events[0]?.type === "logout")',
-        'Logout im Protokoll',
-      );
-
-      // Gruppe umbenennen, Spieler entfernen (mit Bestätigung), Gruppe entfernen
-      await click('[data-testid=group-rename]');
-      await typeInto(cdp, '[data-testid=group-name]', 'Feinde');
-      await click('[data-testid=group-rename-save]');
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=tracker-group] h2")?.innerText.includes("Gruppe „Feinde“")',
-        'umbenannt',
-      );
-      await click('[data-testid=tracked][data-player="900104"] [data-testid=tracked-remove]');
-      expect(await count('[data-testid=tracked]')).toBe(2);
-      await click('[data-testid=remove-confirm]');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 1', 'entfernt');
-      expect(await cdp.eval('window.rc.trackerHistory("900104")')).toBeNull();
-      await click('[data-testid=group-remove]');
-      await click('[data-testid=group-remove-confirm]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-empty]")', 'Gruppe entfernt');
-
-      // im Log der App und im Ereignisprotokoll steht der Token nicht; in der Datenbank genau einmal
-      const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
-      expect(logText).toContain('Token hinterlegt');
-      expect(logText).not.toContain(token);
-      expect(logText).not.toContain('falscher-token');
-      // RCP-0046: die eingegebene SteamID steht nicht im Log
-      expect(logText).not.toContain(steamId);
-      expect(logText).toContain('Abgleich per SteamID mit diesem Token nicht möglich (UNAUTHORIZED)');
-
-      // Token entfernen: Modul aus, keine Anfrage mehr
-      await nav('settings');
-      await cdp.waitFor('!!document.querySelector("[data-testid=bm-token-remove]")', 'Token entfernen');
-      await click('[data-testid=bm-token-remove]');
-      await click('[data-testid=bm-token-remove-confirm]');
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=bm-token-state]")?.innerText === "nicht hinterlegt"',
-        'Token entfernt',
-      );
-      const after = await requests();
-      await nav('tracker');
-      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-intro]")', 'wieder die Erklärung');
-      expect(await cdp.eval('window.rc.probe("bm")')).toBe(true);
-      expect(await requests()).toBe(after);
-      const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
-      const state = db.select().from(rustState).all();
-      db.$client.close();
-      expect(state.some((r) => r.value.includes(token))).toBe(false);
-    },
-    120_000,
-  );
-
-  // RCP-0047: eigener Steam-API-Schlüssel gegen die unechte Steam Web API des Probe-Modus (kein Netz)
-  it.skipIf(!!packagedApp)(
-    '[RCP-0047] Limit der Community-Seite mit Verweis, Schlüssel hinterlegen, SteamID und Adresse über die Web API, Schlüssel entfernen',
-    async () => {
-      const dataDir = tmp();
-      const { cdp } = await paired(dataDir);
-      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
-      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
-      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
-      const nav = (view: string) => click(`nav button[data-view=${view}]`);
-      const probe = () =>
-        cdp.eval<{ steamRequests: number; steamApiRequests: number; opened: string[] }>('window.rc.probe("state")');
-      const key = 'probe0123456789abcdef0123456789ab';
-      const wrong = 'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF';
-      const steamId = '76561190000000101';
-      const pause = () => new Promise((r) => setTimeout(r, 2100));
-
-      // Battlemetrics-Token und Zuordnung über die Brücke (der Weg über die Oberfläche steht im Test zu RCP-0041)
-      expect(await cdp.eval('window.rc.setBmToken("probe-bm-token-0123456789").then((r) => r.ok)')).toBe(true);
-      expect(await cdp.eval('window.rc.assignBmServer("9000001").then((r) => r.ok)')).toBe(true);
-      expect(await cdp.eval('window.rc.steamKey()')).toEqual({ available: true, key: false, rejected: false });
-
-      // ohne Schlüssel und mit Limit der Community-Seite: die Meldung nennt den eigenen Schlüssel und führt hin
-      expect(await cdp.eval('window.rc.probe("steamLimit", "community")')).toBe(true);
-      await nav('tracker');
-      await cdp.waitFor('!!document.querySelector("[data-testid=add-input]")', 'Spieler hinzufügen');
-      await typeInto(cdp, '[data-testid=add-input]', steamId);
-      await click('[data-testid=add-submit]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=add-steam-key]")', 'Verweis auf den Schlüssel');
-      expect(await text('[data-testid=add-problem]')).toMatch(
-        /zu viele Anfragen von diesem Anschluss.*eigenen Steam-API-Schlüssel \(Einstellungen → Steam\)/,
-      );
-      expect(await probe()).toMatchObject({ steamRequests: 1, steamApiRequests: 0 });
-      await cdp.eval('document.querySelector("[data-testid=add-panel]").scrollIntoView()');
-      await shots(cdp, 'steam-limit-ohne-schluessel');
-      await click('[data-testid=add-steam-key]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=steam-key-state]")', 'Abschnitt Steam');
-      expect(await text('[data-testid=steam-key-state]')).toBe('nicht hinterlegt');
-      expect(await count('[data-testid=steam] [data-testid=skeleton]')).toBe(0);
-      // der Sprung hat den Abschnitt in den sichtbaren Bereich geholt
-      expect(
-        await cdp.eval(
-          '(() => { const r = document.querySelector("[data-testid=steam]").getBoundingClientRect(); return r.top >= 0 && r.top < window.innerHeight; })()',
-        ),
-      ).toBe(true);
-      await shots(cdp, 'einstellungen-steam');
-
-      // Schlüssel-Seite: feste Adresse; falscher Schlüssel abgelehnt; richtiger geprüft und hinterlegt
-      await click('[data-testid=steam-key-page]');
-      await cdp.waitFor('window.rc.probe("state").then((s) => s.opened.length === 1)', 'Schlüssel-Seite geöffnet');
-      expect((await probe()).opened).toEqual(['https://steamcommunity.com/dev/apikey']);
-      expect(await cdp.eval('document.querySelector("[data-testid=steam-key]").type')).toBe('password');
-      await typeInto(cdp, '[data-testid=steam-key]', wrong);
-      await click('[data-testid=steam-key-save]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=steam-key-note]")', 'Meldung zum Schlüssel');
-      expect(await text('[data-testid=steam-key-note]')).toBe(
-        'Steam lehnt den Schlüssel ab. Bitte den Schlüssel prüfen.',
-      );
-      expect(await text('[data-testid=steam-key-state]')).toBe('nicht hinterlegt');
-      await typeInto(cdp, '[data-testid=steam-key]', key);
-      await click('[data-testid=steam-key-save]');
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=steam-key-state]")?.innerText === "hinterlegt"',
-        'Schlüssel hinterlegt',
-      );
-      expect(await text('[data-testid=steam-key-note]')).toBe('Schlüssel geprüft und hinterlegt.');
-      expect(await cdp.eval('document.querySelector("[data-testid=steam-key]").value')).toBe('');
-      // keine Antwort der Brücke nennt den Schlüssel
-      expect(
-        await cdp.eval(
-          `Promise.all([window.rc.steamKey(), window.rc.tracker(), window.rc.settings(), window.rc.state(), window.rc.info()]).then((a) => JSON.stringify(a).includes(${JSON.stringify(key)}))`,
-        ),
-      ).toBe(false);
-      expect((await probe()).steamApiRequests).toBe(2);
-      await shots(cdp, 'einstellungen-steam-hinterlegt');
-
-      // SteamID: der Name kommt jetzt von der Web API, die Community-Seite (weiter im Limit) wird nicht gefragt
-      await nav('tracker');
-      await cdp.waitFor('!!document.querySelector("[data-testid=add-input]")', 'Spieler hinzufügen');
-      await pause();
-      await typeInto(cdp, '[data-testid=add-input]', steamId);
-      await click('[data-testid=add-submit]');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=add-candidate]").length === 2', 'zwei Kandidaten');
-      expect(await text('[data-testid=add-note]')).toContain('Gefunden über den Steam-Namen „noxx“');
-      expect(await count('[data-testid=add-problem]')).toBe(0);
-      expect(await probe()).toMatchObject({ steamRequests: 1, steamApiRequests: 3 });
-      // Adresse …/id/<Name>: auflösen und weiter wie bei der SteamID (zwei Anfragen an die Web API)
-      await pause();
-      await typeInto(cdp, '[data-testid=add-input]', 'https://steamcommunity.com/id/noxx-probe');
-      await click('[data-testid=add-submit]');
-      await cdp.waitFor('window.rc.probe("state").then((s) => s.steamApiRequests === 5)', 'Adresse aufgelöst');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=add-candidate]").length === 2', 'zwei Kandidaten');
-      expect(await count('[data-testid=add-problem]')).toBe(0);
-      // nie von selbst getrackt
-      expect(await count('[data-testid=tracked]')).toBe(0);
-      // Limit der Web API: eigene Meldung, kein Rückfall auf die Community-Seite
-      expect(await cdp.eval('window.rc.probe("steamLimit", "api")')).toBe(true);
-      await pause();
-      await typeInto(cdp, '[data-testid=add-input]', steamId);
-      await click('[data-testid=add-submit]');
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=add-problem]")?.innerText.includes("mit deinem API-Schlüssel")',
-        'Limit der Web API',
-      );
-      expect((await probe()).steamRequests).toBe(1);
-
-      // Schlüssel entfernen: mit Bestätigung; danach nicht mehr in Datenbank und Log
-      await nav('settings');
-      await cdp.waitFor('!!document.querySelector("[data-testid=steam-key-remove]")', 'Schlüssel entfernen');
-      await click('[data-testid=steam-key-remove]');
-      await click('[data-testid=steam-key-remove-confirm]');
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=steam-key-state]")?.innerText === "nicht hinterlegt"',
-        'Schlüssel entfernt',
-      );
-      expect(await text('[data-testid=steam-key-note]')).toBe(
-        'Schlüssel entfernt. Die Steam Web API wird nicht mehr abgefragt.',
-      );
-      expect(await cdp.eval('window.rc.steamKey()')).toEqual({ available: true, key: false, rejected: false });
-      const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
-      expect(logText).toContain('steam: Schlüssel hinterlegt');
-      expect(logText).toContain('steam: Schlüssel entfernt');
-      expect(logText).toContain('steam: Schlüssel nicht übernommen: HTTP 403');
-      for (const secret of [key, wrong, steamId]) expect(logText).not.toContain(secret);
-      const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
-      const state = db.select().from(rustState).all();
-      db.$client.close();
-      expect(state.some((r) => r.key === 'desktopSteamKey' || r.value.includes(key))).toBe(false);
-    },
-    120_000,
-  );
-
-  // RCP-0051: Companion-Server gegen den unechten Server des Probe-Modus (im Speicher, kein Netz)
-  it.skipIf(!!packagedApp)(
-    '[RCP-0051] Server hinterlegen, Liste vom Server, tracken, entfernen, Verlauf, Ausfall, Server entfernen: wie vorher',
-    async () => {
-      const dataDir = tmp();
-      const { cdp } = await paired(dataDir);
-      const text = (sel: string) => cdp.eval<string>(`document.querySelector(${JSON.stringify(sel)})?.innerText ?? ""`);
-      const count = (sel: string) => cdp.eval<number>(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
-      const click = (sel: string) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
-      const nav = (view: string) => click(`nav button[data-view=${view}]`);
-      const address = 'https://probe.invalid';
-      const token = 'rc_probe-0123456789abcdefghij';
-      const wrong = 'rc_falsch-0123456789abcdefghij';
-      const probe = () => cdp.eval<{ bmRequests: number; companionRequests: number }>('window.rc.probe("state")');
-
-      // eigene Liste der App (RCP-0041) vorab über die Brücke: sie bleibt mit Server gespeichert und ungezeigt
-      expect(await cdp.eval('window.rc.setBmToken("probe-bm-token-0123456789").then((r) => r.ok)')).toBe(true);
-      expect(await cdp.eval('window.rc.assignBmServer("9000001").then((r) => r.ok)')).toBe(true);
-      await new Promise((r) => setTimeout(r, 2100));
-      expect(await cdp.eval('window.rc.trackPlayer("900105", "Eigene").then((r) => r.ok)')).toBe(true);
-      expect(await cdp.eval('window.rc.companion()')).toMatchObject({ available: true, configured: false });
-
-      // Einstellungen: falsches Token abgelehnt, richtiges geprüft und hinterlegt; Token-Feld ist ein Passwortfeld
+      // Einstellungen: keine Abschnitte „Battlemetrics“ und „Steam“, kein Geräte-Token von Hand
       await nav('settings');
       await cdp.waitFor('!!document.querySelector("[data-testid=companion-state]")', 'Abschnitt Companion-Server');
-      expect(await text('[data-testid=companion-state]')).toBe('nicht hinterlegt');
-      expect(await count('[data-testid=companion] [data-testid=skeleton]')).toBe(0);
-      expect(await cdp.eval('document.querySelector("[data-testid=companion-token]").type')).toBe('password');
-      await typeInto(cdp, '[data-testid=companion-address-input]', address);
-      await typeInto(cdp, '[data-testid=companion-token]', wrong);
-      await click('[data-testid=companion-save]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=companion-note]")', 'Meldung zum Token');
-      expect(await text('[data-testid=companion-note]')).toContain('lehnt das Geräte-Token ab');
-      expect(await text('[data-testid=companion-state]')).toBe('nicht hinterlegt');
-      await typeInto(cdp, '[data-testid=companion-token]', token);
-      await click('[data-testid=companion-save]');
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=companion-state]")?.innerText === "hinterlegt"',
-        'Server hinterlegt',
-      );
-      expect(await text('[data-testid=companion-note]')).toBe(
-        'Companion-Server geprüft und hinterlegt (Gerät „probe-laptop“, Version 0.6.0).',
-      );
-      expect(await text('[data-testid=companion-device]')).toBe('probe-laptop');
-      expect(await cdp.eval('document.querySelector("[data-testid=companion-token]").value')).toBe('');
-      expect(await cdp.eval(`document.documentElement.outerHTML.includes(${JSON.stringify(token)})`)).toBe(false);
-      expect(
-        await cdp.eval(
-          `Promise.all([window.rc.companion(), window.rc.tracker(), window.rc.settings(), window.rc.state()]).then((a) => JSON.stringify(a).includes(${JSON.stringify(token)}))`,
-        ),
-      ).toBe(false);
+      expect(await text('[data-testid=companion-state]')).toBe('nicht angemeldet');
+      expect(await count('[data-testid=battlemetrics]')).toBe(0);
+      expect(await count('[data-testid=steam]')).toBe(0);
+      expect(await count('[data-testid=companion-token]')).toBe(0);
+      expect(await count('[data-testid=companion-advanced]')).toBe(0);
+      expect(await count('[data-testid=companion-login-form]')).toBe(1);
       await cdp.eval('document.querySelector("[data-testid=companion]").scrollIntoView()');
-      await shots(cdp, 'einstellungen-companion');
+      await shots(cdp, 'einstellungen-ohne-anmeldung');
 
-      // Ansicht: Liste des Servers, gekennzeichnet; die eigene Liste („Eigene“) erscheint nicht; eigene Abrufe ruhen
-      const bmBefore = (await probe()).bmRequests;
+      // Tracker ohne Anmeldung: Erklärung mit Wegen zu Einstellungen und Assistent
+      await nav('tracker');
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-signin]")', 'Erklärung ohne Anmeldung');
+      expect(await text('[data-testid=tracker-signin] h2')).toBe('Melde dich am Companion-Server an');
+      expect(await count('[data-testid=add-panel]')).toBe(0);
+      await shots(cdp, 'tracker-ohne-anmeldung');
+      // der Assistent öffnet mit dem festen Ablauf (ohne Wegwahl; „Piscord“ erst, wenn der Server dich als Betreiber meldet)
+      await click('[data-testid=tracker-onboarding]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=onboarding]")', 'Assistent');
+      expect(
+        await cdp.eval('[...document.querySelectorAll("[data-testid=onboarding-step]")].map((e) => e.dataset.step)'),
+      ).toEqual(['link', 'companion', 'client', 'summary']);
+      expect(await count('[data-testid^=onboarding-path]')).toBe(0);
+      await shots(cdp, 'einrichtung-fest');
+      await click('[data-testid=onboarding-later]');
+      await cdp.waitFor('!document.querySelector("[data-testid=onboarding]")', 'Assistent zu');
+      // `skipped` aus dem alten Eintrag bleibt; der Weg ist vergessen
+      expect(await cdp.eval('window.rc.onboarding()')).toEqual({ status: 'skipped', auto: false });
+
+      // anmelden: die Liste des Servers erscheint
+      await click('[data-testid=tracker-settings]');
+      await cdp.waitFor('!!document.querySelector("[data-testid=companion-address-input]")', 'Anmeldeformular');
+      await typeInto(cdp, '[data-testid=companion-address-input]', 'https://probe.invalid');
+      await click('[data-testid=companion-login]');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=companion-state]")?.innerText === "angemeldet"',
+        'angemeldet',
+      );
+      expect(await count('[data-testid=companion-advanced]')).toBe(1);
       await nav('tracker');
       await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 2', 'Liste vom Server');
       expect(await cdp.eval('document.querySelector("[data-testid=view-tracker]").dataset.source')).toBe('server');
-      expect(await text('[data-testid=tracker-remote-badge]')).toBe('vom Companion-Server');
-      expect(await text('[data-testid=tracker-remote-address]')).toBe(address);
-      expect(await text('[data-testid=tracker-sub]')).toMatch(
-        /^Companion-Server · 2 getrackt online · Stand vor \d+ s$/,
-      );
-      expect(
-        await cdp.eval(
-          '[...document.querySelectorAll("[data-testid=tracker-group] h2 > span:first-child")].map((h) => h.innerText)',
-        ),
-      ).toEqual(['Gruppe „Nachbarn Ost“ 1 von 2 online', 'Gruppe „Clan Süd“ 1 von 1 online']);
-      // RCP-0053: Gruppen umbenennen/entfernen geht am Server auch mit Token von Hand; Zuordnung und volle
-      // Online-Liste gibt es nur per Steam
-      expect(await count('[data-testid=group-rename]')).toBe(2);
-      expect(await count('[data-testid=group-remove]')).toBe(2);
-      expect(await cdp.eval('document.querySelector("[data-testid=view-tracker]").dataset.via')).toBe('token');
-      expect(await count('[data-testid=tracker-mapping]')).toBe(0);
-      expect(await count('[data-testid=online-track]')).toBe(0);
+      // die lokale Liste („Eigene“) gibt es nicht mehr, auch kein Angebot zum Übernehmen
       expect(await count('[data-testid=tracked][data-player="900105"]')).toBe(0);
-      expect(await count('[data-testid=tracker-group] b')).toBe(0);
-      expect(await count('[data-testid=view-tracker] [data-testid=skeleton]')).toBe(0);
-      await shots(cdp, 'tracker-companion');
+      expect(await count('[data-testid=tracker-adopt]')).toBe(0);
+      await top();
+      await shots(cdp, 'tracker-angemeldet');
 
-      // tracken per Name: geht an den Server, die Liste kommt gleich neu
-      await typeInto(cdp, '[data-testid=add-input]', '.psY');
-      await typeInto(cdp, '[data-testid=add-group]', 'Clan Süd');
-      await click('[data-testid=add-submit]');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 4', 'vier getrackt');
-      expect(await text('[data-testid=notice]')).toBe('Getrackt: .psY (Gruppe Clan Süd)');
-      // entfernen mit Bestätigung: am Server aus allen Gruppen
-      await click('[data-testid=tracked][data-player="900103"] [data-testid=tracked-remove]');
-      expect(await text('[data-testid=remove-confirm]')).toBe('Wirklich entfernen');
-      expect(await text('[data-testid=tracker-group][data-group="clan süd"]')).toContain('aus allen Gruppen');
-      await click('[data-testid=remove-confirm]');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=tracked]").length === 3', 'entfernt');
-      expect(await text('[data-testid=notice]')).toBe('Nicht mehr getrackt: xX<b>RoofCamper</b>Xx');
-
-      // Verlauf vom Server
-      await click('[data-testid=tracked][data-player="900101"] [data-testid=tracked-history]');
-      await cdp.waitFor('document.querySelectorAll("[data-testid=history-week]").length === 8', 'acht Wochen');
-      expect(await text('[data-testid=history-coverage]')).toMatch(/^Vom Companion-Server beobachtet seit /);
-      await cdp.eval('document.querySelector("[data-testid=tracker-history]").scrollIntoView()');
-      await shots(cdp, 'tracker-companion-verlauf');
-      expect((await probe()).bmRequests).toBe(bmBefore);
-
-      // Ausfall: letzter Stand mit Alter und Grund, kein Rückfall auf die eigene Liste
+      // Ausfall: letzter Stand mit Alter und Grund; Rust+ läuft weiter (Geräte, Übersicht)
       expect(await cdp.eval('window.rc.probe("companion", "down")')).toBe(true);
       await cdp.waitFor('!!document.querySelector("[data-testid=tracker-remote-problem]")', 'Hinweis Ausfall');
       expect(await text('[data-testid=tracker-remote-problem]')).toMatch(
-        /^Der Companion-Server ist nicht erreichbar\.\s+Gezeigt wird der letzte Stand vom Server, abgerufen vor \d+ s\./,
+        /^Der Companion-Server ist nicht erreichbar\.\s+Gezeigt wird der letzte Stand vom Server, abgerufen vor \d+ s\. Alles, was direkt über Rust\+ läuft, arbeitet weiter\./,
       );
-      expect(await count('[data-testid=tracked]')).toBe(3);
-      // Verlauf schließen und nach oben: der Hinweis steht über der Liste
-      await click('[data-testid=tracker-history] h2 button');
-      await cdp.waitFor('!document.querySelector("[data-testid=tracker-history]")', 'Verlauf geschlossen');
-      await cdp.eval('document.querySelector(".content").scrollTop = 0');
-      await shots(cdp, 'tracker-companion-ausfall');
-      expect(await cdp.eval('window.rc.probe("companion", "rejected")')).toBe(true);
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=tracker-remote-problem]")?.innerText.includes("lehnt das Geräte-Token ab")',
-        'Token abgelehnt',
-      );
+      expect(await count('[data-testid=tracker-group]')).toBe(2);
+      await top();
+      await shots(cdp, 'tracker-nicht-erreichbar');
+      await nav('devices');
+      await cdp.waitFor('document.querySelectorAll("[data-testid=device-card]").length === 4', 'Geräte über Rust+');
+      expect(await cdp.eval('window.rc.state().then((s) => s.connection.connected)')).toBe(true);
+      await shots(cdp, 'geraete-ohne-companion');
+      await nav('overview');
+      await cdp.waitFor('!!document.querySelector("[data-testid=view-overview]")', 'Übersicht');
+      expect(await cdp.eval('window.rc.overview().then((o) => o.server)')).toBe('Probe-Server | Solo/Duo | Monthly');
+
+      // „Kein Zugang“: wieder erreichbar, abmelden, mit einem fremden Account anmelden
       expect(await cdp.eval('window.rc.probe("companion", "ok")')).toBe(true);
-      await cdp.waitFor('!document.querySelector("[data-testid=tracker-remote-problem]")', 'wieder erreichbar');
-
-      // Server entfernen (mit Bestätigung): wieder die eigene Liste mit Zuordnung und Online-Liste
-      await nav('settings');
-      await cdp.waitFor('!!document.querySelector("[data-testid=companion-remove]")', 'Server entfernen');
-      await click('[data-testid=companion-remove]');
-      await click('[data-testid=companion-remove-confirm]');
-      await cdp.waitFor(
-        'document.querySelector("[data-testid=companion-state]")?.innerText === "nicht hinterlegt"',
-        'Server entfernt',
-      );
+      expect(await cdp.eval('window.rc.companionLogout().then((r) => r.ok)')).toBe(true);
+      // ein Account, den der Server noch nicht kennt und der in keinem Team steht
+      expect(await cdp.eval('window.rc.probe("companion", "other")')).toBe(true);
+      expect(await cdp.eval('window.rc.probe("companion", "noAccess")')).toBe(true);
+      expect(
+        await cdp.eval('window.rc.companionLogin("https://probe.invalid", "PC").then((r) => r.refusal ?? null)'),
+      ).toBe('no_access');
       await nav('tracker');
-      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-mapping]")', 'eigene Ansicht');
-      expect(await cdp.eval('document.querySelector("[data-testid=view-tracker]").dataset.source')).toBeUndefined();
-      expect(await count('[data-testid=tracked]')).toBe(1);
-      expect(await text('[data-testid=tracker-group] h2')).toContain('Gruppe „Eigene“');
+      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-no-access]")', 'Kein Zugang');
+      expect(await text('[data-testid=tracker-signin] h2')).toBe('Kein Zugang');
+      await shots(cdp, 'tracker-kein-zugang');
 
+      // nichts davon fragt Battlemetrics oder Steam: die Probe-Zustände dafür gibt es nicht mehr
+      const state = await cdp.eval<Record<string, unknown>>('window.rc.probe("state")');
+      for (const gone of ['bmRequests', 'steamRequests', 'steamApiRequests']) expect(state).not.toHaveProperty(gone);
+      expect(await cdp.eval('window.rc.probe("bm").then((r) => r)')).toBeNull();
       const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
-      expect(logText).toContain('companion: Server hinterlegt');
-      expect(logText).toContain('companion: Server entfernt');
-      for (const secret of [token, wrong, 'probe.invalid']) expect(logText).not.toContain(secret);
-      const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
-      const state = db.select().from(rustState).all();
-      db.$client.close();
-      expect(state.some((r) => r.key.startsWith('desktopServer') || r.value.includes(token))).toBe(false);
+      for (const secret of [bmToken, steamKey, handToken, 'probe.invalid']) expect(logText).not.toContain(secret);
     },
     120_000,
   );
@@ -1865,7 +1454,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       // vor der Anmeldung: Adresse, Gerät (RCP-0060: kein Beitrittscode), Hinweis, was an den Server geht
       await nav('settings');
       await cdp.waitFor('!!document.querySelector("[data-testid=companion-login]")', 'Mit Steam anmelden');
-      expect(await text('[data-testid=companion-state]')).toBe('nicht hinterlegt');
+      expect(await text('[data-testid=companion-state]')).toBe('nicht angemeldet');
       expect(await count('[data-testid=companion] [data-testid=skeleton]')).toBe(0);
       expect(await text('[data-testid=companion-login]')).toBe('Mit Steam anmelden');
       expect(await count('[data-testid=companion-join-input]')).toBe(0);
@@ -1873,14 +1462,15 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await text('[data-testid=companion-login-hint]')).toContain(
         'die SteamIDs und Namen der Mitglieder deines Teams aus Rust+',
       );
-      expect(await cdp.eval('document.querySelector("[data-testid=companion-advanced]").open')).toBe(false);
+      // RCP-0061: kein Geräte-Token von Hand; „Erweitert“ gibt es erst angemeldet
+      expect(await count('[data-testid=companion-advanced]')).toBe(0);
       // die übrigen Abschnitte laden noch (Höhe ändert sich): erst danach hinscrollen
       await cdp.waitFor('document.querySelectorAll("[data-testid=skeleton]").length === 0', 'Einstellungen geladen');
       await new Promise((r) => setTimeout(r, 300));
       await scroll('[data-testid=companion]');
       await shots(cdp, 'companion-vor-anmeldung');
 
-      // Server ohne Anmeldung per Steam: Hinweis auf „Erweitert“
+      // Server ohne Anmeldung per Steam: klarer Hinweis
       expect(await cdp.eval('window.rc.probe("companion", "noSteam")')).toBe(true);
       await login('Probe-PC');
       await cdp.waitFor(
@@ -1947,7 +1537,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await click('[data-testid=companion-logout]');
       await click('[data-testid=companion-logout-confirm]');
       await cdp.waitFor(
-        'document.querySelector("[data-testid=companion-state]")?.innerText === "nicht hinterlegt"',
+        'document.querySelector("[data-testid=companion-state]")?.innerText === "nicht angemeldet"',
         'abgemeldet',
       );
 
@@ -1964,7 +1554,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await click('[data-testid=companion-logout]');
       await click('[data-testid=companion-logout-confirm]');
       await cdp.waitFor(
-        'document.querySelector("[data-testid=companion-state]")?.innerText === "nicht hinterlegt"',
+        'document.querySelector("[data-testid=companion-state]")?.innerText === "nicht angemeldet"',
         'wieder abgemeldet',
       );
 
@@ -1986,7 +1576,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
 
   // RCP-0053: per Steam angemeldet gilt die Liste des aktiven Rust-Servers, mit Einträgen des Teams (unechter Server)
   it.skipIf(!!packagedApp)(
-    '[RCP-0053] Liste je Rust-Server: Besitzer, Schalter, Kandidaten, SteamID am Server, Gruppen, Online-Liste, Zuordnung, Übernehmen, Team-Meldung fehlt',
+    '[RCP-0053] Liste je Rust-Server: Besitzer, Schalter, Kandidaten, SteamID am Server, Gruppen, Online-Liste, Zuordnung, Team-Meldung fehlt',
     async () => {
       const dataDir = tmp();
       const { cdp } = await paired(dataDir);
@@ -1999,11 +1589,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
         cdp.eval(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ behavior: "instant" })`);
       const steamTwo = '76561190000000102';
 
-      // eigene Liste der App (für „Lokale Liste übernehmen“), dann per Steam anmelden (Probe: ohne Fenster)
-      expect(await cdp.eval('window.rc.setBmToken("probe-bm-token-0123456789").then((r) => r.ok)')).toBe(true);
-      expect(await cdp.eval('window.rc.assignBmServer("9000001").then((r) => r.ok)')).toBe(true);
-      await new Promise((r) => setTimeout(r, 2100));
-      expect(await cdp.eval('window.rc.trackPlayer("900105", "Eigene").then((r) => r.ok)')).toBe(true);
+      // per Steam anmelden (Probe: ohne Fenster); RCP-0061: eine eigene Liste der App gibt es nicht mehr
       expect(await cdp.eval('window.rc.companionLogin("https://probe.invalid", "Probe-PC").then((r) => r.ok)')).toBe(
         true,
       );
@@ -2011,7 +1597,6 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       // Liste des aktiven Rust-Servers: Einträge von Dresh (Teammitglied, einer über Piscord) und eigene
       await nav('tracker');
       await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length === 2', 'Liste vom Server');
-      expect(await cdp.eval('document.querySelector("[data-testid=view-tracker]").dataset.via')).toBe('steam');
       expect(await text('[data-testid=tracker-sub]')).toMatch(/^Companion-Server · Liste dieses Rust-Servers/);
       expect(
         await cdp.eval('[...document.querySelectorAll("[data-testid=tracked-owner]")].map((b) => b.innerText)'),
@@ -2029,7 +1614,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor('document.querySelectorAll("[data-testid=online-player]").length === 6', 'Online-Liste');
       expect(await count('[data-testid=online-track]')).toBe(6);
       expect(await text('[data-testid=tracker-mapping] [data-testid=tracker-mapped]')).toContain('Solo/Duo');
-      expect(await count('[data-testid=tracker-adopt]')).toBe(1);
+      expect(await count('[data-testid=tracker-adopt]')).toBe(0);
       expect(await count('[data-testid=view-tracker] [data-testid=skeleton]')).toBe(0);
       await top();
       await shots(cdp, 'tracker-companion-team');
@@ -2101,16 +1686,6 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
         'zugeordnet',
       );
 
-      // lokale Liste übernehmen: nur BM-ID und Gruppe, Ergebnis
-      await click('[data-testid=adopt-run]');
-      await cdp.waitFor('!!document.querySelector("[data-testid=adopt-result]")', 'übernommen');
-      expect(await text('[data-testid=adopt-result]')).toMatch(/^1 übernommen, 0 schon vorhanden, 0 fehlgeschlagen\./);
-      await cdp.waitFor('!!document.querySelector("[data-testid=tracker-group][data-group=eigene]")', 'Gruppe Eigene');
-      await top();
-      await shots(cdp, 'tracker-companion-uebernommen');
-      await click('[data-testid=adopt-close]');
-      await cdp.waitFor('!document.querySelector("[data-testid=tracker-adopt]")', 'Angebot weg');
-
       // Team-Meldung gilt am Server nicht: Erklärung statt Liste, kein Rückfall
       expect(await cdp.eval('window.rc.probe("companion", "expired")')).toBe(true);
       await cdp.eval('window.rc.checkCompanion()');
@@ -2124,7 +1699,6 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await cdp.waitFor('document.querySelectorAll("[data-testid=tracker-group]").length >= 2', 'Liste wieder da');
 
       const logText = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
-      expect(logText).toContain('companion: Lokale Liste übernommen: 1 neu, 0 vorhanden, 0 fehlgeschlagen');
       expect(logText).not.toContain(steamTwo);
       expect(logText.split('\n').filter((l) => l.includes('companion:') && /7656\d/.test(l))).toEqual([]);
     },
@@ -2147,12 +1721,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await click('nav button[data-view=settings]');
       await cdp.waitFor('!!document.querySelector("[data-testid=companion]")', 'Einstellungen');
       expect(await count('[data-testid=server-setup]')).toBe(0);
-      // Geräte-Token von Hand (der unechte Server behandelt es wie ein Token der Kommandozeile: Betreiber)
-      expect(
-        await cdp.eval(
-          'window.rc.setCompanion("https://probe.invalid", "rc_probe-0123456789abcdefghij").then((r) => r.ok)',
-        ),
-      ).toBe(true);
+      // per Steam anmelden (RCP-0061: kein Geräte-Token von Hand mehr); der Probe-Spieler ist Betreiber
+      expect(await cdp.eval('window.rc.companionLogin("https://probe.invalid", "PC").then((r) => r.ok)')).toBe(true);
       await cdp.waitFor(
         'document.querySelector("[data-testid=server-setup]")?.dataset.role === "operator"',
         'Server einrichten: Betreiber',
@@ -2260,11 +1830,8 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const RIGHT = 'probe-bot-code-2026';
       await click('nav button[data-view=settings]');
       await cdp.waitFor('!!document.querySelector("[data-testid=companion]")', 'Einstellungen');
-      expect(
-        await cdp.eval(
-          'window.rc.setCompanion("https://probe.invalid", "rc_probe-0123456789abcdefghij").then((r) => r.ok)',
-        ),
-      ).toBe(true);
+      // RCP-0061: per Steam anmelden (kein Geräte-Token von Hand mehr); der Probe-Spieler ist Betreiber
+      expect(await cdp.eval('window.rc.companionLogin("https://probe.invalid", "PC").then((r) => r.ok)')).toBe(true);
       await cdp.waitFor(
         'document.querySelector("[data-testid=server-setup]")?.dataset.piscord === "yes"',
         'Piscord: Betreiber',
@@ -2428,7 +1995,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await text('[data-testid=companion-no-access-text]')).toBe(
         'Du bist im Spiel nicht im Team eines Nutzers dieses Companion-Servers. Lass dich im Spiel ins Team einladen und melde dich dann erneut an.',
       );
-      expect(await text('[data-testid=companion-state]')).toBe('nicht hinterlegt');
+      expect(await text('[data-testid=companion-state]')).toBe('nicht angemeldet');
       await cdp.waitFor('document.querySelectorAll("[data-testid=skeleton]").length === 0', 'Einstellungen geladen');
       await new Promise((r) => setTimeout(r, 300));
       await scroll('[data-testid=companion-no-access]');
@@ -2479,7 +2046,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await click('[data-testid=companion-logout]');
       await click('[data-testid=companion-logout-confirm]');
       await cdp.waitFor(
-        'document.querySelector("[data-testid=companion-state]")?.innerText === "nicht hinterlegt"',
+        'document.querySelector("[data-testid=companion-state]")?.innerText === "nicht angemeldet"',
         'abgemeldet',
       );
       expect(await probeState<number>('loginSessionClears')).toBe(before + 1);
@@ -2511,11 +2078,11 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     120_000,
   );
 
-  // RCP-0058: Einrichtungs-Assistent beim ersten Start ohne Kopplung; Weg „Ich betreibe den Server“ ganz gegen die
-  // Probe-Daten (Kopplung, Companion-Server ohne Beitrittscode, Server einrichten, Rust-Client übersprungen),
-  // danach „Einrichtung erneut durchgehen“; in einem zweiten Datenordner „Später“
+  // RCP-0058 (seit RCP-0061 fester Ablauf): Einrichtungs-Assistent beim ersten Start ohne Kopplung ganz gegen die
+  // Probe-Daten (Kopplung, Companion-Server ohne Beitrittscode, „Piscord“ nur als Betreiber, Rust-Client
+  // übersprungen), danach „Einrichtung erneut durchgehen“; in einem zweiten Datenordner „Später“
   it.skipIf(!!packagedApp)(
-    '[RCP-0058] Einrichtungs-Assistent: erscheint ohne Kopplung, Weg „Betreiber“, „Später“, erneut durchgehen',
+    '[RCP-0058] Einrichtungs-Assistent: erscheint ohne Kopplung, fester Ablauf, Piscord nur als Betreiber, „Später“, erneut durchgehen',
     async () => {
       const open = async (dataDir: string) => {
         const app = await launchDesktop({
@@ -2536,25 +2103,20 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       const status = () => text('[data-testid=onboarding-step-status]');
       const next = () => click('[data-testid=onboarding-next]');
       const W = '[data-testid=onboarding] ';
+      const steps = () =>
+        cdp.eval<string[]>(
+          '[...document.querySelectorAll("[data-testid=onboarding-step]")].map((e) => e.dataset.step)',
+        );
 
       // erster Start ohne Kopplung: der Assistent liegt über der Ansicht „Server“
       await cdp.waitFor('!!document.querySelector("[data-testid=onboarding]")', 'Assistent erscheint');
-      expect(await step()).toBe('path');
+      // RCP-0061: keine Wegwahl, fester Ablauf; „Piscord“ erst, wenn der Server dich als Betreiber meldet
+      expect(await step()).toBe('link');
       expect(await cdp.eval('!!document.querySelector("[data-testid=view-servers]")')).toBe(true);
-      expect(await cdp.eval('document.querySelector("[data-testid=onboarding-next]").disabled')).toBe(true);
-      expect(await cdp.eval('window.rc.onboarding()')).toEqual({ path: null, status: 'open', auto: true });
-      expect(
-        await cdp.eval('[...document.querySelectorAll("[role=radio]")].map((b) => b.innerText.split("\\n")[0])'),
-      ).toEqual(['Nur für mich', 'Mit meinem Team', 'Ich betreibe den Server']);
-      await shots(cdp, 'einrichtung-weg');
-
-      // Weg wählen: die Schrittfolge passt sich an, die Wahl ist sofort gemerkt
-      await click('[data-testid=onboarding-path-operator]');
-      await cdp.waitFor('window.rc.onboarding().then((o) => o.path === "operator")', 'Weg gemerkt');
-      expect(
-        await cdp.eval('[...document.querySelectorAll("[data-testid=onboarding-step]")].map((e) => e.dataset.step)'),
-      ).toEqual(['path', 'link', 'companion', 'serverSetup', 'client', 'summary']);
-      await next();
+      expect(await cdp.eval('window.rc.onboarding()')).toEqual({ status: 'open', auto: true });
+      expect(await cdp.eval('document.querySelectorAll("[role=radio]").length')).toBe(0);
+      expect(await steps()).toEqual(['link', 'companion', 'client', 'summary']);
+      await shots(cdp, 'einrichtung-start');
 
       // Schritt 1: Rust+-Account koppeln (gestellte Anmeldung), Hinweis aufs Koppeln im Spiel
       await cdp.waitFor('document.querySelector("[data-testid=onboarding]").dataset.step === "link"', 'Koppeln');
@@ -2582,7 +2144,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       // Einstellungen)
       await cdp.waitFor(`!!document.querySelector("${W}[data-testid=companion-login]")`, 'Companion-Server');
       expect(await step()).toBe('companion');
-      expect(await status()).toBe('Stand: nicht eingerichtet');
+      expect(await status()).toBe('Stand: nicht angemeldet');
       expect(await text('[data-testid=onboarding-companion-data]')).toContain('Nie: dein Rust+-Token');
       // kompakt: ohne Geräte, Team, Basen und „Erweitert“
       expect(await cdp.eval(`!!document.querySelector("${W}[data-testid=companion-advanced]")`)).toBe(false);
@@ -2597,6 +2159,13 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       );
       expect(await status()).toContain('https://probe.invalid');
       expect(await cdp.eval(`!!document.querySelector("${W}[data-testid=companion-devices]")`)).toBe(false);
+      // der Server meldet dich als Betreiber: der Schritt „Piscord“ kommt dazu
+      await cdp.waitFor(
+        '[...document.querySelectorAll("[data-testid=onboarding-step]")].some((e) => e.dataset.step === "serverSetup")',
+        'Schritt Piscord',
+        40_000,
+      );
+      expect(await steps()).toEqual(['link', 'companion', 'serverSetup', 'client', 'summary']);
       await next();
 
       // Schritt 3: Piscord (RCP-0059; Betreiber: Bot verbunden, Dresh gekoppelt, aktiver Server da)
@@ -2608,19 +2177,21 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await text('[data-testid=onboarding-step][data-step=serverSetup]')).toContain('Piscord');
       expect(await text('[data-testid=server-setup] h2')).toBe('Piscord');
       expect(await step()).toBe('serverSetup');
-      expect(await text('[data-testid=onboarding-operator-hint]')).toContain('user operator <SteamID>');
-      expect(await text('[data-testid=onboarding-operator-hint]')).toContain('RC_API_OPERATORS');
+      expect(await text('[data-testid=onboarding-operator-hint]')).toContain('als Betreiber meldet');
       await cdp.waitFor(
         'document.querySelector("[data-testid=onboarding-step-status]")?.innerText.startsWith("Erledigt: Piscord verbunden")',
         'eingerichtet',
       );
       await cdp.waitFor('document.querySelectorAll("[data-testid=skeleton]").length === 0', 'geladen');
       await shots(cdp, 'einrichtung-server');
-      // kein Betreiber: der Schritt erklärt das und lässt sich überspringen
+      // kein Betreiber (mehr): der Schritt fällt weg, es geht beim Rust-Client weiter
       expect(await cdp.eval('window.rc.probe("companion", "noOperator")')).toBe(true);
-      await cdp.waitFor('!!document.querySelector("[data-testid=onboarding-not-operator]")', 'kein Betreiber', 40_000);
-      expect(await text('[data-testid=onboarding-not-operator]')).toContain('kein Betreiber');
-      expect(await cdp.eval('document.querySelector("[data-testid=onboarding-next]").innerText')).toBe('Überspringen');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=onboarding]")?.dataset.step === "client"',
+        'ohne Piscord',
+        40_000,
+      );
+      expect(await steps()).toEqual(['link', 'companion', 'client', 'summary']);
       await shots(cdp, 'einrichtung-nicht-betreiber');
       expect(await cdp.eval('window.rc.probe("companion", "operator")')).toBe(true);
       await cdp.waitFor(
@@ -2659,20 +2230,16 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       await shots(cdp, 'einrichtung-zusammenfassung');
       await click('[data-testid=onboarding-finish]');
       await cdp.waitFor('!document.querySelector("[data-testid=onboarding]")', 'geschlossen');
-      expect(await cdp.eval('window.rc.onboarding()')).toEqual({ path: 'operator', status: 'finished', auto: false });
+      expect(await cdp.eval('window.rc.onboarding()')).toEqual({ status: 'finished', auto: false });
       // die Einrichtung blieb beim Durchgehen unberührt: nichts davon stand in seinem Zustand
       expect(await cdp.eval('window.rc.autoServer().then((a) => a.enabled)')).toBe(false);
 
-      // „Einrichtung erneut durchgehen“: Weg vorgewählt, Erledigtes als erledigt, nichts zurückgesetzt
+      // „Einrichtung erneut durchgehen“: Erledigtes als erledigt, nichts zurückgesetzt
       await click('nav button[data-view=settings]');
       await cdp.waitFor('!!document.querySelector("[data-testid=onboarding-restart]")', 'Einstellungen');
       await shots(cdp, 'einrichtung-einstellungen');
       await click('[data-testid=onboarding-restart]');
       await cdp.waitFor('!!document.querySelector("[data-testid=onboarding]")', 'erneut geöffnet');
-      expect(await cdp.eval('document.querySelector("[data-testid=onboarding]").dataset.path')).toBe('operator');
-      expect(
-        await cdp.eval('document.querySelector("[data-testid=onboarding-path-operator]").getAttribute("aria-checked")'),
-      ).toBe('true');
       await cdp.waitFor(
         'document.querySelector("[data-testid=onboarding-step][data-step=companion]")?.dataset.done === "true"',
         'Companion-Server als erledigt',
@@ -2680,48 +2247,41 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(
         await cdp.eval('document.querySelector("[data-testid=onboarding-step][data-step=link]").dataset.done'),
       ).toBe('true');
-      await next();
-      await cdp.waitFor('document.querySelector("[data-testid=onboarding]").dataset.step === "link"', 'Koppeln');
+      expect(await step()).toBe('link');
       expect(await status()).toBe('Erledigt: gekoppelt als Probe-Spieler, 1 Server');
       // „Später“ beim erneuten Durchgang: bleibt beendet, Kopplung und Anmeldung bleiben
       await click('[data-testid=onboarding-later]');
       await cdp.waitFor('!document.querySelector("[data-testid=onboarding]")', 'geschlossen');
       expect(await cdp.eval('window.rc.onboarding().then((o) => o.status)')).toBe('finished');
       expect(await cdp.eval('window.rc.state().then((s) => s.account?.steamName)')).toBe('Probe-Spieler');
-      expect(await cdp.eval('window.rc.companion().then((c) => c.account?.via)')).toBe('steam');
+      expect(await cdp.eval('window.rc.companion().then((c) => c.configured)')).toBe(true);
       // RCP-0060: die App hat beim Token-Abruf nur `state`, `verifier`, `device` geschickt (kein Beitrittscode)
       expect(await cdp.eval('window.rc.probe("state").then((s) => s.companionSetup.extraFields)')).toBe(0);
       const db = openDb(path.join(dataDir, 'rust-companion.sqlite'));
       const stored = db.select().from(rustState).all();
       db.$client.close();
-      expect(stored.find((r) => r.key === 'desktopOnboarding')?.value).toBe(
-        '{"v":1,"path":"operator","status":"finished"}',
-      );
+      expect(stored.find((r) => r.key === 'desktopOnboarding')?.value).toBe('{"v":2,"status":"finished"}');
 
-      // zweiter Datenordner: Weg „Nur für mich“ bis zu den eigenen Token, dann „Später“; nach dem Neustart zeigt er
+      // zweiter Datenordner: ohne Anmeldung bleibt es beim Ablauf ohne „Piscord“; „Später“, nach dem Neustart zeigt er
       // sich nicht mehr
       const other = tmp();
       const first = await open(other);
       const c2 = first.cdp;
       await c2.waitFor('!!document.querySelector("[data-testid=onboarding]")', 'Assistent erscheint');
-      await c2.eval('document.querySelector("[data-testid=onboarding-path-solo]").click()');
       await c2.eval('document.querySelector("[data-testid=onboarding-next]").click()');
-      await c2.waitFor('document.querySelector("[data-testid=onboarding]").dataset.step === "link"', 'Koppeln');
-      await c2.eval('document.querySelector("[data-testid=onboarding-next]").click()');
+      await c2.waitFor('document.querySelector("[data-testid=onboarding]").dataset.step === "companion"', 'Companion');
       await c2.waitFor(
-        '!!document.querySelector("[data-testid=onboarding] [data-testid=bm-token]") && !!document.querySelector("[data-testid=onboarding] [data-testid=steam-key]")',
-        'Token für den Tracker',
+        'document.querySelector("[data-testid=onboarding-step-status]")?.innerText === "Stand: nicht angemeldet"',
+        'nicht angemeldet',
       );
-      expect(await c2.eval('document.querySelector("[data-testid=onboarding]").dataset.step')).toBe('tokens');
-      await c2.waitFor(
-        'document.querySelector("[data-testid=onboarding-step-status]")?.innerText === "Stand: kein Battlemetrics-Token, kein Steam-Schlüssel"',
-        'Stand der Token',
-      );
+      expect(
+        await c2.eval('[...document.querySelectorAll("[data-testid=onboarding-step]")].map((e) => e.dataset.step)'),
+      ).toEqual(['link', 'companion', 'client', 'summary']);
       await c2.waitFor('document.querySelectorAll("[data-testid=skeleton]").length === 0', 'geladen');
-      await shots(c2, 'einrichtung-tracker');
+      await shots(c2, 'einrichtung-ohne-anmeldung');
       await c2.eval('document.querySelector("[data-testid=onboarding-later]").click()');
       await c2.waitFor('!document.querySelector("[data-testid=onboarding]")', 'Später');
-      expect(await c2.eval('window.rc.onboarding()')).toEqual({ path: 'solo', status: 'skipped', auto: false });
+      expect(await c2.eval('window.rc.onboarding()')).toEqual({ status: 'skipped', auto: false });
       await first.stop();
       const second = await open(other);
       await second.cdp.waitFor('!!document.querySelector("[data-testid=view-servers]")', 'Ansicht Server');

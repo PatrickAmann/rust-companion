@@ -2,6 +2,8 @@
 // wer aus dem Team den Server nutzt. Modul-Tests mit dem unechten Server des Probe-Modus und eigener Uhr; dazu ein
 // Test der echten Umsetzung (`companionApi`, `companionPublicApi`, `createCompanion`) gegen den echten Server aus
 // `apps/bot/src/api.ts` + `login.ts` auf 127.0.0.1 (Port 0, Steam gestellt, Schritte des Fensters per fetch).
+// RCP-0061: das Geräte-Token von Hand (`companion.set`, Stand `via: 'token'`) und das Argument `local` von
+// `trackerState` sind entfallen; `account.via` gibt es nicht mehr (angemeldet ist man nur per Steam).
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   CompanionError,
@@ -304,7 +306,7 @@ describe('RCP-0052 D: Anmeldung und Team in der App (`companion.ts`, unechter Se
     expect(state).toMatchObject({
       configured: true,
       login: { busy: null, refusal: null, address: null },
-      account: { via: 'steam', steamId: '7656…0001', name: 'Probe-Spieler', wrongAccount: false, linked: true },
+      account: { steamId: '7656…0001', name: 'Probe-Spieler', wrongAccount: false, linked: true },
     });
     expect(state.account!.devices!.map((d) => [d.name, d.current])).toEqual([
       ['Laptop', false],
@@ -435,12 +437,9 @@ describe('RCP-0052 D: Anmeldung und Team in der App (`companion.ts`, unechter Se
     await signedIn(s);
     await s.companion.tick(true);
     await s.settle();
-    const local = { token: false } as never;
     const ids = () =>
-      s.companion
-        .trackerState(local, false)
-        .groups.flatMap((g) => g.members.map((m) => `${m.id}:${m.owner}:${m.origin}`));
-    expect(s.companion.trackerState(local, false).remote).toMatchObject({ via: 'steam', waiting: null });
+      s.companion.trackerState(false).groups.flatMap((g) => g.members.map((m) => `${m.id}:${m.owner}:${m.origin}`));
+    expect(s.companion.trackerState(false).remote).toMatchObject({ waiting: null });
     expect(ids()).toEqual(['900101:Dresh <b>Fumble</b>:bot', '900199:Dresh <b>Fumble</b>:app', '900103:self:app']);
     s.server.mode('kicked');
     await s.companion.check();
@@ -455,7 +454,7 @@ describe('RCP-0052 D: Anmeldung und Team in der App (`companion.ts`, unechter Se
     expect(ids()).toHaveLength(3);
   });
 
-  it('[AK D] anderes Gerät widerrufen; Abmelden widerruft dieses Gerät und löscht das Token; Token von Hand bleibt wie bisher', async () => {
+  it('[AK D] anderes Gerät widerrufen; Abmelden widerruft dieses Gerät und löscht das Token; danach nicht angemeldet', async () => {
     const s = setup();
     s.companion.team(FAKE_COMPANION.relay, s.link.conn, PROBE_TEAM);
     await signedIn(s);
@@ -481,16 +480,14 @@ describe('RCP-0052 D: Anmeldung und Team in der App (`companion.ts`, unechter Se
         .some((r) => r.key.startsWith('desktopServer')),
     ).toBe(false);
     expect(s.logs).toContain('companion: Abgemeldet');
-    // Token von Hand (RCP-0051): keine Team-Meldung, kein Steam-Account
-    expect(await s.companion.set(ADDRESS, FAKE_COMPANION.token)).toMatchObject({ ok: true });
+    // RCP-0061: ohne Anmeldung kein Abmelden, keine Team-Meldung, kein Stand der Trackerliste
+    expect(await s.companion.logout()).toEqual({ ok: false, text: 'Nicht am Companion-Server angemeldet.' });
+    const before = s.server.reports().length;
     s.companion.team(FAKE_COMPANION.relay, s.link.conn, PROBE_TEAM);
     await s.companion.tick(true);
     await s.settle();
-    expect(s.companion.state().account).toMatchObject({ via: 'token', steamId: null, team: null, devices: null });
-    const before = s.server.reports().length;
-    expect(before).toBe(1);
-    // Abmelden mit Token von Hand = entfernen
-    expect(await s.companion.logout()).toMatchObject({ ok: true, text: /Companion-Server entfernt/ });
+    expect(s.server.reports()).toHaveLength(before);
+    expect(s.companion.trackerState(false).remote).toBeNull();
   });
 
   it('[AK D] Abmelden bei nicht erreichbarem Server: nichts gelöscht, Hinweis auf „Erweitert“', async () => {
@@ -557,8 +554,7 @@ describe('RCP-0052 D: Nacharbeit nach Review', () => {
     await signedIn(s);
     await s.companion.tick(true);
     await s.settle();
-    const local = { token: false } as never;
-    expect(s.companion.trackerState(local, false).groups.length).toBeGreaterThan(0);
+    expect(s.companion.trackerState(false).groups.length).toBeGreaterThan(0);
     // die Meldung gilt am Server nicht mehr, und die App kann gerade nicht melden (keine Verbindung)
     s.link.connected = false;
     s.server.mode('expired');
@@ -573,7 +569,7 @@ describe('RCP-0052 D: Nacharbeit nach Review', () => {
           .find((r) => r.key === 'desktopServerCache')!.value,
       ) as { list: unknown };
     expect(saved().list).toBeNull();
-    const st = s.companion.trackerState(local, false);
+    const st = s.companion.trackerState(false);
     expect(st.groups).toEqual([]);
     expect(st.online).toEqual([]);
     expect(st.remote).toMatchObject({ waitingCode: 'no_report', problem: null });
@@ -585,7 +581,7 @@ describe('RCP-0052 D: Nacharbeit nach Review', () => {
     expect(await s.companion.track('900105', '')).toMatchObject({ ok: false, text: /keine gültige Team-Meldung/ });
     // Neustart der App (gleiche Datenbank): kein alter Stand
     const again = setup({ db: s.db, time: s.time, server: s.server });
-    expect(again.companion.trackerState(local, false).groups).toEqual([]);
+    expect(again.companion.trackerState(false).groups).toEqual([]);
     again.companion.stop();
     // Meldung gilt wieder und die App ist verbunden: sie meldet von selbst (auch ohne Änderung) und holt die Liste
     const before = s.server.reports().length;
@@ -594,8 +590,8 @@ describe('RCP-0052 D: Nacharbeit nach Review', () => {
     s.companion.team(FAKE_COMPANION.relay, s.link.conn, PROBE_TEAM);
     await s.settle();
     expect(s.server.reports().length).toBe(before + 1);
-    expect(s.companion.trackerState(local, false).remote).toMatchObject({ waiting: null, waitingCode: null });
-    expect(s.companion.trackerState(local, false).groups.length).toBeGreaterThan(0);
+    expect(s.companion.trackerState(false).remote).toMatchObject({ waiting: null, waitingCode: null });
+    expect(s.companion.trackerState(false).groups.length).toBeGreaterThan(0);
   });
 
   it('[Nacharbeit 3] Token abgelehnt: in 10 min nur wenige Anfragen an die Wege des Nutzers, „Jetzt abfragen“ versucht erneut', async () => {
@@ -821,7 +817,7 @@ describe('RCP-0052 D: App gegen den echten Companion-Server (127.0.0.1, Steam ge
     expect(await companion.check()).toMatchObject({});
     await settle();
     const account = companion.state().account!;
-    expect(account).toMatchObject({ via: 'steam', steamId: '7656…0001', name: 'Alice', wrongAccount: false });
+    expect(account).toMatchObject({ steamId: '7656…0001', name: 'Alice', wrongAccount: false });
     expect(account.devices!.map((d) => [d.name, d.current])).toEqual([['Laptop', true]]);
     expect(account.team!.members.map((m) => [m.name, m.uses])).toEqual([
       ['Alice', true],

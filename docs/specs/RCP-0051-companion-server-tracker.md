@@ -286,3 +286,7 @@ Abschnitte des zugeordneten BM-Servers des aktiven Servers, die nach `from` ende
 5. **Verlauf und Generation:** Eine Verlaufsantwort oder ein 401 eines inzwischen ersetzten oder entfernten Servers ändert nichts am Zustand des neuen; die Ansicht bekommt „Der Companion-Server wurde inzwischen geändert. Bitte erneut versuchen.“
 6. **Neu laden des Verlaufs:** nur bei neuem Stand des Servers. `TrackerRemoteState.serverAt` (das `at` der Liste in der Uhr des Servers) ist der Auslöser, nicht mehr das in die Uhr der App umgerechnete `at`, das sich mit jedem Abruf verschob. Nicht eigens getestet (Oberfläche); der Rauchtest läuft unverändert.
 7. **Adressprüfung:** Eingaben mit `schema:` ohne `//` (`http:\\host`, `http:/x`, `https:host`, `file:/…`, `data:…`) und jede Eingabe mit Backslash werden abgelehnt statt mit `https://` davor umgedeutet; `host:port` ohne Schema bleibt erlaubt.
+
+## Nachtrag 2026-12-14: entfallen mit RCP-0061
+
+Entfallen mit RCP-0061 (nur App, der Server bleibt unverändert): das Geräte-Token von Hand („Erweitert“, `DesktopCompanion.set`, Kanal `rc:companion-set`), die Sicht ohne `relay` in der App, der Rückfall auf bzw. die gespeicherte lokale Trackerliste und das Auflösen einer SteamID mit eigenem Battlemetrics-Token. Ein gespeichertes Token von Hand wird beim ersten Start samt letztem Stand gelöscht. `token add` der Kommandozeile gibt es weiter; der Port `companion-api.ts` ist unverändert. Ausfall mit letztem Stand und Grund gilt weiter.

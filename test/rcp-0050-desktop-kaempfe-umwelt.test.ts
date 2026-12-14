@@ -1,6 +1,7 @@
 // RCP-0050: Kämpfe mit Fallen, Tieren, NPCs und Feuer; Zuweisen von Spielern zu Kennungen `player_<Zahl>` samt Belegen.
 // Alle Log-Inhalte sind selbst geschrieben: erfundene Namen, erfundene SteamIDs (7656119000000xxxx), Adressen aus
 // 192.0.2.0/24. Keine echte Datei des Clients dient als Vorlage.
+// RCP-0061: getrackte Spieler nur aus der Liste des Companion-Servers (Anmeldung per Steam).
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -697,12 +698,12 @@ describe('RCP-0050 Zuweisen', () => {
     s.state.active = 'r-2';
     expect(s.fights.assign(id, 'wipe', { kind: 'name', name: 'Klaus' }).ok).toBe(false);
     s.state.active = 'r-1';
-    // ohne Battlemetrics-Modul keine getrackten Spieler
+    // ohne Anmeldung am Companion-Server keine getrackten Spieler
     s.state.trackable = false;
     expect(s.fights.assignInfo(id, 'wipe')!.tracked).toBeNull();
     expect(s.fights.assign(id, 'wipe', { kind: 'tracked', id: '900001' })).toEqual({
       ok: false,
-      text: 'Das Battlemetrics-Modul ist nicht eingerichtet.',
+      text: 'Nicht am Companion-Server angemeldet.',
     });
   });
 
@@ -735,7 +736,10 @@ describe('RCP-0050 Zuweisen', () => {
     expect(src).toMatch(/refKind: 'tracked', refId: t\.id/);
     expect(src).toMatch(/refKind: null, refId: null/);
     const core = readFileSync(path.join(import.meta.dirname, '../apps/desktop/src/main/core.ts'), 'utf8');
-    expect(core).toMatch(/select\(\{ id: bmTracked\.bmPlayerId, name: bmTracked\.name \}\)/);
+    // RCP-0061: getrackte Spieler kommen aus der Liste des Companion-Servers, nur ID und Name
+    expect(core).toMatch(/tracked: \(\) => \(companion\.configured\(\) \? companion\.trackedPlayers\(\) : undefined\)/);
+    const companion = readFileSync(path.join(import.meta.dirname, '../apps/desktop/src/main/companion.ts'), 'utf8');
+    expect(companion).toMatch(/return \[\.\.\.seen\]\.map\(\(\[id, name\]\) => \(\{ id, name \}\)\)/);
   });
 });
 

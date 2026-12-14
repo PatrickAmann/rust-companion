@@ -1,6 +1,7 @@
 // RCP-0045: Nacharbeit aus dem Gesamtreview der Desktop-App. Gemeinsame Drossel für Rust+ (eigene, gestellte Uhr),
 // Verfall der Türcodes, gesammelte Meldungen an die Oberfläche, Start und Beenden, Zuordnung der Geräte zum Account.
 // Kein Electron; alle Kennungen und Codes sind erfundene Probe-Werte.
+// RCP-0061: Hinweis beim Entfernen der Kopplung ohne Battlemetrics-Token.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -1402,7 +1403,7 @@ describe('RCP-0045 L9 Geräte eines anderen Accounts', () => {
     expect(owners).toEqual({ 'relay-1:1': STEAM_A, 'relay-1:2': STEAM_A });
     const settings = source('apps/desktop/src/renderer/views/SettingsView.tsx');
     expect(settings.replace(/\s+/g, ' ')).toContain(
-      'Server, Geräte, Protokoll, Statistik, Marker, Basen, Kameralisten und der Battlemetrics-Token bleiben auf diesem PC.',
+      'Server, Geräte, Protokoll, Statistik, Marker, Basen und Kameralisten bleiben auf diesem PC.',
     );
     await s.core.stop();
   });

@@ -1,33 +1,29 @@
-// Einrichtungs-Assistent (RCP-0058): nur sein eigener Zustand (gewählter Weg, beendet/übersprungen) in `rust_state`
-// unter `desktopOnboarding`. Alles, was der Assistent einrichtet, erledigen die vorhandenen Module über ihre Kanäle;
-// hier steht kein Geheimnis und keine Logik der Schritte.
+// Einrichtungs-Assistent (RCP-0058): nur sein eigener Zustand (beendet/übersprungen) in `rust_state` unter
+// `desktopOnboarding`. Alles, was der Assistent einrichtet, erledigen die vorhandenen Module über ihre Kanäle; hier
+// steht kein Geheimnis und keine Logik der Schritte. RCP-0061: es gibt keine Wahl des Wegs mehr; ein Feld `path`
+// älterer Einträge wird nicht gelesen und beim nächsten Schreiben weggelassen.
 import {
   nextOnboardingStatus,
   onboardingAuto,
-  ONBOARDING_PATHS,
-  type OnboardingPath,
   type OnboardingState,
   type OnboardingStatus,
 } from '../shared/onboarding.js';
 import type { Store } from './settings.js';
 
 export const ONBOARDING_KEY = 'desktopOnboarding';
-const VERSION = 1;
+const VERSION = 2;
 
 interface Stored {
-  path: OnboardingPath | null;
   status: OnboardingStatus;
 }
 
 export interface Onboarding {
   state(): OnboardingState;
-  /** Übernimmt nur einen bekannten Weg und `finished`/`skipped`; Unbekanntes wird verworfen. Liefert den neuen Stand */
+  /** Übernimmt nur `finished`/`skipped`; Unbekanntes wird verworfen. Liefert den neuen Stand */
   set(patch: unknown): OnboardingState;
-  /** Nur Probe-Modus: wieder wie beim ersten Start (offen, ohne Weg) */
+  /** Nur Probe-Modus: wieder wie beim ersten Start (offen) */
   reset(): OnboardingState;
 }
-
-const isPath = (v: unknown): v is OnboardingPath => ONBOARDING_PATHS.includes(v as OnboardingPath);
 
 export function createOnboarding(opts: {
   store: Store;
@@ -39,13 +35,9 @@ export function createOnboarding(opts: {
   const read = (): Stored => {
     const raw = opts.store.read<unknown>(ONBOARDING_KEY, null);
     const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-    return {
-      path: isPath(r.path) ? r.path : null,
-      status: r.status === 'finished' || r.status === 'skipped' ? r.status : 'open',
-    };
+    return { status: r.status === 'finished' || r.status === 'skipped' ? r.status : 'open' };
   };
   const view = (s: Stored): OnboardingState => ({
-    path: s.path,
     status: s.status,
     auto: !opts.noAuto && onboardingAuto(s.status, opts.linked()),
   });
@@ -57,13 +49,12 @@ export function createOnboarding(opts: {
       if (!patch || typeof patch !== 'object') return view(cur);
       const p = patch as Record<string, unknown>;
       const next: Stored = { ...cur };
-      if (isPath(p.path)) next.path = p.path;
       if (p.status === 'finished' || p.status === 'skipped') next.status = nextOnboardingStatus(cur.status, p.status);
-      if (next.path !== cur.path || next.status !== cur.status) write(next);
+      if (next.status !== cur.status) write(next);
       return view(next);
     },
     reset() {
-      const next: Stored = { path: null, status: 'open' };
+      const next: Stored = { status: 'open' };
       write(next);
       return view(next);
     },

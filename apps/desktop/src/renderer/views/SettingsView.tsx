@@ -21,7 +21,11 @@ const SWITCHES: { key: keyof NotifySettings; label: string; hint?: string }[] = 
   { key: 'teamOnline', label: 'Teammitglied kommt online oder geht offline' },
   { key: 'upkeep', label: 'Upkeep unter 24 Stunden' },
   { key: 'timer', label: 'Timer abgelaufen' },
-  { key: 'tracker', label: 'Getrackter Spieler kommt online oder geht offline', hint: 'nur mit Battlemetrics-Token' },
+  {
+    key: 'tracker',
+    label: 'Getrackter Spieler kommt online oder geht offline',
+    hint: 'Liste des Companion-Servers, nur angemeldet',
+  },
   { key: 'speech', label: 'Sprachausgabe bei Alarm und abgelaufenem Timer', hint: 'z. B. „Raid-Alarm Hauptbase“' },
   { key: 'silent', label: 'Benachrichtigungen ohne Ton' },
 ];
@@ -130,139 +134,6 @@ function Notifications(props: { fake: boolean }) {
   );
 }
 
-/** Battlemetrics-Token (RCP-0041): die Oberfläche erfährt nur, ob einer hinterlegt ist. Auch im Assistenten (RCP-0058) */
-export function Battlemetrics() {
-  const [has, setHas] = useState<boolean>();
-  const [token, setToken] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState(false);
-  const [note, setNote] = useState<Notice>();
-  const load = () =>
-    window.rc.tracker().then(
-      (t) => setHas(t.token),
-      () => undefined,
-    );
-  useEffect(() => {
-    void load();
-  }, []);
-  const fail = (e: unknown) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
-  const save = () => {
-    setNote(undefined);
-    setBusy(true);
-    window.rc
-      .setBmToken(token)
-      .then((r) => {
-        setNote({ ok: r.ok, text: r.text ?? 'Token hinterlegt.' });
-        // das Feld leeren: der Token steht danach nur noch in der Datenbank
-        if (r.ok) setToken('');
-      }, fail)
-      .finally(() => {
-        setBusy(false);
-        void load();
-      });
-  };
-  const remove = () => {
-    setConfirm(false);
-    window.rc
-      .removeBmToken()
-      .then((r) => setNote({ ok: r.ok, text: r.text ?? 'Token entfernt.' }), fail)
-      .finally(() => void load());
-  };
-  return (
-    <div className="panel" data-testid="battlemetrics">
-      <h2>Battlemetrics</h2>
-      <div className="k">
-        Freiwillig. Mit einem eigenen Token zeigt „Spieler &amp; Tracker“ die Online-Liste des aktiven Servers und
-        getrackte Spieler. Die App fragt dann einmal in der Minute die offizielle API ab, sonst nie.
-      </div>
-      {has === undefined ? (
-        <div className="skelcol top-gap" data-testid="skeleton">
-          <Skel w="lg" />
-          <Skel w="md" />
-        </div>
-      ) : (
-        <>
-          <div className="kv wide top-gap">
-            <span>Token</span>
-            <span className={has ? 'ok' : undefined} data-testid="bm-token-state">
-              {has ? 'hinterlegt' : 'nicht hinterlegt'}
-            </span>
-          </div>
-          <form
-            className="tform"
-            onSubmit={(e) => {
-              e.preventDefault();
-              save();
-            }}
-          >
-            <input
-              className="input"
-              type="password"
-              value={token}
-              maxLength={4000}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={has ? 'Neuen Token eintragen, um den alten zu ersetzen' : 'Battlemetrics-Token'}
-              aria-label="Battlemetrics-Token"
-              data-testid="bm-token"
-              onChange={(e) => setToken(e.target.value)}
-            />
-            <button type="submit" className="btn sm pri" disabled={busy || !token.trim()} data-testid="bm-token-save">
-              {busy ? 'Prüfe …' : has ? 'Ersetzen' : 'Prüfen und speichern'}
-            </button>
-          </form>
-          <div className="acts">
-            <button
-              type="button"
-              className="btn sm"
-              data-testid="bm-token-page"
-              onClick={() => void window.rc.openBmTokens().catch(() => undefined)}
-            >
-              Token-Seite bei Battlemetrics öffnen
-            </button>
-            {has && confirm ? (
-              <>
-                <button
-                  type="button"
-                  className="btn sm danger"
-                  disabled={busy}
-                  data-testid="bm-token-remove-confirm"
-                  onClick={remove}
-                >
-                  Wirklich entfernen
-                </button>
-                <button type="button" className="btn sm" onClick={() => setConfirm(false)}>
-                  Abbrechen
-                </button>
-              </>
-            ) : has ? (
-              <button
-                type="button"
-                className="btn sm"
-                disabled={busy}
-                data-testid="bm-token-remove"
-                onClick={() => setConfirm(true)}
-              >
-                Token entfernen
-              </button>
-            ) : null}
-          </div>
-          {note ? (
-            <div className={`m ${note.ok ? 'ok' : 'warn'}`} role="status" data-testid="bm-token-note">
-              {note.text}
-            </div>
-          ) : null}
-          <div className="m">
-            Der Token liegt nur in der Datenbank im Datenordner, nie im Log, und wird hier nicht wieder angezeigt. Beim
-            Speichern prüft ihn eine Anfrage an Battlemetrics. Entfernen schaltet das Modul ab; getrackte Spieler und
-            ihr Verlauf bleiben, bis du sie in „Spieler &amp; Tracker“ entfernst.
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
 /** „vor 3 min“, „vor 2 h 5 min“ */
 const ago = (at: number, now: number): string => {
   const s = Math.max(0, Math.round((now - at) / 1000));
@@ -271,15 +142,15 @@ const ago = (at: number, now: number): string => {
 
 /**
  * Companion-Server (RCP-0051, RCP-0052): Anmeldung per Steam (RCP-0060: ohne Beitrittscode), eigene Geräte,
- * „Dein Team am Companion-Server“; das Geräte-Token von Hand bleibt unter „Erweitert“. Die Oberfläche sieht Adresse
- * und Stand, nie das Token, den Prüfwert der Anmeldung oder den Beitrittscode. `compact` (Einrichtungs-Assistent,
- * RCP-0058): ohne Geräte, Team, geteilte Basen und „Erweitert“; die stehen weiter in den Einstellungen.
+ * „Dein Team am Companion-Server“. RCP-0061: kein Geräte-Token von Hand mehr; „Erweitert“ hat nur noch „Nur in der App
+ * entfernen“ für einen Server, der dauerhaft weg ist. Die Oberfläche sieht Adresse und Stand, nie das Token oder den
+ * Prüfwert der Anmeldung. `compact` (Einrichtungs-Assistent, RCP-0058): ohne Geräte, Team, geteilte Basen und
+ * „Erweitert“; die stehen weiter in den Einstellungen.
  */
 export function Companion(props: { compact?: boolean }) {
   const compact = props.compact ?? false;
   const [state, setState] = useState<CompanionState>();
   const [address, setAddress] = useState<string>();
-  const [token, setToken] = useState('');
   const [device, setDevice] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<'remove' | 'logout' | 'bases' | number>();
@@ -321,16 +192,6 @@ export function Companion(props: { compact?: boolean }) {
         void load();
       });
   };
-  const save = () =>
-    act(
-      () => window.rc.setCompanion(address ?? '', token),
-      'Server hinterlegt.',
-      () => {
-        // das Feld leeren: das Token steht danach nur noch in der Datenbank; die Adresse so, wie sie gespeichert ist
-        setToken('');
-        setAddress(undefined);
-      },
-    );
   /** RCP-0060: ohne Beitrittscode; `again`: „Erneut anmelden“ nach „Kein Zugang“ mit der Adresse von damals */
   const login = (again?: string) =>
     act(
@@ -340,7 +201,7 @@ export function Companion(props: { compact?: boolean }) {
     );
   const has = state?.configured ?? false;
   const account = state?.account ?? null;
-  const steam = account?.via === 'steam';
+  const steam = has && account !== null;
   const refusal = state?.login.refusal ?? null;
   const loginBusy = state?.login.busy ?? null;
   const removeButtons = (label: string) =>
@@ -376,43 +237,14 @@ export function Companion(props: { compact?: boolean }) {
         {label}
       </button>
     );
-  const tokenForm = (
-    <form
-      className="tform"
-      onSubmit={(e) => {
-        e.preventDefault();
-        save();
-      }}
-    >
-      <input
-        className="input"
-        type="password"
-        value={token}
-        maxLength={400}
-        autoComplete="off"
-        spellCheck={false}
-        placeholder={has ? 'Neues Geräte-Token, um das alte zu ersetzen' : 'Geräte-Token (rc_…)'}
-        aria-label="Geräte-Token"
-        data-testid="companion-token"
-        onChange={(e) => setToken(e.target.value)}
-      />
-      <button
-        type="submit"
-        className="btn sm pri"
-        disabled={busy || !token.trim() || !(address ?? '').trim()}
-        data-testid="companion-save"
-      >
-        {busy ? 'Prüfe …' : has ? 'Ersetzen' : 'Prüfen und speichern'}
-      </button>
-    </form>
-  );
   return (
     <div className="panel" data-testid="companion">
       <h2>Companion-Server</h2>
       <div className="k">
-        Freiwillig. Ein eigener Companion-Server (der Bot von rust-companion mit eingeschalteter API) ist die zentrale
-        Stelle für dein Team: er beobachtet getrackte Spieler rund um die Uhr, auch wenn diese App nicht läuft, und
-        erkennt, wer aus deinem Team ihn ebenfalls nutzt. Die Adresse bekommst du von dem, der den Server betreibt.
+        Der Companion-Server (der Bot von rust-companion mit eingeschalteter API) ist die zentrale Stelle für dein Team:
+        er beobachtet getrackte Spieler rund um die Uhr, auch wenn diese App nicht läuft, und teilt Trackerliste, Marker
+        und Basen mit deinem Team. „Spieler &amp; Tracker“ gibt es nur mit ihm. Alles, was direkt über Rust+ läuft, geht
+        auch ohne ihn. Die Adresse bekommst du von dem, der den Server betreibt.
       </div>
       {state === undefined ? (
         <div className="skelcol top-gap" data-testid="skeleton">
@@ -426,14 +258,12 @@ export function Companion(props: { compact?: boolean }) {
             <span>Server</span>
             <span className={state.problem ? 'warn' : has ? 'ok' : undefined} data-testid="companion-state">
               {!has
-                ? 'nicht hinterlegt'
+                ? 'nicht angemeldet'
                 : state.rejected
-                  ? 'Token abgelehnt'
+                  ? 'Gerät abgelehnt'
                   : state.problem
                     ? 'nicht erreichbar'
-                    : steam
-                      ? 'angemeldet'
-                      : 'hinterlegt'}
+                    : 'angemeldet'}
             </span>
             {has ? (
               <>
@@ -443,11 +273,9 @@ export function Companion(props: { compact?: boolean }) {
                 </span>
                 <span>Angemeldet als</span>
                 <span className="sel" data-testid="companion-steam">
-                  {steam
-                    ? account?.name
-                      ? `${account.name} (SteamID ${account.steamId ?? '—'})`
-                      : `SteamID ${account?.steamId ?? '—'}`
-                    : 'Geräte-Token von Hand (ohne Steam-Account)'}
+                  {account?.name
+                    ? `${account.name} (SteamID ${account.steamId})`
+                    : `SteamID ${account?.steamId ?? '—'}`}
                 </span>
                 <span>Gerät</span>
                 <span className="sel" data-testid="companion-device">
@@ -696,54 +524,26 @@ export function Companion(props: { compact?: boolean }) {
                 </>
               )}
             </>
-          ) : has ? (
-            <div className="acts">
-              <button
-                type="button"
-                className="btn sm"
-                disabled={busy}
-                data-testid="companion-check"
-                onClick={() => act(() => window.rc.checkCompanion(), 'Abgefragt.')}
-              >
-                Jetzt abfragen
-              </button>
-              {removeButtons('Server entfernen')}
-            </div>
           ) : null}
           {note ? (
             <div className={`m ${note.ok ? 'ok' : 'warn'}`} role="status" data-testid="companion-note">
               {note.text}
             </div>
           ) : null}
-          {compact ? null : (
-            <details className="adv" data-testid="companion-advanced" open={has && !steam ? true : undefined}>
-              <summary>Erweitert: Geräte-Token von Hand</summary>
-              {steam ? (
-                <>
-                  <div className="acts">{removeButtons('Nur in der App entfernen')}</div>
-                  <div className="m">
-                    Löscht Adresse und Token nur in der App, ohne das Gerät am Server zu widerrufen (wenn der Server
-                    dauerhaft weg ist). Sonst „Abmelden“.
-                  </div>
-                </>
-              ) : (
-                <>
-                  {tokenForm}
-                  <div className="m">
-                    Für Server ohne Anmeldung per Steam: das Geräte-Token legt, wer den Server betreibt, auf dem Host an
-                    („node dist/main.js token add &lt;Name&gt;“); es wird dort nur einmal angezeigt. Es gilt ohne
-                    Steam-Account und ohne Team-Meldung. In der App liegt es nur in der Datenbank im Datenordner, nie im
-                    Log, und wird hier nicht wieder angezeigt. Beim Speichern prüft eine Anfrage, ob der Server das
-                    Token annimmt.
-                  </div>
-                </>
-              )}
+          {compact || !steam ? null : (
+            <details className="adv" data-testid="companion-advanced">
+              <summary>Erweitert: Server dauerhaft nicht erreichbar</summary>
+              <div className="acts">{removeButtons('Nur in der App entfernen')}</div>
+              <div className="m">
+                Löscht Adresse und Token nur in der App, ohne das Gerät am Server zu widerrufen (wenn der Server
+                dauerhaft weg ist). Sonst „Abmelden“.
+              </div>
             </details>
           )}
           <div className="m">
             Nur verschlüsselt über HTTPS (unverschlüsselt nur zu 127.0.0.1 und localhost), keine Weiterleitungen. Das
-            Geräte-Token liegt nur in der Datenbank im Datenordner, nie im Log. Ohne Server arbeitet die App wie bisher
-            mit ihrer eigenen Trackerliste; die bleibt auch mit Server gespeichert.
+            Geräte-Token aus der Anmeldung liegt nur in der Datenbank im Datenordner, nie im Log. Ist der Server nicht
+            erreichbar, zeigen „Spieler &amp; Tracker“ und die geteilten Daten ihren letzten Stand.
           </div>
         </>
       )}
@@ -1373,218 +1173,66 @@ function CompanionTeam(props: { account: CompanionAccountState; now: number }) {
   return (
     <div data-testid="companion-team">
       <h2 className="sub2">Dein Team am Companion-Server</h2>
-      {team === null ? null : (
-        <>
-          <div className="kv wide">
-            <span>Rust-Server</span>
-            <span className="sel">{team.server ?? '—'}</span>
-            <span>Deine Meldung</span>
-            <span
-              className={team.reportedAt !== null && team.valid ? undefined : 'warn'}
-              data-testid="companion-report"
-            >
-              {team.reportedAt !== null
-                ? `${ago(team.reportedAt, now)}${team.valid ? '' : ' (über 30 Tage alt, gilt nicht mehr)'}`
-                : 'noch keine'}
-            </span>
-            <span>Trackerliste</span>
-            <span className={account.trackerAllowed === false ? 'warn' : undefined} data-testid="companion-tracker">
-              {account.trackerAllowed === null
-                ? '—'
-                : account.trackerAllowed
-                  ? 'freigegeben (deine Einträge und die deines Teams auf diesem Rust-Server)'
-                  : 'noch nicht freigegeben (der Server kennt deine Team-Meldung für diesen Rust-Server noch nicht)'}
-            </span>
-          </div>
-          {team.problem ? (
-            <div className="m warn" role="status" data-testid="companion-team-problem">
-              {team.problem}
-            </div>
-          ) : null}
-          {team.members.length === 0 ? (
-            <div className="k top-gap" data-testid="companion-team-empty">
-              Noch kein Team-Stand aus Rust+ (die App braucht eine Verbindung zum aktiven Server).
-            </div>
-          ) : (
-            <div className="loglist">
-              {team.members.map((m, i) => (
-                <div className="line" key={i} data-testid="companion-team-member" data-uses={m.uses}>
-                  <div className="grow">
-                    <span className="sel">{m.name}</span> {m.self ? <span className="badge acc">du</span> : null}{' '}
-                    {m.leader ? <span className="badge">Leader</span> : null}{' '}
-                    {m.bot ? <span className="badge acc">Bot des Servers</span> : null}
-                    {m.lastSeen !== null && !m.self ? (
-                      <div className="m">zuletzt gesehen {ago(m.lastSeen, now)}</div>
-                    ) : null}
-                  </div>
-                  <span className={`badge ${m.uses ? 'on' : ''}`} data-testid="companion-team-uses">
-                    {m.uses ? 'nutzt den Companion-Server' : 'nutzt den Companion-Server nicht'}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          {team.others.length > 0 ? (
-            <div className="m top-gap" data-testid="companion-team-others">
-              Laut Server noch im Team, aber nicht mehr in deiner Teamliste:{' '}
-              {team.others.map((o) => `${o.name}${o.bot ? ' (Bot des Servers)' : ''}`).join(', ')}. Das endet mit deren
-              nächster Meldung.
-            </div>
-          ) : null}
-          <div className="m">
-            „Nutzt den Companion-Server“ heißt: dieses Mitglied ist am Server angemeldet, und ihr meldet euch
-            gegenseitig als Team (eine einseitige Meldung genügt nie). Der Bot des Servers ist sein eigener
-            Rust+-Account; er meldet sein Team selbst.
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
-/**
- * Eigener Steam-Web-API-Schlüssel (RCP-0047): freiwillig, nur für den Profilnamen zu einer SteamID und für Adressen
- * …/id/<Name> im Tracker. Die Oberfläche erfährt nur, ob einer hinterlegt ist. `focus` > 0: Sprung aus dem Tracker.
- */
-export function Steam(props: { focus: number }) {
-  const [state, setState] = useState<{ key: boolean; rejected: boolean }>();
-  const [key, setKey] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState(false);
-  const [note, setNote] = useState<Notice>();
-  const panel = useRef<HTMLDivElement>(null);
-  const loaded = state !== undefined;
-  const load = () =>
-    window.rc.steamKey().then(
-      (s) => setState({ key: s.key, rejected: s.rejected }),
-      () => undefined,
-    );
-  useEffect(() => {
-    void load();
-    // „abgelehnt“ stellt sich erst bei einer Anfrage aus dem Tracker heraus
-    return onChangedReload(load);
-  }, []);
-  useEffect(() => {
-    if (props.focus > 0 && loaded) panel.current?.scrollIntoView({ block: 'center' });
-  }, [props.focus, loaded]);
-  const fail = (e: unknown) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
-  const save = () => {
-    setNote(undefined);
-    setBusy(true);
-    window.rc
-      .setSteamKey(key)
-      .then((r) => {
-        setNote({ ok: r.ok, text: r.text ?? 'Schlüssel hinterlegt.' });
-        // das Feld leeren: der Schlüssel steht danach nur noch in der Datenbank
-        if (r.ok) setKey('');
-      }, fail)
-      .finally(() => {
-        setBusy(false);
-        void load();
-      });
-  };
-  const remove = () => {
-    setConfirm(false);
-    window.rc
-      .removeSteamKey()
-      .then((r) => setNote({ ok: r.ok, text: r.text ?? 'Schlüssel entfernt.' }), fail)
-      .finally(() => void load());
-  };
-  const has = state?.key ?? false;
-  return (
-    <div className={`panel${props.focus > 0 ? ' focused' : ''}`} data-testid="steam" ref={panel}>
-      <h2>Steam</h2>
-      <div className="k">
-        Freiwillig. Mit einem eigenen Steam-Web-API-Schlüssel findet „Spieler &amp; Tracker“ zu einer eingegebenen
-        SteamID zuverlässig den Profilnamen und löst Steam-Adressen mit eigenem Namen (…/id/&lt;Name&gt;) auf. Ohne
-        Schlüssel fragt die App dafür die öffentliche Profilseite, die Steam je Anschluss schnell begrenzt.
-      </div>
-      {state === undefined ? (
-        <div className="skelcol top-gap" data-testid="skeleton">
-          <Skel w="lg" />
-          <Skel w="md" />
+      <>
+        <div className="kv wide">
+          <span>Rust-Server</span>
+          <span className="sel">{team.server ?? '—'}</span>
+          <span>Deine Meldung</span>
+          <span className={team.reportedAt !== null && team.valid ? undefined : 'warn'} data-testid="companion-report">
+            {team.reportedAt !== null
+              ? `${ago(team.reportedAt, now)}${team.valid ? '' : ' (über 30 Tage alt, gilt nicht mehr)'}`
+              : 'noch keine'}
+          </span>
+          <span>Trackerliste</span>
+          <span className={account.trackerAllowed === false ? 'warn' : undefined} data-testid="companion-tracker">
+            {account.trackerAllowed === null
+              ? '—'
+              : account.trackerAllowed
+                ? 'freigegeben (deine Einträge und die deines Teams auf diesem Rust-Server)'
+                : 'noch nicht freigegeben (der Server kennt deine Team-Meldung für diesen Rust-Server noch nicht)'}
+          </span>
         </div>
-      ) : (
-        <>
-          <div className="kv wide top-gap">
-            <span>Schlüssel</span>
-            <span className={state.rejected ? 'warn' : has ? 'ok' : undefined} data-testid="steam-key-state">
-              {state.rejected ? 'hinterlegt, von Steam abgelehnt' : has ? 'hinterlegt' : 'nicht hinterlegt'}
-            </span>
+        {team.problem ? (
+          <div className="m warn" role="status" data-testid="companion-team-problem">
+            {team.problem}
           </div>
-          <form
-            className="tform"
-            onSubmit={(e) => {
-              e.preventDefault();
-              save();
-            }}
-          >
-            <input
-              className="input"
-              type="password"
-              value={key}
-              maxLength={64}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={has ? 'Neuen Schlüssel eintragen, um den alten zu ersetzen' : 'Steam-Web-API-Schlüssel'}
-              aria-label="Steam-Web-API-Schlüssel"
-              data-testid="steam-key"
-              onChange={(e) => setKey(e.target.value)}
-            />
-            <button type="submit" className="btn sm pri" disabled={busy || !key.trim()} data-testid="steam-key-save">
-              {busy ? 'Prüfe …' : has ? 'Ersetzen' : 'Prüfen und speichern'}
-            </button>
-          </form>
-          <div className="acts">
-            <button
-              type="button"
-              className="btn sm"
-              data-testid="steam-key-page"
-              onClick={() => void window.rc.openSteamKeys().catch(() => undefined)}
-            >
-              Schlüssel-Seite bei Steam öffnen
-            </button>
-            {has && confirm ? (
-              <>
-                <button
-                  type="button"
-                  className="btn sm danger"
-                  disabled={busy}
-                  data-testid="steam-key-remove-confirm"
-                  onClick={remove}
-                >
-                  Wirklich entfernen
-                </button>
-                <button type="button" className="btn sm" onClick={() => setConfirm(false)}>
-                  Abbrechen
-                </button>
-              </>
-            ) : has ? (
-              <button
-                type="button"
-                className="btn sm"
-                disabled={busy}
-                data-testid="steam-key-remove"
-                onClick={() => setConfirm(true)}
-              >
-                Schlüssel entfernen
-              </button>
-            ) : null}
+        ) : null}
+        {team.members.length === 0 ? (
+          <div className="k top-gap" data-testid="companion-team-empty">
+            Noch kein Team-Stand aus Rust+ (die App braucht eine Verbindung zum aktiven Server).
           </div>
-          {note ? (
-            <div className={`m ${note.ok ? 'ok' : 'warn'}`} role="status" data-testid="steam-key-note">
-              {note.text}
-            </div>
-          ) : null}
-          <div className="m">
-            Den Schlüssel stellt Steam auf der Seite „Web-API-Schlüssel“ aus (steamcommunity.com/dev/apikey, mit dem
-            eigenen Steam-Konto; Steam fragt dabei nach einem Domainnamen). Er liegt nur in der Datenbank im
-            Datenordner, nie im Log, und wird hier nicht wieder angezeigt. Beim Speichern prüft ihn eine Anfrage an
-            Steam. Die App nutzt ihn nur, wenn du im Tracker eine SteamID oder Steam-Adresse eingibst, und für nichts
-            anderes.
+        ) : (
+          <div className="loglist">
+            {team.members.map((m, i) => (
+              <div className="line" key={i} data-testid="companion-team-member" data-uses={m.uses}>
+                <div className="grow">
+                  <span className="sel">{m.name}</span> {m.self ? <span className="badge acc">du</span> : null}{' '}
+                  {m.leader ? <span className="badge">Leader</span> : null}{' '}
+                  {m.bot ? <span className="badge acc">Bot des Servers</span> : null}
+                  {m.lastSeen !== null && !m.self ? (
+                    <div className="m">zuletzt gesehen {ago(m.lastSeen, now)}</div>
+                  ) : null}
+                </div>
+                <span className={`badge ${m.uses ? 'on' : ''}`} data-testid="companion-team-uses">
+                  {m.uses ? 'nutzt den Companion-Server' : 'nutzt den Companion-Server nicht'}
+                </span>
+              </div>
+            ))}
           </div>
-        </>
-      )}
+        )}
+        {team.others.length > 0 ? (
+          <div className="m top-gap" data-testid="companion-team-others">
+            Laut Server noch im Team, aber nicht mehr in deiner Teamliste:{' '}
+            {team.others.map((o) => `${o.name}${o.bot ? ' (Bot des Servers)' : ''}`).join(', ')}. Das endet mit deren
+            nächster Meldung.
+          </div>
+        ) : null}
+        <div className="m">
+          „Nutzt den Companion-Server“ heißt: dieses Mitglied ist am Server angemeldet, und ihr meldet euch gegenseitig
+          als Team (eine einseitige Meldung genügt nie). Der Bot des Servers ist sein eigener Rust+-Account; er meldet
+          sein Team selbst.
+        </div>
+      </>
     </div>
   );
 }
@@ -1882,11 +1530,10 @@ export function RustAccount(props: { state: AppState | undefined; actions: Actio
             <div className="m" data-testid="unlink-note">
               Entfernen löscht Token, Zugangsdaten und Türcodes von diesem PC, meldet den Push-Empfang bei Facepunch ab
               und beendet die Anmeldung bei Steam in den Anmeldefenstern. Server, Geräte, Protokoll, Statistik, Marker,
-              Basen, Kameralisten und der Battlemetrics-Token bleiben auf diesem PC. Auch ein hinterlegter
-              Steam-Schlüssel und ein hinterlegter Companion-Server (Adresse, Geräte-Token, Anmeldung per Steam)
-              bleiben, er bekommt dann aber keine Team-Meldung mehr; ebenso bleiben die Kampf-Daten aus dem Log des
-              Rust-Clients (Tode mit Name und SteamID der Gegner, Treffer); die löschst du unten unter „Rust-Client auf
-              diesem PC“.
+              Basen und Kameralisten bleiben auf diesem PC. Auch die Anmeldung am Companion-Server (Adresse,
+              Geräte-Token) bleibt, er bekommt dann aber keine Team-Meldung mehr; ebenso bleiben die Kampf-Daten aus dem
+              Log des Rust-Clients (Tode mit Name und SteamID der Gegner, Treffer); die löschst du unten unter
+              „Rust-Client auf diesem PC“.
             </div>
           )}
           {props.compact ? null : <ServerLinkOffer />}
@@ -1961,8 +1608,6 @@ export function SettingsView(props: {
   reloadUpdate: () => void;
   notice: Notice | undefined;
   actions: Actions;
-  /** Zählt Sprünge aus dem Tracker zum Abschnitt „Steam“; 0 oder ohne Angabe: kein Sprung */
-  steamFocus?: number;
   /** Zählt Sprünge aus „Kämpfe“ zum Abschnitt „Rust-Client auf diesem PC“ (RCP-0048) */
   clientFocus?: number;
   /** „Einrichtung erneut durchgehen“ (RCP-0058): öffnet den Assistenten, ohne etwas zurückzusetzen */
@@ -1987,10 +1632,8 @@ export function SettingsView(props: {
       <div className="stack">
         <RustAccount state={state} actions={actions} />
         <Notifications fake={info?.fake ?? false} />
-        <Battlemetrics />
         <Companion />
         <ServerSetup />
-        <Steam focus={props.steamFocus ?? 0} />
         <RustClient focus={props.clientFocus ?? 0} />
         <div className="panel" data-testid="about">
           <h2>Über</h2>

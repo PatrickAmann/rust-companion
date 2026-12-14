@@ -8,8 +8,7 @@ import { CAMERA_NAME_MAX, isCameraId, type DesktopCameras } from './cameras.js';
 import type { DesktopMap } from './map.js';
 import type { Minimap } from './minimap.js';
 import type { DesktopStats } from './stats.js';
-import type { DesktopSteamKey } from './steamkey.js';
-import type { DesktopCompanion, TrackerBridge } from './companion.js';
+import type { DesktopCompanion } from './companion.js';
 import type { DesktopServerSetup } from './companion-setup.js';
 import type { UpdateCheck } from './update.js';
 import type { Onboarding } from './onboarding.js';
@@ -78,24 +77,36 @@ export interface BridgeDeps {
   /** Öffnet die Release-Seite der gemeldeten Version; nimmt bewusst keine Adresse entgegen */
   openRelease: () => boolean;
   /**
-   * Spieler und Tracker (RCP-0041); ohne Angabe (ältere Tests) gibt es die Kanäle nicht. `add`/`pick` (RCP-0046):
-   * ohne Angabe gibt es die beiden Kanäle nicht. Mit Companion-Server verteilt `trackerBridge` (RCP-0051).
+   * Companion-Server (RCP-0051) samt „Spieler & Tracker“ (RCP-0061: nur noch die Liste des Servers); ohne Angabe
+   * (ältere Tests) gibt es die Kanäle nicht
    */
-  tracker?: TrackerBridge;
-  /** Companion-Server (RCP-0051); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
-  companion?: Pick<DesktopCompanion, 'state' | 'set' | 'remove' | 'check'> &
-    Partial<Pick<DesktopCompanion, 'login' | 'cancelLogin' | 'logout' | 'revokeDevice'>>;
+  companion?: Pick<
+    DesktopCompanion,
+    | 'state'
+    | 'remove'
+    | 'check'
+    | 'login'
+    | 'cancelLogin'
+    | 'logout'
+    | 'revokeDevice'
+    | 'trackerState'
+    | 'history'
+    | 'track'
+    | 'add'
+    | 'pick'
+    | 'untrack'
+    | 'regroup'
+    | 'renameGroup'
+    | 'removeGroup'
+    | 'searchBm'
+    | 'assignBm'
+    | 'setShowTeam'
+  >;
   /** „Server einrichten“ am Companion-Server (RCP-0057); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
   serverSetup?: Pick<
     DesktopServerSetup,
     'state' | 'link' | 'unlink' | 'setMain' | 'setServer' | 'setPiscord' | 'setAuto'
   >;
-  /** Öffnet die Token-Seite von Battlemetrics; nimmt bewusst keine Adresse entgegen */
-  openBmTokens?: () => boolean;
-  /** Eigener Steam-Web-API-Schlüssel (RCP-0047); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
-  steamKey?: Pick<DesktopSteamKey, 'state' | 'set' | 'remove'>;
-  /** Öffnet die Schlüssel-Seite von Steam; nimmt bewusst keine Adresse entgegen */
-  openSteamKeys?: () => boolean;
   /** Basen mit Notizen und Türcodes (RCP-0043); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
   bases?: Pick<
     DesktopBases,
@@ -425,119 +436,79 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
     CHANNELS.openRelease,
     guard(() => deps.openRelease()),
   );
-  const tracker = deps.tracker;
-  if (tracker) {
+  const companion = deps.companion;
+  if (companion) {
     /** Battlemetrics-ID (Spieler, Server) als Ziffernfolge */
     const isBmId = (v: unknown): v is string => typeof v === 'string' && /^\d{1,12}$/.test(v);
     /** Gruppenschlüssel aus `TrackerState` (Name in Kleinbuchstaben, höchstens 32 Zeichen) */
     const isGroupKey = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 64;
     /** Freitext aus einem Formular (ID oder Adresse, Gruppenname, Suchtext); der Kern der App prüft genauer */
     const isText = (v: unknown): v is string => typeof v === 'string' && v.length <= NAME_INPUT_MAX;
+    // „Spieler & Tracker“ (RCP-0061): alle Aufrufe gehen an die Liste des Companion-Servers
     ipc.handle(
       CHANNELS.tracker,
-      guard((open, viewing) => tracker.state(open === true, viewing === true)),
+      guard((open, viewing) => companion.trackerState(open === true, viewing === true)),
     );
-    // RCP-0053: Schalter und „Lokale Liste übernehmen“ (nur mit Companion-Server; sonst ablehnende Antwort)
-    const { setShowTeam, adopt, dismissAdopt } = tracker;
-    if (setShowTeam && adopt && dismissAdopt) {
-      ipc.handle(
-        CHANNELS.setTrackerShowTeam,
-        guard((value) => (typeof value === 'boolean' ? setShowTeam(value) : BAD_INPUT)),
-      );
-      ipc.handle(
-        CHANNELS.adoptTrackerList,
-        guard(() => adopt()),
-      );
-      ipc.handle(
-        CHANNELS.dismissTrackerAdopt,
-        guard(() => dismissAdopt()),
-      );
-    }
+    ipc.handle(
+      CHANNELS.setTrackerShowTeam,
+      guard((value) => (typeof value === 'boolean' ? companion.setShowTeam(value) : BAD_INPUT)),
+    );
     ipc.handle(
       CHANNELS.trackerHistory,
-      guard((playerId) => (isBmId(playerId) ? tracker.history(playerId) : null)),
-    );
-    // der Token ist ein Geheimnis: er geht nur hinein, keine Antwort enthält ihn
-    ipc.handle(
-      CHANNELS.setBmToken,
-      guard((token) => (typeof token === 'string' && token.length <= 4100 ? tracker.setToken(token) : BAD_INPUT)),
-    );
-    ipc.handle(
-      CHANNELS.removeBmToken,
-      guard(() => tracker.removeToken()),
-    );
-    // ohne Argumente: was die Oberfläche mitschickt, wird nicht gelesen
-    ipc.handle(
-      CHANNELS.openBmTokens,
-      guard(() => deps.openBmTokens?.() ?? false),
+      guard((playerId) => (isBmId(playerId) ? companion.history(playerId) : null)),
     );
     ipc.handle(
       CHANNELS.searchBmServers,
-      guard((query) => (isText(query) ? tracker.search(query) : BAD_INPUT)),
+      guard((query) => (isText(query) ? companion.searchBm(query) : BAD_INPUT)),
     );
     ipc.handle(
       CHANNELS.assignBmServer,
-      guard((ref) => (isText(ref) ? tracker.assign(ref) : BAD_INPUT)),
+      guard((ref) => (isText(ref) ? companion.assignBm(ref) : BAD_INPUT)),
     );
+    // Tracken aus der Online-Liste: nur eine BM-Spieler-ID; Namen und SteamIDs gehen nur über „Spieler hinzufügen“
     ipc.handle(
       CHANNELS.trackPlayer,
-      guard((ref, group) => (isText(ref) && isText(group) ? tracker.track(ref, group) : BAD_INPUT)),
+      guard((ref, group) => (isBmId(ref) && isText(group) ? companion.track(ref, group) : BAD_INPUT)),
     );
-    // „Spieler hinzufügen“ (RCP-0046): Freitext hinein (was er ist, erkennt `trackerinput.ts`); ein Kandidat nur als
-    // BM-ID, und `tracker.ts` nimmt ihn nur aus der zuletzt gelieferten Liste
-    const { add, pick } = tracker;
-    if (add && pick) {
-      ipc.handle(
-        CHANNELS.addTrackedPlayer,
-        guard((input, group) => (isText(input) && isText(group) ? add(input, group) : BAD_INPUT)),
-      );
-      ipc.handle(
-        CHANNELS.pickTrackedPlayer,
-        guard((playerId, group) => (isBmId(playerId) && isText(group) ? pick(playerId, group) : BAD_INPUT)),
-      );
-    }
+    // „Spieler hinzufügen“: Freitext hinein (was er ist, erkennt `trackerinput.ts`); ein Kandidat nur als BM-ID, und
+    // `companion.ts` nimmt ihn nur aus der zuletzt gelieferten Liste
+    ipc.handle(
+      CHANNELS.addTrackedPlayer,
+      guard((input, group) => (isText(input) && isText(group) ? companion.add(input, group) : BAD_INPUT)),
+    );
+    ipc.handle(
+      CHANNELS.pickTrackedPlayer,
+      guard((playerId, group) => (isBmId(playerId) && isText(group) ? companion.pick(playerId, group) : BAD_INPUT)),
+    );
+    // am Server entfernt `untrack` den Spieler aus allen Gruppen (die Gruppe aus der Oberfläche wird nur geprüft)
     ipc.handle(
       CHANNELS.untrackPlayer,
       guard((playerId, groupKey) =>
-        isBmId(playerId) && (groupKey === null || isGroupKey(groupKey))
-          ? tracker.untrack(playerId, groupKey)
-          : BAD_INPUT,
+        isBmId(playerId) && (groupKey === null || isGroupKey(groupKey)) ? companion.untrack(playerId) : BAD_INPUT,
       ),
     );
     ipc.handle(
       CHANNELS.removeTrackerGroup,
-      guard((groupKey) => (isGroupKey(groupKey) ? tracker.removeGroup(groupKey) : BAD_INPUT)),
+      guard((groupKey) => (isGroupKey(groupKey) ? companion.removeGroup(groupKey) : BAD_INPUT)),
     );
     ipc.handle(
       CHANNELS.renameTrackerGroup,
       guard((groupKey, name) =>
-        isGroupKey(groupKey) && isText(name) ? tracker.renameGroup(groupKey, name) : BAD_INPUT,
+        isGroupKey(groupKey) && isText(name) ? companion.renameGroup(groupKey, name) : BAD_INPUT,
       ),
     );
+    // am Server setzt `regroup` den Spieler in genau diese Gruppe
     ipc.handle(
       CHANNELS.moveTrackedPlayer,
       guard((playerId, groupKey, toGroup) =>
-        isBmId(playerId) && isGroupKey(groupKey) && isText(toGroup)
-          ? tracker.move(playerId, groupKey, toGroup)
-          : BAD_INPUT,
+        isBmId(playerId) && isGroupKey(groupKey) && isText(toGroup) ? companion.regroup(playerId, toGroup) : BAD_INPUT,
       ),
     );
-  }
-  const companion = deps.companion;
-  if (companion) {
     ipc.handle(
       CHANNELS.companion,
       guard(() => companion.state()),
     );
-    // das Geräte-Token ist ein Geheimnis: es geht nur hinein, keine Antwort enthält es
-    ipc.handle(
-      CHANNELS.setCompanion,
-      guard((address, token) =>
-        typeof address === 'string' && address.length <= 400 && typeof token === 'string' && token.length <= 500
-          ? companion.set(address, token)
-          : BAD_INPUT,
-      ),
-    );
+    // löscht Adresse und Geräte-Token nur in der App (Server dauerhaft weg); sonst „Abmelden“
     ipc.handle(
       CHANNELS.removeCompanion,
       guard(() => companion.remove()),
@@ -548,34 +519,35 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
     );
     // Anmeldung per Steam (RCP-0052): nur aus dem Hauptfenster; der Gerätename geht nur hinein (RCP-0060: kein
     // Beitrittscode mehr)
-    const { login, cancelLogin, logout, revokeDevice } = companion;
-    if (login && cancelLogin && logout && revokeDevice) {
-      const main =
-        <T>(fn: (...args: unknown[]) => T) =>
-        (event: unknown, ...args: unknown[]): T => {
-          if (!deps.trusted(event) || deps.viewer(event) !== 'main') throw new Error('Aufruf nicht erlaubt');
-          return fn(...args);
-        };
-      const short = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
-      ipc.handle(
-        CHANNELS.companionLogin,
-        main((address, device) => (short(address, 400) && short(device, 200) ? login(address, device) : BAD_INPUT)),
-      );
-      ipc.handle(
-        CHANNELS.companionCancel,
-        main(() => cancelLogin()),
-      );
-      ipc.handle(
-        CHANNELS.companionLogout,
-        main(() => logout()),
-      );
-      ipc.handle(
-        CHANNELS.revokeCompanionDevice,
-        main((id) =>
-          typeof id === 'number' && Number.isInteger(id) && id > 0 && id < 2 ** 31 ? revokeDevice(id) : BAD_INPUT,
-        ),
-      );
-    }
+    const main =
+      <T>(fn: (...args: unknown[]) => T) =>
+      (event: unknown, ...args: unknown[]): T => {
+        if (!deps.trusted(event) || deps.viewer(event) !== 'main') throw new Error('Aufruf nicht erlaubt');
+        return fn(...args);
+      };
+    const short = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
+    ipc.handle(
+      CHANNELS.companionLogin,
+      main((address, device) =>
+        short(address, 400) && short(device, 200) ? companion.login(address, device) : BAD_INPUT,
+      ),
+    );
+    ipc.handle(
+      CHANNELS.companionCancel,
+      main(() => companion.cancelLogin()),
+    );
+    ipc.handle(
+      CHANNELS.companionLogout,
+      main(() => companion.logout()),
+    );
+    ipc.handle(
+      CHANNELS.revokeCompanionDevice,
+      main((id) =>
+        typeof id === 'number' && Number.isInteger(id) && id > 0 && id < 2 ** 31
+          ? companion.revokeDevice(id)
+          : BAD_INPUT,
+      ),
+    );
   }
   // RCP-0057: „Server einrichten“ nur aus dem Hauptfenster; die Antworten tragen keine Geheimnisse (der Rücksprung des
   // Facepunch-Fensters bleibt im Hauptprozess und geht nur an den Companion-Server)
@@ -621,27 +593,6 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
     ipc.handle(
       CHANNELS.serverSetupAuto,
       main((enabled) => (typeof enabled === 'boolean' ? setup.setAuto(enabled) : BAD_INPUT)),
-    );
-  }
-  const steamKey = deps.steamKey;
-  if (steamKey) {
-    ipc.handle(
-      CHANNELS.steamKey,
-      guard(() => steamKey.state()),
-    );
-    // der Schlüssel ist ein Geheimnis: er geht nur hinein, keine Antwort enthält ihn
-    ipc.handle(
-      CHANNELS.setSteamKey,
-      guard((key) => (typeof key === 'string' && key.length <= 100 ? steamKey.set(key) : BAD_INPUT)),
-    );
-    ipc.handle(
-      CHANNELS.removeSteamKey,
-      guard(() => steamKey.remove()),
-    );
-    // ohne Argumente: was die Oberfläche mitschickt, wird nicht gelesen
-    ipc.handle(
-      CHANNELS.openSteamKeys,
-      guard(() => deps.openSteamKeys?.() ?? false),
     );
   }
   // Szenen, Regeln, Hotkeys, Oil-Rig-Timer (RCP-0042): hier Typen der Kennungen, den Inhalt prüft `automation.ts`

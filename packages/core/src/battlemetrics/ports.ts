@@ -34,11 +34,6 @@ export interface BmPlayerStatus {
   lastSeen: number | null;
 }
 
-/** Spieler, dem Battlemetrics eine Kennung (hier: SteamID) zuordnet; den Namen liefert `player(id, …)` */
-export interface BmPlayerMatch {
-  id: string;
-}
-
 /** Treffer der Namenssuche auf einem Server */
 export interface BmPlayerFound {
   id: string;
@@ -54,11 +49,6 @@ export interface Battlemetrics {
   server(id: string): Promise<{ server: BmServer; players: BmOnlinePlayer[] }>;
   /** Status des Spielers auf diesem Server (nicht dort gesehen → online false, lastSeen null) */
   player(id: string, serverId: string): Promise<BmPlayerStatus>;
-  /**
-   * Spieler zu einer SteamID64 (`POST /players/match`). Optional und nur von der Desktop-App genutzt (RCP-0046); der
-   * Bot ruft es nicht. Leere Liste: kein Treffer (oder der Token sieht keine); ohne Zugriff `UNAUTHORIZED`/`NOT_FOUND`.
-   */
-  matchSteamId?(steamId: string): Promise<BmPlayerMatch[]>;
   /**
    * Spieler mit diesem Namen, die auf dem Server gesehen wurden, auch offline (optional, RCP-0046; seit RCP-0053 auch
    * für die Kandidaten des Companion-Servers)

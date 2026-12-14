@@ -4,7 +4,6 @@ import {
   type Battlemetrics,
   type BmOnlinePlayer,
   type BmPlayerFound,
-  type BmPlayerMatch,
   type BmPlayerStatus,
   type BmServer,
 } from './ports.js';
@@ -30,12 +29,6 @@ function included(doc: Document): Resource[] {
   if (doc.included === undefined) return [];
   if (!Array.isArray(doc.included)) throw new BattlemetricsError('UNAVAILABLE', 'Unerwartete Antwort');
   return doc.included.filter((r): r is Resource => typeof r === 'object' && r !== null);
-}
-
-/** `data` eines Verweises (`relationships.<name>.data`), wenn es ein einzelnes Objekt ist */
-function related(rel: unknown): Resource | undefined {
-  const data = (rel as { data?: unknown } | undefined)?.data;
-  return typeof data === 'object' && data !== null && !Array.isArray(data) ? (data as Resource) : undefined;
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -167,35 +160,8 @@ export class BattlemetricsApi implements Battlemetrics {
   }
 
   /**
-   * Spieler zu einer SteamID64 (RCP-0046, nur Desktop-App). Die Antwort ist eine Liste von Kennungen mit Verweis auf
-   * den Spieler; ob ein Token ohne RCON-Zugriff Treffer bekommt, ist nicht belegt (siehe Spec).
-   */
-  async matchSteamId(steamId: string): Promise<BmPlayerMatch[]> {
-    let doc: Document;
-    try {
-      doc = await this.get('/players/match', {
-        data: [{ type: 'identifier', attributes: { type: 'steamID', identifier: steamId } }],
-      });
-    } catch (e) {
-      // Welchen Code Battlemetrics ohne Zugriff auf den Abgleich schickt, ist nicht belegt: jede Ablehnung der
-      // Anfrage selbst (4xx außer 429) gilt als „mit diesem Token nicht möglich“, nicht als Ausfall
-      if (e instanceof BattlemetricsError && e.code === 'UNAVAILABLE' && /\(HTTP 4\d\d\)$/.test(e.message)) {
-        throw new BattlemetricsError('NOT_FOUND', e.message);
-      }
-      throw e;
-    }
-    if (!Array.isArray(doc.data)) throw new BattlemetricsError('UNAVAILABLE', 'Unerwartete Antwort');
-    const ids = new Set<string>();
-    for (const r of doc.data) {
-      if (typeof r !== 'object' || r === null) continue;
-      const id = str(related(r.relationships?.player)?.id);
-      if (/^\d+$/.test(id)) ids.add(id);
-    }
-    return [...ids].map((id) => ({ id }));
-  }
-
-  /**
-   * Namenssuche unter den Spielern eines Servers, auch offline (RCP-0046, nur Desktop-App). Online und „zuletzt
+   * Namenssuche unter den Spielern eines Servers, auch offline (RCP-0046; seit RCP-0053 für die Kandidaten des
+   * Companion-Servers). Online und „zuletzt
    * gesehen“ stehen je Spieler am Verweis auf den Server (`relationships.servers.data[].meta`), wenn die API sie
    * mit `include=server` liefert; lehnt sie das ab (HTTP 400), folgt eine zweite Anfrage ohne.
    */

@@ -14,7 +14,6 @@ import {
   screen,
   shell,
 } from 'electron';
-import { BattlemetricsApi } from '@rust-companion/core/battlemetrics/api.js';
 import { openDb, type Db } from '@rust-companion/core/db/index.js';
 import { createLog } from '@rust-companion/core/log.js';
 import { FacepunchAuth, FacepunchPush, LOGIN_RETURN_URL } from '@rust-companion/core/rustplus/facepunch.js';
@@ -30,7 +29,7 @@ import { createDesktopCore, type DesktopCore } from './core.js';
 import { companionApi, companionPublicApi } from './companion-api.js';
 import { captureCompanionLogin } from './companion-login.js';
 import { clearLoginSession } from './login-session.js';
-import { createFakePorts, createFakeRustLog, fakeObserved } from './fake.js';
+import { createFakePorts, createFakeRustLog } from './fake.js';
 import { memoryHotkeys, type HotkeyPort } from './hotkeys.js';
 import { captureLogin } from './login.js';
 import { fileMapCache } from './map.js';
@@ -38,11 +37,9 @@ import { createMinimap, MINIMAP_MIN_HEIGHT, MINIMAP_MIN_WIDTH, type Bounds, type
 import type { Notice } from './notify.js';
 import { dataDir, dataPaths } from './paths.js';
 import { createOnboarding } from './onboarding.js';
+import { retireLocalTracker } from './retire.js';
 import { nodeClientFiles } from './rustclient.js';
 import { createStore, secureDelete } from './settings.js';
-import { steamProfiles } from './steamname.js';
-import { STEAM_KEY_URL, steamWebApi } from './steamweb.js';
-import { BM_TOKEN_URL } from './tracker.js';
 import { githubReleases } from './update.js';
 import { createBatcher, isOwnSender, sendToWindows } from './windows.js';
 
@@ -369,6 +366,13 @@ if (!app.requestSingleInstanceLock()) {
     log('app', `rust-companion ${app.getVersion()} (Desktop) startet${fake ? ', Probe-Daten' : ''}`);
     // einmal für die ganze App: gelöschte Werte (Türcodes, Tokens, Kopplung, Protokoll) überschreibt SQLite mit Nullen
     secureDelete(db, log);
+    // RCP-0061: eigener Battlemetrics-Token, Steam-Schlüssel, Geräte-Token von Hand und lokale Trackerliste gibt es
+    // nicht mehr; einmal löschen (sicher), bevor ein Modul sie liest. Scheitert es, startet die App trotzdem.
+    try {
+      retireLocalTracker(db, log);
+    } catch (e) {
+      log('app', `Aufräumen (RCP-0061) fehlgeschlagen: ${describeError(e)}`);
+    }
     try {
       await assemble(db, log);
     } catch (e) {
@@ -507,12 +511,6 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
       version: app.getVersion(),
       source: 'release' in ports ? ports.release : realUpdateCheck ? githubReleases(app.getVersion()) : undefined,
     },
-    // Battlemetrics (RCP-0041): echte API nur mit dem Token des Nutzers; im Probe-Modus die unechte, ohne Netz
-    battlemetrics: 'battlemetrics' in ports ? ports.battlemetrics : (token) => new BattlemetricsApi(token),
-    // Steam-Profilname für die Suche per SteamID im Tracker (RCP-0046): nur auf Nutzeraktion; im Probe-Modus unecht
-    steamNames: 'steamNames' in ports ? ports.steamNames : steamProfiles(),
-    // Steam Web API (RCP-0047): nur mit dem eigenen Schlüssel des Nutzers und nur auf seine Eingabe im Tracker
-    steamApi: 'steamApi' in ports ? ports.steamApi : steamWebApi(),
     // Companion-Server (RCP-0051): nur die Adresse, die der Nutzer einträgt; im Probe-Modus im Speicher, ohne Netz
     companionApi: 'companion' in ports ? ports.companion : (address, token) => companionApi(address, token),
     // Anmeldung per Steam (RCP-0052): eigenes Fenster nur hier; im Probe-Modus gestellt (ohne Fenster, ohne Netz)
@@ -604,21 +602,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
     },
     bases: desktop.bases,
     sharedBases: desktop.sharedBases,
-    tracker: desktop.trackerView,
     companion: desktop.companion,
-    openBmTokens: () => {
-      // feste Adresse aus `tracker.ts`; aus der Oberfläche kommt keine
-      if (fake) opened.push(BM_TOKEN_URL);
-      else void shell.openExternal(BM_TOKEN_URL);
-      return true;
-    },
-    steamKey: desktop.steamKey,
-    openSteamKeys: () => {
-      // feste Adresse aus `steamweb.ts`; aus der Oberfläche kommt keine
-      if (fake) opened.push(STEAM_KEY_URL);
-      else void shell.openExternal(STEAM_KEY_URL);
-      return true;
-    },
     onboarding,
     viewer: (event) => {
       const sender = (event as { sender?: unknown }).sender;
@@ -653,13 +637,6 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
               probePick = typeof arg === 'string' && arg.length <= 400 ? arg : undefined;
               return true;
             }
-            // Battlemetrics: ein Probe-Spieler kommt oder geht, danach sofort ein Abruf
-            if (name === 'bm') return ports.probe.bm() && desktop.tracker.tick(true).then(() => true);
-            if (name === 'bmHistory') {
-              return typeof arg === 'string' && desktop.tracker.feed(arg.slice(0, 12), fakeObserved(Date.now()));
-            }
-            // Steam (RCP-0047): Limit der Community-Seite (`community`) oder der Web API (`api`) an- und abschalten
-            if (name === 'steamLimit') return ports.probe.steamLimit(arg === 'community' || arg === 'api' ? arg : null);
             // Companion-Server (RCP-0051): erreichbar, nicht erreichbar, Token abgelehnt; danach sofort ein Abruf
             // RCP-0052: `steam`/`noSteam` (Anmeldung angeboten?), `self`/`other` (wer sich bei „Steam“ anmeldet),
             // `kicked`/`team` (Dresh meldet dich nicht mehr/wieder als Teammitglied)
@@ -683,9 +660,6 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
                 minimapSets,
                 cameras: ports.probe.cameras(),
                 releaseRequests: ports.probe.releaseRequests(),
-                bmRequests: ports.probe.bmRequests(),
-                steamRequests: ports.probe.steamRequests(),
-                steamApiRequests: ports.probe.steamApiRequests(),
                 companionRequests: ports.probe.companionRequests(),
                 companionReports: ports.probe.companionReports(),
                 companionSetup: ports.probe.companionSetup(),

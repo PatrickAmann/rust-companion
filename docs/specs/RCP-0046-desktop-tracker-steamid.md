@@ -98,3 +98,7 @@ Rückmeldung von Patrick nach dem ersten Blick: Der Weg über die SteamID sei zu
 ## Nachtrag 2026-12-11: Steam Web API (RCP-0047)
 
 Im Test mit echtem Token lieferte der Abgleich nichts, und Steam beantwortete die Abfrage der Profilseite mit HTTP 429. RCP-0047 ergänzt deshalb einen eigenen Steam-Web-API-Schlüssel: Mit Schlüssel kommt der Profilname von der Web API statt von der Profilseite, und Adressen `…/id/<Name>` (oben Nicht-Ziel) werden aufgelöst. Ohne Schlüssel gilt diese Spec unverändert, bis auf die Meldungen beim Limit und bei solchen Adressen (Verweis auf den Schlüssel).
+
+## Nachtrag 2026-12-14: entfallen mit RCP-0061
+
+Entfallen mit RCP-0061: das Hinzufügen per SteamID mit eigenem Battlemetrics-Token (Abgleich `players/match`, im Kern samt `matchSteamId` entfernt), die Namenssuche bei Battlemetrics aus der App, die Namensabfrage bei der Steam-Community (`steamname.ts`) und die gemerkten SteamIDs (`desktopTrackerSteamIds`, beim ersten Start gelöscht). Es bleibt die Erkennung der Eingabe (`trackerinput.ts`); „Spieler hinzufügen“ geht an den Companion-Server (RCP-0053). Die Namensabfrage beim Koppeln des Rust+-Accounts ist davon nicht betroffen.

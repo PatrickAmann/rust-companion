@@ -2,6 +2,7 @@
 // des Accounts am Server als Betreiber (`companion-setup.ts`, `core.ts`), geteilte Sitzung der Anmeldefenster (ohne
 // Electron: Sperrregel, Leeren beim Abmelden und bei „Kopplung entfernen“, Quelltext). Unechter Server des Probe-Modus,
 // eigene Uhr, Datenbank im Speicher.
+// RCP-0061: der Desktop-Kern meldet sich per Steam am unechten Server an (kein Geräte-Token von Hand mehr).
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -172,6 +173,7 @@ function desktop() {
     now: () => time.t,
     onChange: () => {},
     companionApi: server.api,
+    companionLogin: server.login,
     companionSetupWindow: async () => {
       window.calls++;
       return window.answer();
@@ -184,7 +186,7 @@ function desktop() {
 describe('RCP-0060 B: Betreiber-Ablauf (Angebot, Erneuern im selben Zug)', () => {
   it('[AK B] Angebot nur für Betreiber mit Piscord am Server und ohne gültigen Account; ein Klick öffnet das Fenster', async () => {
     const d = desktop();
-    expect((await d.core.companion.set(ADDRESS, FAKE_COMPANION.token)).ok).toBe(true);
+    expect((await d.core.companion.login(ADDRESS, 'PC')).ok).toBe(true);
     await d.core.serverSetup.refresh();
     // Dresh ist am Server gültig gekoppelt: kein Angebot
     expect(d.core.serverSetup.state()).toMatchObject({ role: 'operator', offer: false });
@@ -217,7 +219,7 @@ describe('RCP-0060 B: Betreiber-Ablauf (Angebot, Erneuern im selben Zug)', () =>
 
   it('[AK B] Erneuern als Betreiber erneuert den Account gleicher SteamID am Server mit; scheitert das, bleibt die eigene Kopplung', async () => {
     const d = desktop();
-    expect((await d.core.companion.set(ADDRESS, FAKE_COMPANION.token)).ok).toBe(true);
+    expect((await d.core.companion.login(ADDRESS, 'PC')).ok).toBe(true);
     expect((await d.core.link(async () => `${LOGIN_RETURN_URL}#code=APP`)).ok).toBe(true);
     await d.core.serverSetup.refresh();
     expect(await d.core.serverSetup.link(false)).toMatchObject({ ok: true });
@@ -248,7 +250,7 @@ describe('RCP-0060 B: Betreiber-Ablauf (Angebot, Erneuern im selben Zug)', () =>
     expect(d.clears()).toBe(0);
     expect(await d.core.unlink()).toBe(true);
     expect(d.clears()).toBe(1);
-    expect((await d.core.companion.set(ADDRESS, FAKE_COMPANION.token)).ok).toBe(true);
+    expect((await d.core.companion.login(ADDRESS, 'PC')).ok).toBe(true);
     expect(d.core.companion.remove()).toMatchObject({ ok: true });
     expect(d.clears()).toBe(2);
     await d.core.stop();

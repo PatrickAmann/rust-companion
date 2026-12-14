@@ -996,8 +996,8 @@ export function FightsView(props: {
                   {data && !data.opponents.some((o) => o.canTrack) && data.opponents.some((o) => !o.anon) ? (
                     <>
                       {' '}
-                      <IconRadar size={13} stroke={1.75} aria-hidden="true" /> „Tracken“ gibt es mit eingerichtetem
-                      Battlemetrics-Modul.
+                      <IconRadar size={13} stroke={1.75} aria-hidden="true" /> „Tracken“ gibt es mit Anmeldung am
+                      Companion-Server.
                     </>
                   ) : null}
                 </div>

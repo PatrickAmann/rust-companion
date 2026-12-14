@@ -1,15 +1,16 @@
 // RCP-0053, Abschnitt G: die Desktop-App zeigt per Steam angemeldet die Liste des aktiven Rust-Servers (`relay`), mit
-// den Einträgen der Teammitglieder, Gruppen, Online-Liste, Zuordnung, Kandidaten, Auflösen per Steam am Server und
-// „Lokale Liste übernehmen“. Modul-Tests mit dem unechten Server des Probe-Modus und eigener Uhr; dazu die echte
-// Umsetzung (`companionApi`, `createCompanion`) gegen den echten Server aus `apps/bot/src/api.ts` auf 127.0.0.1.
+// den Einträgen der Teammitglieder, Gruppen, Online-Liste, Zuordnung, Kandidaten und Auflösen per Steam am Server.
+// Modul-Tests mit dem unechten Server des Probe-Modus und eigener Uhr; dazu die echte Umsetzung (`companionApi`,
+// `createCompanion`) gegen den echten Server aus `apps/bot/src/api.ts` auf 127.0.0.1.
+// RCP-0061: „Lokale Liste übernehmen“ (`adopt`, Optionen `local`/`sleep`), der Weg über `trackerBridge` mit eigenem
+// Battlemetrics-Token (`createTracker`) und `remote.via` sind entfallen; `trackerState` ohne das Argument `local`.
 import { afterEach, describe, expect, it } from 'vitest';
 import { BattlemetricsError, type Battlemetrics, type BmServer } from '../packages/core/src/battlemetrics/ports.js';
 import { bmServers, rustState } from '../packages/core/src/db/schema.js';
 import { openDb } from '../packages/core/src/db/index.js';
-import { companionApi, CompanionError, type CompanionApi } from '../apps/desktop/src/main/companion-api.js';
-import { createCompanion, trackerBridge, type CompanionLoginPorts } from '../apps/desktop/src/main/companion.js';
+import { companionApi, type CompanionApi } from '../apps/desktop/src/main/companion-api.js';
+import { createCompanion, type CompanionLoginPorts } from '../apps/desktop/src/main/companion.js';
 import {
-  createFakeBm,
   createFakeCompanion,
   FAKE_BM_OFFLINE,
   FAKE_COMPANION,
@@ -18,7 +19,7 @@ import {
   FAKE_STEAM_ID,
 } from '../apps/desktop/src/main/fake.js';
 import { createStore } from '../apps/desktop/src/main/settings.js';
-import { createTracker, type TrackerEvent } from '../apps/desktop/src/main/tracker.js';
+import type { TrackerEvent } from '../apps/desktop/src/main/tracker.js';
 import type { TeamMemberSummary, TrackerState } from '../apps/desktop/src/shared/api.js';
 import { ALICE, BOB, CARL, harness, signIn, T0 as SERVER_T0 } from './helpers/companion-login.js';
 
@@ -27,7 +28,6 @@ const MIN = 60_000;
 const ADDRESS = FAKE_COMPANION.address;
 const RELAY = FAKE_COMPANION.relay;
 const DRESH = FAKE_COMPANION.bot;
-const local = { token: false } as unknown as TrackerState;
 
 const member = (steamId: string, name: string, leader = false): TeamMemberSummary => ({
   steamId,
@@ -44,15 +44,14 @@ const member = (steamId: string, name: string, leader = false): TeamMemberSummar
 const PROBE_TEAM = [member(FAKE_STEAM_ID, 'Probe-Spieler'), member(DRESH, 'Dresh', true)];
 
 /** Modul mit dem unechten Server, eigener Uhr, Datenbank im Speicher; zeichnet alle Aufrufe samt Argumenten auf */
-function setup(o: { db?: ReturnType<typeof openDb>; local?: { id: string; group: string }[] } = {}) {
+function setup(o: { db?: ReturnType<typeof openDb> } = {}) {
   const db = o.db ?? openDb(':memory:');
   const time = { t: T0 };
   const logs: string[] = [];
   const events: TrackerEvent[] = [];
   const server = createFakeCompanion(() => time.t);
   const calls: string[] = [];
-  const hooks: { track?: (ref: string) => void; tracker?: (l: Awaited<ReturnType<CompanionApi['tracker']>>) => void } =
-    {};
+  const hooks: { tracker?: (l: Awaited<ReturnType<CompanionApi['tracker']>>) => void } = {};
   const api = (address: string, token: string): CompanionApi => {
     const inner = server.api(address, token);
     const out: Record<string, unknown> = { ...inner };
@@ -73,7 +72,6 @@ function setup(o: { db?: ReturnType<typeof openDb>; local?: { id: string; group:
       const fn = inner[name] as (...a: unknown[]) => Promise<unknown>;
       out[name] = async (...a: unknown[]) => {
         calls.push(`${name}(${a.map((x) => JSON.stringify(x)).join(',')})`);
-        if (name === 'track') hooks.track?.(a[0] as string);
         const r = await fn(...a);
         if (name === 'tracker') hooks.tracker?.(r as never);
         return r;
@@ -88,7 +86,6 @@ function setup(o: { db?: ReturnType<typeof openDb>; local?: { id: string; group:
     account: server.login.account,
     window: server.login.window,
   };
-  const sleeps: number[] = [];
   const companion = createCompanion({
     db,
     store: createStore(db),
@@ -102,13 +99,11 @@ function setup(o: { db?: ReturnType<typeof openDb>; local?: { id: string; group:
     self: () => ({ steamId: FAKE_STEAM_ID, steamName: 'Probe-Spieler' }),
     connected: () => link.connected,
     connection: () => (link.connected ? 1 : undefined),
-    local: () => o.local ?? [],
-    sleep: async (ms) => void sleeps.push(ms),
   });
   const settle = async () => {
     for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
   };
-  return { db, time, logs, events, server, calls, hooks, active, link, companion, settle, sleeps };
+  return { db, time, logs, events, server, calls, hooks, active, link, companion, settle };
 }
 
 async function signedIn(s: ReturnType<typeof setup>) {
@@ -125,8 +120,8 @@ describe('RCP-0053 G: Liste des aktiven Rust-Servers in der App (unechter Server
   it('[AK G] jede Anfrage mit `relay`; Besitzer und Herkunft je Eintrag; Spalten aus der Liste', async () => {
     const s = setup();
     await signedIn(s);
-    const st = s.companion.trackerState(local, false);
-    expect(st.remote).toMatchObject({ via: 'steam', waiting: null, showTeam: true, hidden: 0, groupEdit: true });
+    const st = s.companion.trackerState(false);
+    expect(st.remote).toMatchObject({ waiting: null, showTeam: true, hidden: 0, groupEdit: true });
     expect(rows(st)).toEqual([
       'Nachbarn Ost|900101|Dresh <b>Fumble</b>',
       `Nachbarn Ost|${FAKE_BM_OFFLINE.id}|Dresh <b>Fumble</b>`,
@@ -144,7 +139,7 @@ describe('RCP-0053 G: Liste des aktiven Rust-Servers in der App (unechter Server
     const s = setup();
     await signedIn(s);
     expect(s.companion.setShowTeam(false)).toMatchObject({ ok: true });
-    const st = s.companion.trackerState(local, false);
+    const st = s.companion.trackerState(false);
     expect(rows(st)).toEqual(['Clan Süd|900103|self']);
     expect(st.remote).toMatchObject({ showTeam: false, hidden: 2 });
     // Alarm-Zeilen und „Zuweisen …“ nutzen weiter alle Einträge
@@ -161,7 +156,7 @@ describe('RCP-0053 G: Liste des aktiven Rust-Servers in der App (unechter Server
           .find((r) => r.key === 'desktopTrackerRemote')!.value,
       ),
     ).toMatchObject({ showTeam: false });
-    expect(again.companion.trackerState(local, false).remote!.showTeam).toBe(false);
+    expect(again.companion.trackerState(false).remote!.showTeam).toBe(false);
     again.companion.stop();
   });
 
@@ -193,23 +188,8 @@ describe('RCP-0053 G: Liste des aktiven Rust-Servers in der App (unechter Server
     s.server.mode('noSteamKey');
     const none = await s.companion.add(FAKE_STEAM.one, '');
     expect(none).toMatchObject({ ok: false, text: /RC_STEAM_KEY/ });
-    // über die Brücke: mit Steam nie der eigene Battlemetrics-Weg der App
-    const bm = createFakeBm(() => s.time.t);
-    const tracker = createTracker({
-      db: s.db,
-      store: createStore(s.db),
-      active: () => s.active.current,
-      now: () => s.time.t,
-      log: () => {},
-      api: bm.api,
-      remote: s.companion.remote,
-      onEvent: () => {},
-      onChange: () => {},
-    });
-    const view = trackerBridge(tracker, s.companion);
     s.server.mode('steamKey');
-    expect(await view.add!(FAKE_STEAM.two, '')).toMatchObject({ ok: true, tracked: false });
-    expect(bm.requests()).toBe(0);
+    expect(await s.companion.add(FAKE_STEAM.two, '')).toMatchObject({ ok: true, tracked: false });
   });
 
   it('[AK G] Gruppen umbenennen und entfernen; Online-Liste nur bei offener Ansicht; Zuordnung suchen und setzen', async () => {
@@ -225,16 +205,16 @@ describe('RCP-0053 G: Liste des aktiven Rust-Servers in der App (unechter Server
       text: 'Gruppe Clan Nord entfernt (1 Spieler)',
     });
     await s.settle();
-    expect(s.companion.trackerState(local, false).groups.map((g) => g.name)).toEqual(['Nachbarn Ost']);
+    expect(s.companion.trackerState(false).groups.map((g) => g.name)).toEqual(['Nachbarn Ost']);
     // Online-Liste: nicht ohne offene Ansicht
     s.time.t += MIN;
     await s.companion.tick(true);
     await s.settle();
     expect(s.calls.filter((c) => c.startsWith('players('))).toEqual([]);
-    s.companion.trackerState(local, true, true);
+    s.companion.trackerState(true, true);
     await s.settle();
     expect(s.calls.filter((c) => c.startsWith('players('))).toEqual([`players(${JSON.stringify(RELAY)})`]);
-    const st = s.companion.trackerState(local, false, true);
+    const st = s.companion.trackerState(false, true);
     expect(st.remote!.players!.online.map((p) => p.id)).toContain('900101');
     expect(st.remote!.players!.online.find((p) => p.id === '900101')!.groups).toEqual(['Nachbarn Ost']);
     expect(st.remote!.observed).toBe(true);
@@ -252,60 +232,11 @@ describe('RCP-0053 G: Liste des aktiven Rust-Servers in der App (unechter Server
       text: /^Zugeordnet: Probe-Server \| Trio \| Weekly/,
     });
     await s.settle();
-    expect(s.companion.trackerState(local, false).mapping).toEqual({
+    expect(s.companion.trackerState(false).mapping).toEqual({
       bmId: '9000002',
       name: 'Probe-Server | Trio | Weekly',
     });
     expect(await s.companion.assignBm('kein Server')).toMatchObject({ ok: false });
-  });
-
-  it('[AK G] „Lokale Liste übernehmen“: nacheinander, wartet bei Grenzen, Ergebnis; danach nicht mehr angeboten', async () => {
-    const s = setup({
-      local: [
-        { id: '900105', group: 'Eigene' },
-        { id: '900101', group: 'Nachbarn Ost' },
-        { id: '900105', group: 'eigene' },
-        { id: '999999', group: 'Weg' },
-      ],
-    });
-    await signedIn(s);
-    expect(s.companion.trackerState(local, false).remote!.adopt).toEqual({
-      entries: 4,
-      running: false,
-      done: 0,
-      result: null,
-      // Nacharbeit RCP-0053: der Dialog nennt den Zielserver
-      target: s.active.current?.name ?? null,
-    });
-    // der erste Versuch stößt an die Grenze des Servers: warten (Retry-After), dann weiter
-    let limited = true;
-    s.hooks.track = () => {
-      if (limited) {
-        limited = false;
-        throw new CompanionError('limited', { status: 429, retryMs: 6_000 });
-      }
-    };
-    expect(await s.companion.adopt()).toMatchObject({ ok: true, text: /3 Einträge/ });
-    await s.settle();
-    expect(s.sleeps).toEqual([6_000]);
-    const st = s.companion.trackerState(local, false).remote!;
-    expect(st.adopt).toMatchObject({
-      running: false,
-      result: '1 übernommen, 1 schon vorhanden, 1 fehlgeschlagen.',
-    });
-    // nur BM-IDs und Gruppennamen gingen hinaus
-    expect(s.calls.filter((c) => c.startsWith('track('))).toEqual([
-      `track("900105","Eigene",${JSON.stringify(RELAY)})`,
-      `track("900105","Eigene",${JSON.stringify(RELAY)})`,
-      `track("900101","Nachbarn Ost",${JSON.stringify(RELAY)})`,
-      `track("999999","Weg",${JSON.stringify(RELAY)})`,
-    ]);
-    expect(s.logs).toContain('companion: Lokale Liste übernommen: 1 neu, 1 vorhanden, 1 fehlgeschlagen');
-    expect(s.companion.dismissAdopt()).toMatchObject({ ok: true });
-    expect(s.companion.trackerState(local, false).remote!.adopt).toBeNull();
-    const again = setup({ db: s.db, local: [{ id: '900105', group: 'Eigene' }] });
-    expect(again.companion.trackerState(local, false).remote?.adopt ?? null).toBeNull();
-    again.companion.stop();
   });
 
   it('[AK G] Login/Logout und Alarm-Zeilen gehören über `relay` zum aktiven Server, ohne Namensvergleich; ohne Server: Erklärung', async () => {
@@ -331,7 +262,7 @@ describe('RCP-0053 G: Liste des aktiven Rust-Servers in der App (unechter Server
     expect(s.events.map((e) => [e.relayId, e.type])).toEqual([[RELAY, 'logout']]);
     // kein aktiver Server: keine Liste, Erklärung; keine Anfrage ohne `relay`
     s.active.current = undefined;
-    const st = s.companion.trackerState(local, false);
+    const st = s.companion.trackerState(false);
     expect(st.groups).toEqual([]);
     expect(st.remote).toMatchObject({ waitingCode: 'no_server' });
     expect(await s.companion.track('900105', '')).toMatchObject({ ok: false, text: /kein Rust-Server aktiv/ });
@@ -455,12 +386,12 @@ describe('RCP-0053 G: App gegen den echten Companion-Server (127.0.0.1)', () => 
     // ohne eigene Team-Meldung: `no_report`, Erklärung statt Liste
     await companion.tick(true);
     await settle();
-    expect(companion.trackerState(local, false).remote).toMatchObject({ waitingCode: 'no_report' });
+    expect(companion.trackerState(false).remote).toMatchObject({ waitingCode: 'no_report' });
     // verbunden mit Team-Stand: die App meldet, die Liste kommt von selbst
     link.connected = true;
     companion.team(SPECIAL, 1, [member(ALICE, 'Alice', true), member(BOB, 'Bob')]);
     await settle();
-    expect(companion.trackerState(local, false).remote).toMatchObject({ waitingCode: null, waiting: null });
+    expect(companion.trackerState(false).remote).toMatchObject({ waitingCode: null, waiting: null });
 
     // Alice trackt per Name (ein Online-Treffer), Bob am Server per ID; Carl trackt für sich
     expect(await companion.add('anna', 'Raid')).toMatchObject({ ok: true, tracked: true });
@@ -475,7 +406,7 @@ describe('RCP-0053 G: App gegen den echten Companion-Server (127.0.0.1)', () => 
     });
     await companion.tick(true);
     await settle();
-    let st = companion.trackerState(local, false);
+    let st = companion.trackerState(false);
     expect(rows(st)).toEqual(['Raid|1001|self', 'Raid|1004|Bob']);
     // Carl sieht weder Alice noch Bob
     const forCarl = await h.call('GET', `/api/v1/tracker?relay=${encodeURIComponent(SPECIAL)}`, {
@@ -490,7 +421,7 @@ describe('RCP-0053 G: App gegen den echten Companion-Server (127.0.0.1)', () => 
     });
     expect(forBob.json!.groups[0].members.map((m: { owner: string }) => m.owner)).toEqual(['Alice', 'self']);
     companion.setShowTeam(false);
-    expect(rows(companion.trackerState(local, false))).toEqual(['Raid|1001|self']);
+    expect(rows(companion.trackerState(false))).toEqual(['Raid|1001|self']);
     companion.setShowTeam(true);
 
     // Kandidaten: zwei Online-Treffer, getrackt erst die gewählte ID
@@ -510,19 +441,19 @@ describe('RCP-0053 G: App gegen den echten Companion-Server (127.0.0.1)', () => 
     // Gruppen: umbenennen (Schlüssel kodiert) und entfernen, für alle sichtbaren Einträge
     expect(await companion.renameGroup('raid', 'Nachbarn Süd')).toMatchObject({ ok: true });
     await settle();
-    expect(companion.trackerState(local, false).groups.map((g) => g.key)).toEqual(['nachbarn süd']);
+    expect(companion.trackerState(false).groups.map((g) => g.key)).toEqual(['nachbarn süd']);
     expect(await companion.removeGroup('nachbarn süd')).toMatchObject({ ok: true, text: /3 Spieler/ });
     await settle();
-    expect(companion.trackerState(local, false).groups).toEqual([]);
+    expect(companion.trackerState(false).groups).toEqual([]);
     expect(
       (await h.call('GET', `/api/v1/tracker?relay=${encodeURIComponent(SPECIAL)}`, { auth: `Bearer ${bob}` })).json!
         .entries,
     ).toBe(0);
 
     // Online-Liste mit offener Ansicht
-    companion.trackerState(local, true, true);
+    companion.trackerState(true, true);
     await settle();
-    st = companion.trackerState(local, false, true);
+    st = companion.trackerState(false, true);
     expect(st.remote!.players!.online.map((p) => p.name)).toEqual(['Anna', 'Bernd', 'Berta']);
 
     // Zuordnung: suchen und setzen
@@ -532,7 +463,7 @@ describe('RCP-0053 G: App gegen den echten Companion-Server (127.0.0.1)', () => 
     await h.call('DELETE', `/api/v1/tracker/1005?relay=${encodeURIComponent(SPECIAL)}`, { auth: `Bearer ${carl}` });
     expect(await companion.assignBm('555')).toMatchObject({ ok: true, text: /^Zugeordnet: Zweiter Server/ });
     await settle();
-    expect(companion.trackerState(local, false).mapping).toEqual({ bmId: '555', name: 'Zweiter Server' });
+    expect(companion.trackerState(false).mapping).toEqual({ bmId: '555', name: 'Zweiter Server' });
 
     // jede Tracker-Anfrage trug `relay`, kodiert; nie die Liste ohne `relay`
     const enc = encodeURIComponent(SPECIAL);

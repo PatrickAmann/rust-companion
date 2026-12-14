@@ -166,7 +166,7 @@ export interface FightSummary {
   cover: number;
   woundedOut: number;
   woundedIn: number;
-  /** Der Gegner lässt sich an „Spieler & Tracker“ übergeben (Name bekannt, Battlemetrics-Modul eingerichtet) */
+  /** Der Gegner lässt sich an „Spieler & Tracker“ übergeben (SteamID bekannt, per Steam am Companion-Server angemeldet) */
   canTrack: boolean;
   /** Ort des Todes aus der Session-Statistik (Spielkoordinaten); `null`: unbekannt */
   place: { x: number; y: number } | null;
@@ -306,7 +306,7 @@ export interface FightAssignInfo {
   server: FightIdsInfo;
   /** Bekannte Gegner dieses Servers (Namen aus Todesmeldungen), ohne SteamID */
   opponents: { key: string; name: string }[];
-  /** Getrackte Spieler (nur Namen und BM-Spieler-ID); `null`: Battlemetrics-Modul nicht eingerichtet */
+  /** Getrackte Spieler (nur Namen und BM-Spieler-ID); `null`: nicht am Companion-Server angemeldet */
   tracked: { id: string; name: string }[] | null;
 }
 
@@ -492,24 +492,19 @@ export interface DesktopApi {
   /** Öffnet die Release-Seite der gemeldeten Version im Browser; die Adresse baut der Hauptprozess selbst */
   openRelease(): Promise<boolean>;
   /**
-   * Spieler und Tracker über Battlemetrics (RCP-0041): letzter Stand, ohne eigene Anfrage. `open`: die Ansicht wurde
-   * gerade geöffnet; mit Companion-Server (RCP-0051) fragt die App dann den Server (höchstens alle 10 s). `viewing`:
-   * der Abruf kommt aus der geöffneten Ansicht (RCP-0053: nur dann holt die App die Online-Liste vom Server).
+   * Spieler und Tracker (RCP-0061: nur die Liste des Companion-Servers, per Steam angemeldet): letzter Stand. `open`:
+   * die Ansicht wurde gerade geöffnet; die App fragt dann den Server (höchstens alle 10 s). `viewing`: der Abruf kommt
+   * aus der geöffneten Ansicht (RCP-0053: nur dann holt die App die Online-Liste vom Server).
    */
   tracker(open?: boolean, viewing?: boolean): Promise<TrackerState>;
-  /**
-   * RCP-0053, nur mit Companion-Server: „Einträge von Teammitgliedern zeigen“ (gemerkt in `rust_state`); wirkt nur
-   * auf die Anzeige der Liste
-   */
+  /** RCP-0053: „Einträge von Teammitgliedern zeigen“ (gemerkt in `rust_state`); wirkt nur auf die Anzeige der Liste */
   setTrackerShowTeam(on: boolean): Promise<ActionResult>;
-  /** „Lokale Liste übernehmen“ (RCP-0053): legt die Spieler der eigenen Liste samt Gruppen am Server an */
-  adoptTrackerList(): Promise<ActionResult>;
-  /** Das Angebot „Lokale Liste übernehmen“ nicht mehr zeigen */
-  dismissTrackerAdopt(): Promise<ActionResult>;
   /** Companion-Server (RCP-0051): Adresse und Stand, nie das Token */
   companion(): Promise<CompanionState>;
-  /** Prüft Adresse und Geräte-Token mit einer Anfrage und hinterlegt sie; ersetzt einen hinterlegten Server */
-  setCompanion(address: string, token: string): Promise<ActionResult>;
+  /**
+   * Löscht Adresse und Geräte-Token nur in der App, ohne das Gerät am Server zu widerrufen (für einen Server, der
+   * dauerhaft weg ist; sonst `companionLogout`)
+   */
   removeCompanion(): Promise<ActionResult>;
   /** Fragt den hinterlegten Server sofort erneut (Info und Trackerliste) */
   checkCompanion(): Promise<ActionResult>;
@@ -547,28 +542,19 @@ export interface DesktopApi {
   serverSetupPiscord(enabled: boolean, code?: string): Promise<ActionResult>;
   /** RCP-0059: Automatik des aktiven Servers am Companion-Server an/aus. Nur im Hauptfenster. */
   serverSetupAuto(enabled: boolean): Promise<ActionResult>;
-  /** Verlauf eines getrackten Spielers (BM-Spieler-ID); `null`: nicht getrackt oder Modul aus */
+  /** Verlauf eines getrackten Spielers (BM-Spieler-ID) vom Companion-Server; `null`: dort nicht getrackt */
   trackerHistory(playerId: string): Promise<TrackerHistory | null>;
-  /** Prüft den Battlemetrics-Token und hinterlegt ihn; er kommt nie zurück an die Oberfläche */
-  setBmToken(token: string): Promise<ActionResult>;
-  removeBmToken(): Promise<ActionResult>;
-  /** Öffnet die Token-Seite von Battlemetrics im Browser; die Adresse steht fest im Hauptprozess */
-  openBmTokens(): Promise<boolean>;
-  /** Sucht Battlemetrics-Server nach Namen (eine Anfrage) */
+  /** Sucht Battlemetrics-Server nach Namen über den Companion-Server (für den aktiven Rust-Server) */
   searchBmServers(query: string): Promise<BmSearchResult>;
-  /** Ordnet dem aktiven Server einen Battlemetrics-Server zu (ID oder Adresse von battlemetrics.com) */
+  /** Ordnet dem aktiven Rust-Server am Companion-Server einen Battlemetrics-Server zu (ID oder Adresse) */
   assignBmServer(ref: string): Promise<ActionResult>;
-  /** Trackt einen Spieler (BM-Spieler-ID oder Adresse) in einer Gruppe; leer: „Allgemein“ */
+  /** Trackt einen Spieler aus der Online-Liste (BM-Spieler-ID) am Companion-Server in einer Gruppe; leer: „Allgemein“ */
   trackPlayer(ref: string, group: string): Promise<ActionResult>;
-  /** „Spieler hinzufügen“ (RCP-0046): SteamID64, Steam-Profiladresse, BM-ID, BM-Adresse oder Name */
+  /**
+   * „Spieler hinzufügen“ am Companion-Server (RCP-0053): Name, BM-ID, BM-Adresse, SteamID64 oder Steam-Adresse (die
+   * SteamID geht dafür an den Server)
+   */
   addTrackedPlayer(input: string, group: string): Promise<TrackerAddResult>;
-  /** Eigener Steam-Web-API-Schlüssel (RCP-0047): nur „hinterlegt/nicht hinterlegt“, nie der Wert */
-  steamKey(): Promise<SteamKeyState>;
-  /** Prüft den Schlüssel mit einer Anfrage und hinterlegt ihn */
-  setSteamKey(key: string): Promise<ActionResult>;
-  removeSteamKey(): Promise<ActionResult>;
-  /** Öffnet die Seite, auf der Steam den eigenen Schlüssel ausstellt (feste Adresse) */
-  openSteamKeys(): Promise<boolean>;
   /** Trackt einen Kandidaten aus der letzten Antwort von `addTrackedPlayer` (BM-Spieler-ID) */
   pickTrackedPlayer(playerId: string, group: string): Promise<ActionResult>;
   /** Entfernt einen Spieler aus einer Gruppe; `groupKey` `null`: aus allen */
@@ -716,11 +702,8 @@ export const CHANNELS = {
   openRelease: 'rc:update-open',
   tracker: 'rc:tracker',
   setTrackerShowTeam: 'rc:tracker-team',
-  adoptTrackerList: 'rc:tracker-adopt',
-  dismissTrackerAdopt: 'rc:tracker-adopt-dismiss',
   trackerHistory: 'rc:tracker-history',
   companion: 'rc:companion',
-  setCompanion: 'rc:companion-set',
   removeCompanion: 'rc:companion-remove',
   checkCompanion: 'rc:companion-check',
   companionLogin: 'rc:companion-login',
@@ -734,17 +717,10 @@ export const CHANNELS = {
   serverSetupServer: 'rc:server-setup-server',
   serverSetupPiscord: 'rc:server-setup-piscord',
   serverSetupAuto: 'rc:server-setup-auto',
-  setBmToken: 'rc:bm-token-set',
-  removeBmToken: 'rc:bm-token-remove',
-  openBmTokens: 'rc:bm-token-open',
   searchBmServers: 'rc:bm-search',
   assignBmServer: 'rc:bm-assign',
   trackPlayer: 'rc:tracker-track',
   addTrackedPlayer: 'rc:tracker-add',
-  steamKey: 'rc:steam-key',
-  setSteamKey: 'rc:steam-key-set',
-  removeSteamKey: 'rc:steam-key-remove',
-  openSteamKeys: 'rc:steam-key-open',
   pickTrackedPlayer: 'rc:tracker-pick',
   untrackPlayer: 'rc:tracker-untrack',
   removeTrackerGroup: 'rc:tracker-group-remove',
@@ -908,7 +884,7 @@ export interface EventEntry {
     /** Wer vom Team online war; `null`: unbekannt */
     teamOnline: string[] | null;
     teamTotal: number | null;
-    /** Zeilen des Battlemetrics-Moduls zum Zeitpunkt des Alarms (RCP-0041); leer ohne Modul oder Zuordnung */
+    /** Zeilen aus der Liste des Companion-Servers zum Zeitpunkt des Alarms; leer ohne Anmeldung oder Zuordnung */
     enemies: string[];
   } | null;
 }
@@ -971,7 +947,7 @@ export interface NotifySettings {
   silent: boolean;
   /** `!time` und `!timer` im Teamchat des Spiels beantworten, Timer dort ansagen */
   teamChat: boolean;
-  /** Benachrichtigung, wenn ein getrackter Spieler online kommt oder offline geht (RCP-0041) */
+  /** Benachrichtigung, wenn ein getrackter Spieler online kommt oder offline geht (Liste des Companion-Servers) */
   tracker: boolean;
 }
 
@@ -1356,7 +1332,7 @@ export interface CameraLive {
   rays?: CameraRays | null;
 }
 
-// --- Spieler und Tracker über Battlemetrics (RCP-0041) ---
+// --- Spieler und Tracker: Liste des Companion-Servers (RCP-0051, RCP-0053; seit RCP-0061 nur noch diese) ---
 
 export interface TrackerOnline {
   /** Battlemetrics-Spieler-ID */
@@ -1378,13 +1354,11 @@ export interface TrackerMember {
   known: boolean;
   /** Zuletzt online gesehen (ms seit Epoche); `null`: unbekannt */
   lastSeen: number | null;
-  /** Beginn der letzten von der App beobachteten Sitzung; `null`: noch keine */
+  /** Beginn der letzten vom Companion-Server beobachteten Sitzung; `null`: noch keine */
   lastLogin: number | null;
   /** Beobachtete Spielzeit seit Montag 00:00 Ortszeit */
   weekMs: number;
-  /** SteamID64, die der Nutzer beim Hinzufügen selbst eingegeben hat (RCP-0046); nicht von Battlemetrics, ungeprüft */
-  steamId: string | null;
-  /** RCP-0053, nur mit Companion-Server: `self` oder Name des Teammitglieds, dem der Eintrag gehört */
+  /** RCP-0053: `self` oder Name des Teammitglieds, dem der Eintrag gehört */
   owner?: string | null;
   /** Alle Besitzer (derselbe Spieler von mehreren getrackt), `self` zuerst */
   owners?: string[];
@@ -1392,7 +1366,7 @@ export interface TrackerMember {
   origin?: 'app' | 'cli' | 'bot' | null;
 }
 
-/** Kandidat einer Suche im Feld „Spieler hinzufügen“ (RCP-0046) */
+/** Kandidat einer Suche im Feld „Spieler hinzufügen“ (RCP-0053) */
 export interface TrackerCandidate {
   /** Battlemetrics-Spieler-ID */
   id: string;
@@ -1406,9 +1380,9 @@ export interface TrackerCandidate {
 }
 
 export interface TrackerLookup {
-  /** `steam`: Abgleich der SteamID bei Battlemetrics; `steamName`: über den Steam-Profilnamen; `name`: Namenssuche */
-  via: 'steam' | 'steamName' | 'name';
-  /** Name, nach dem gesucht wurde (leer bei `steam`) */
+  /** `steamName`: über den Steam-Profilnamen (der Server löst die SteamID auf); `name`: Namenssuche */
+  via: 'steamName' | 'name';
+  /** Name, nach dem gesucht wurde */
   name: string;
   /** Erklärung für den Nutzer, auch bei leerer Liste */
   note: string;
@@ -1420,17 +1394,7 @@ export interface TrackerLookup {
 export type TrackerAddResult =
   | { ok: true; tracked: true; text: string }
   | { ok: true; tracked: false; lookup: TrackerLookup }
-  /** `hint` `steamKey` (RCP-0047): ein eigener Steam-API-Schlüssel in den Einstellungen behebt das */
-  | { ok: false; text: string; hint?: 'steamKey' };
-
-/** Eigener Steam-Web-API-Schlüssel (RCP-0047): die Oberfläche erfährt nur, ob einer hinterlegt ist, nie den Wert */
-export interface SteamKeyState {
-  /** `false`: in dieser App gibt es die Steam Web API nicht (Tests ohne Netz) */
-  available: boolean;
-  key: boolean;
-  /** Steam hat den hinterlegten Schlüssel bei der letzten Anfrage abgelehnt */
-  rejected: boolean;
-}
+  | { ok: false; text: string };
 
 export interface TrackerGroup {
   /** Gruppenname in Kleinbuchstaben */
@@ -1439,42 +1403,45 @@ export interface TrackerGroup {
   members: TrackerMember[];
 }
 
+/**
+ * Stand der Ansicht „Spieler & Tracker“ (RCP-0061): nur die Liste des Companion-Servers für den aktiven Rust-Server.
+ * Ohne Anmeldung per Steam ist `remote` `null` und alles übrige leer.
+ */
 export interface TrackerState {
-  /** Die App hat einen Zugang zur API (immer, außer in Tests ohne Netz) */
-  available: boolean;
-  /** Ein Token ist hinterlegt (der Token selbst verlässt den Hauptprozess nie) */
-  token: boolean;
+  /** Aktiver Rust-Server der App */
   relayId: string | null;
   server: string | null;
-  /** Zugeordneter Battlemetrics-Server des aktiven Servers */
+  /** Zugeordneter Battlemetrics-Server laut Companion-Server */
   mapping: { bmId: string; name: string } | null;
-  /** Zeitpunkt des letzten Abrufs; `null`: noch keiner */
+  /** Stand der Liste am Server (eigene Uhr); `null`: noch keiner */
   at: number | null;
   /** Der Stand ist älter als 5 Minuten */
   stale: boolean;
-  /** Warum es keine oder keine frischen Daten gibt (z. B. „Token abgelehnt“); `null`: alles in Ordnung */
+  /** Warum es keine oder keine frischen Daten gibt (Grund des Servers); `null`: alles in Ordnung */
   reason: string | null;
-  /** Längste Sitzung zuerst */
+  /** Getrackte Spieler, die online sind; längste Sitzung zuerst */
   online: TrackerOnline[];
   groups: TrackerGroup[];
   /** Zahl getrackter Spieler und die Obergrenze */
   tracked: number;
   maxTracked: number;
+  /** Liste, Stand und Verlauf vom Companion-Server; `null`: nicht per Steam angemeldet */
+  remote: TrackerRemoteState | null;
   /**
-   * Companion-Server hinterlegt (RCP-0051): Liste, Stand und Verlauf kommen vom Server; `mapping`, `at`, `stale`,
-   * `reason` und `groups` sind dann die des Servers, `online` enthält nur getrackte Spieler. Ohne Server fehlt das Feld.
+   * Ohne Anmeldung: wurde die letzte Anmeldung abgelehnt (RCP-0060: `no_access` „Kein Zugang“, `old_server`)? `null`:
+   * keine Ablehnung offen (oder angemeldet)
    */
-  remote?: TrackerRemoteState;
+  refusal: CompanionRefusal | null;
 }
 
-/** Stand des Companion-Servers in der Ansicht „Spieler & Tracker“ (RCP-0051) */
+/** Stand des Companion-Servers in der Ansicht „Spieler & Tracker“ (RCP-0051, RCP-0053) */
 export interface TrackerRemoteState {
   address: string;
   /** Letzte erfolgreiche Antwort mit der Trackerliste (eigene Uhr); `null`: noch keine */
   fetchedAt: number | null;
   /** Stand des Servers (`at` seiner Liste, Uhr des Servers): ändert sich nur mit einem neuen Abruf dort */
   serverAt: number | null;
-  /** Warum der letzte Abruf scheiterte (nicht erreichbar, Token abgelehnt …); `null`: in Ordnung */
+  /** Warum der letzte Abruf scheiterte (nicht erreichbar, Gerät widerrufen …); `null`: in Ordnung */
   problem: string | null;
   /** Der Server hat das Geräte-Token abgelehnt */
   rejected: boolean;
@@ -1484,11 +1451,6 @@ export interface TrackerRemoteState {
   missing: CompanionMissing[];
   /** Mehr Einträge, als der Server schickt (über 500) */
   truncated: boolean;
-  /**
-   * RCP-0053: `steam`: per Steam angemeldet, die Liste gilt für den aktiven Rust-Server der App (eigene Einträge und
-   * die der Teammitglieder); `token`: Token von Hand, Sicht des Haupt-Accounts am Server
-   */
-  via: 'steam' | 'token';
   /**
    * Warum es (noch) keine Liste gibt, obwohl der Server erreichbar ist: keine gültige Team-Meldung für diesen
    * Rust-Server (403 `no_report`) oder kein aktiver Rust-Server in der App. `groups` und `online` sind dann leer.
@@ -1502,12 +1464,10 @@ export interface TrackerRemoteState {
   hidden: number;
   /** Gruppen umbenennen und entfernen geht am Server */
   groupEdit: boolean;
-  /** Volle Online-Liste vom Server (nur per Steam angemeldet); `null`: gibt es nicht */
+  /** Volle Online-Liste vom Server; `null`: gibt es nicht (ältere Server) */
   players: TrackerRemotePlayers | null;
   /** Der Server fragt den zugeordneten Battlemetrics-Server gerade regelmäßig ab; `null`: unbekannt */
   observed: boolean | null;
-  /** „Lokale Liste übernehmen“; `null`: kein Angebot */
-  adopt: TrackerAdoptState | null;
 }
 
 /** Online-Liste des zugeordneten Battlemetrics-Servers laut Companion-Server (RCP-0053) */
@@ -1524,29 +1484,17 @@ export interface TrackerRemotePlayers {
   problem: string | null;
 }
 
-/** Angebot und Fortschritt von „Lokale Liste übernehmen“ (RCP-0053) */
-export interface TrackerAdoptState {
-  /** Einträge der eigenen Liste der App (Spieler je Gruppe) */
-  entries: number;
-  running: boolean;
-  /** So weit ist die laufende Übernahme */
-  done: number;
-  /** Ergebnis der letzten Übernahme („n übernommen, m schon vorhanden, k fehlgeschlagen“); `null`: noch keine */
-  result: string | null;
-  /** Rust-Server, für den die Einträge angelegt werden (aktiver Server der App; Nacharbeit RCP-0053); `null`: keiner */
-  target: string | null;
-}
-
 /** Was dem Companion-Server fehlt: aktiver Rust-Server, Battlemetrics-Token, Zuordnung des BM-Servers */
 export type CompanionMissing = 'rustServer' | 'battlemetrics' | 'bmServer';
 
 /**
  * Companion-Server in den Einstellungen (RCP-0051): Adresse und was der Server über sich sagt; das Geräte-Token
- * verlässt den Hauptprozess nie.
+ * verlässt den Hauptprozess nie. Seit RCP-0061 nur per Steam angemeldet (kein Geräte-Token von Hand mehr).
  */
 export interface CompanionState {
   /** `false`: in dieser App gibt es keinen Zugang (Tests ohne Netz) */
   available: boolean;
+  /** per Steam angemeldet (Adresse und Geräte-Token hinterlegt) */
   configured: boolean;
   /** Eingetragene Adresse (vereinheitlicht); `null` ohne Server */
   address: string | null;
@@ -1682,10 +1630,8 @@ export interface ServerSetupAuto {
 export type ServerSetupResult = ActionResult & { other?: boolean };
 
 export interface CompanionAccountState {
-  /** `steam`: per Steam angemeldet (RCP-0052); `token`: Geräte-Token von Hand (RCP-0051, „Erweitert“) */
-  via: 'steam' | 'token';
-  /** Angemeldete SteamID, gekürzt (z. B. „7656…0001“); `null` bei Token von Hand */
-  steamId: string | null;
+  /** Angemeldete SteamID, gekürzt (z. B. „7656…0001“) */
+  steamId: string;
   /** Steam-Name aus der Rust+-Kopplung der App, nur wenn sie dieselbe SteamID hat */
   name: string | null;
   /** In der App ist ein Rust+-Account gekoppelt */
@@ -1699,8 +1645,8 @@ export interface CompanionAccountState {
    * `null`: unbekannt
    */
   trackerAllowed: boolean | null;
-  /** „Dein Team am Companion-Server“; `null` bei Token von Hand */
-  team: CompanionTeamState | null;
+  /** „Dein Team am Companion-Server“ */
+  team: CompanionTeamState;
 }
 
 export interface CompanionDeviceState {
@@ -1745,11 +1691,11 @@ export interface TrackerWeek {
   /** Montag der Woche in Ortszeit, `JJJJ-MM-TT` */
   start: string;
   onlineMs: number;
-  /** So lange hat die App den Spieler in dieser Woche beobachtet */
+  /** So lange hat der Companion-Server den Spieler in dieser Woche beobachtet */
   observedMs: number;
 }
 
-/** Verlauf eines getrackten Spielers: nur, was die App selbst beobachtet hat */
+/** Verlauf eines getrackten Spielers: was der Companion-Server rund um die Uhr beobachtet hat (RCP-0051) */
 export interface TrackerHistory {
   id: string;
   name: string;
@@ -1765,8 +1711,6 @@ export interface TrackerHistory {
   observed: number[][];
   /** Aufbewahrung in Tagen */
   keepDays: number;
-  /** `server`: beobachtet vom Companion-Server rund um die Uhr (RCP-0051); ohne Angabe: von der App */
-  source?: 'server';
   /** Der Server hat den Verlauf nicht geliefert (nicht erreichbar …) oder nennt einen Grund ohne Daten */
   problem?: string;
 }

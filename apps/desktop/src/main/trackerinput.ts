@@ -1,5 +1,7 @@
 // Eingabe im Feld „Spieler hinzufügen“ (RCP-0046): erkennt SteamID64, Steam-Profiladresse, Battlemetrics-ID,
-// Battlemetrics-Adresse oder einen Namen. Adressen werden nur gelesen (die Ziffern darin), nie aufgerufen.
+// Battlemetrics-Adresse oder einen Namen. Adressen werden nur gelesen (die Ziffern darin), nie aufgerufen. Seit
+// RCP-0061 geht das Ergebnis immer an den Companion-Server (`companion.ts`); die App fragt selbst weder Steam noch
+// Battlemetrics.
 import { parseBmPlayerRef } from '@rust-companion/core/battlemetrics/api.js';
 import { printable } from '@rust-companion/core/rustplus/ports.js';
 
@@ -58,8 +60,8 @@ export function classifyInput(raw: string): TrackerInput {
 }
 
 /**
- * Steam-Adresse mit eigenem Namen `steamcommunity.com/id/<Name>` (RCP-0047): mit hinterlegtem Steam-API-Schlüssel
- * löst die App sie auf. `null`: keine solche Adresse; `name: null`: eine, aber der Name hat nicht die erwartete Form
+ * Steam-Adresse mit eigenem Namen `steamcommunity.com/id/<Name>`: der Companion-Server löst sie mit seinem
+ * Steam-Schlüssel auf (RCP-0053). `null`: keine solche Adresse; `name: null`: eine, aber der Name hat nicht die erwartete Form
  * (2 bis 32 Zeichen aus Buchstaben, Ziffern, „_“ und „-“) und geht deshalb in keine Anfrage.
  */
 export function parseVanity(raw: string): { name: string | null } | null {

@@ -1,8 +1,8 @@
 // Battlemetrics-Modul: Zuordnung des aktiven Servers, Online-Spieler, Tracker und Meldungen für getrackte Spieler.
 //
 // RCP-0053: Die Trackerliste ist eine Sicht auf `bm_tracked`: Einträge gehören einem Besitzer und gelten für einen
-// Rust-Server (`BmScope`). Ohne `scope` sieht das Modul die Einträge ohne Besitzer und ohne Server (Desktop-App, wie
-// bisher). Der Companion-Server gibt mit `scope` die Sicht des Haupt-Accounts für Piscord vor und fragt mit
+// Rust-Server (`BmScope`). Ohne `scope` sieht das Modul die Einträge ohne Besitzer und ohne Server (früher die lokale
+// Liste der Desktop-App, bis RCP-0061; heute nur noch Tests). Der Companion-Server gibt mit `scope` die Sicht des Haupt-Accounts für Piscord vor und fragt mit
 // `servers: 'all'` alle Battlemetrics-Server mit Einträgen ab (`tick`), die API arbeitet über `scoped(...)` in der
 // Sicht eines Nutzers auf einem Rust-Server.
 import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
@@ -82,8 +82,8 @@ export interface BmSnapshot {
 }
 
 /**
- * Sicht auf die Trackerliste (RCP-0053): Einträge eines Rust-Servers von bestimmten Besitzern. Die Desktop-App ohne
- * Companion-Server nutzt `LOCAL_SCOPE` (ohne Besitzer, ohne Server).
+ * Sicht auf die Trackerliste (RCP-0053): Einträge eines Rust-Servers von bestimmten Besitzern. `LOCAL_SCOPE` (ohne
+ * Besitzer, ohne Server) nutzte die Desktop-App bis RCP-0061.
  */
 export interface BmScope {
   /** Rust-Server der Einträge (Relay-ID); leer: ohne Server */
@@ -109,7 +109,7 @@ export interface BmScope {
   maxServers?: number;
 }
 
-/** Einträge ohne Besitzer und ohne Server: lokale Liste der Desktop-App */
+/** Einträge ohne Besitzer und ohne Server (lokale Liste der Desktop-App bis RCP-0061) */
 export const LOCAL_SCOPE: BmScope = { relayId: '', owners: [0], owner: 0, origin: 'local' };
 
 /** Getrackter Spieler im Stand für die API des Servers (RCP-0051) */
@@ -337,11 +337,11 @@ export function createBm(opts: {
   formatDuration: (ms: number) => string;
   now: () => number;
   log: Log;
-  /** Jeder erfolgreiche Abruf des aktiven Servers, vor den Meldungen (RCP-0041, Desktop-App); der Bot nutzt es nicht */
+  /** Jeder erfolgreiche Abruf, vor den Meldungen (RCP-0041; der Bot schreibt damit den Verlauf, `bmhistory.ts`) */
   onSnapshot?: (s: BmSnapshot) => void;
   /**
    * Sicht für Piscord und die Methoden ohne `scoped` (RCP-0053): Companion-Server: Nutzer des Haupt-Accounts auf dem
-   * aktiven Server, `undefined` ohne ihn (dann keine Einträge). Ohne Angabe `LOCAL_SCOPE` (Desktop-App).
+   * aktiven Server, `undefined` ohne ihn (dann keine Einträge). Ohne Angabe `LOCAL_SCOPE`.
    */
   scope?: () => BmScope | undefined;
   /**

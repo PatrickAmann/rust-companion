@@ -319,3 +319,7 @@ Stand 2026-12-14, auf dem Branch `claude/desktop-app`. Tests: `test/rcp-0053-nac
 Angepasste bestehende Tests: `rcp-0051-companion-server` (Haupt-Account gültig gekoppelt statt abgelaufen; Verlauf-Test mit „schon immer“-Eintrag), `rcp-0052-companion-login(-process)` (Spalte `Tracker`, Sperrtext), `rcp-0053-companion-tracker-team` (Beobachtung: je Server ein eigener Nutzer mit gültiger Meldung), `rcp-0053-desktop-companion` (Zuordnung gesperrt, solange Carl Einträge hat; `adopt.target`), `rcp-0027-kern` (Datei `bmcli.ts`).
 
 Offen: Veto und frische Stufe sind nur gegen gestellte Meldungen geprüft; ein Team, dessen Mitglieder alle länger als einen Tag nicht am Server waren, kann fremde Einträge nur noch lesen.
+
+## Nachtrag 2026-12-14: entfallen mit RCP-0061
+
+Entfallen mit RCP-0061 (nur App): „Lokale Liste übernehmen“ (`adopt`, `dismissAdopt`, Kanäle `rc:tracker-adopt*`, `TrackerAdoptState`) und alle Zweige „mit Token von Hand“ (Sicht ohne `relay`, Gruppen ohne `relay`). Die Liste je Rust-Server per Steam ist jetzt die einzige Trackerliste der App; ein Feld `adoptDismissed` in `desktopTrackerRemote` wird nicht mehr gelesen.

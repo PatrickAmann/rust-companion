@@ -3,7 +3,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { BattlemetricsError, type Battlemetrics } from '@rust-companion/core/battlemetrics/ports.js';
 import {
   CompanionError,
   type CompanionAccountApi,
@@ -21,8 +20,6 @@ import {
   type CompanionSetupAccount,
 } from './companion-api.js';
 import type { CompanionLoginPorts } from './companion.js';
-import type { SteamNames } from './steamname.js';
-import type { SteamWebApi } from './steamweb.js';
 import {
   codeFromInput,
   RustPlusError,
@@ -150,12 +147,6 @@ export interface FakePorts {
   returnUrl: string;
   /** Unechte Quelle des neuesten Release (RCP-0038): kein Netz; meldet `opts.release`, sonst nichts Neueres */
   release: ReleaseSource;
-  /** Unechtes Battlemetrics (RCP-0041): kein Netz; nimmt nur Tokens an, die mit `probe-` beginnen */
-  battlemetrics: (token: string) => Battlemetrics;
-  /** Unechte Steam-Profilnamen (RCP-0046): kein Netz */
-  steamNames: SteamNames;
-  /** Unechte Steam Web API (RCP-0047): kein Netz; nimmt nur Schlüssel an, die mit `probe` beginnen */
-  steamApi: SteamWebApi;
   /** Unechter Companion-Server (RCP-0051): im Speicher, kein Port; Adresse `FAKE_COMPANION.address` */
   companion: (address: string, token: string) => CompanionApi;
   /** Anmeldung am unechten Companion-Server (RCP-0052): ohne Fenster und ohne Steam */
@@ -182,16 +173,6 @@ export interface FakePorts {
     cameras(): FakeCameraState;
     /** Zahl der Abfragen an die unechte Release-Quelle */
     releaseRequests(): number;
-    /** Battlemetrics (RCP-0041): ein Probe-Spieler kommt online bzw. geht offline */
-    bm(): boolean;
-    /** Zahl der Anfragen an das unechte Battlemetrics */
-    bmRequests(): number;
-    /** Zahl der Anfragen nach einem unechten Steam-Profilnamen */
-    steamRequests(): number;
-    /** Zahl der Anfragen an die unechte Steam Web API */
-    steamApiRequests(): number;
-    /** Schaltet das Limit (HTTP 429) der unechten Community-Seite oder Web API an; `null`: beide aus */
-    steamLimit(which: 'community' | 'api' | null): boolean;
     /**
      * Unechter Companion-Server: erreichbar (`ok`), nicht erreichbar (`down`) oder Token abgelehnt (`rejected`);
      * RCP-0052: Anmeldung per Steam an/aus (`steam`/`noSteam`), wer sich anmeldet (`self`/`other`), Dresh meldet
@@ -647,9 +628,6 @@ export async function createFakePorts(
   };
 
   let releaseRequests = 0;
-  const bm = createFakeBm(now);
-  const steam = createFakeSteamNames();
-  const steamApi = createFakeSteamWeb();
   const companion = createFakeCompanion(now);
   const probe: FakePorts['probe'] = {
     companion: (mode) => companion.mode(mode),
@@ -657,15 +635,6 @@ export async function createFakePorts(
     companionReports: () => companion.reports(),
     companionSetup: () => companion.setupLinks(),
     releaseRequests: () => releaseRequests,
-    bm: () => bm.toggle(),
-    bmRequests: () => bm.requests(),
-    steamRequests: () => steam.requests(),
-    steamApiRequests: () => steamApi.requests(),
-    steamLimit(which) {
-      steam.limit(which === 'community');
-      steamApi.limit(which === 'api');
-      return true;
-    },
     alarm() {
       if (!listener) return false;
       listener({
@@ -722,9 +691,6 @@ export async function createFakePorts(
     relay,
     returnUrl: `${base}/return`,
     release,
-    battlemetrics: bm.api,
-    steamNames: steam.names,
-    steamApi: steamApi.api,
     companion: companion.api,
     companionLogin: companion.login,
     probe,
@@ -732,11 +698,10 @@ export async function createFakePorts(
   };
 }
 
-// --- Unechtes Battlemetrics (RCP-0041) ---
+// --- Probe-Spieler auf Battlemetrics, wie sie der unechte Companion-Server kennt (seit RCP-0061 fragt die App
+// Battlemetrics nicht mehr selbst) ---
 
-/** Token, den das unechte Battlemetrics annimmt (alles, was mit `probe-` beginnt) */
-export const FAKE_BM_TOKEN = 'probe-bm-token-0123456789';
-/** Der Name weicht vom Probe-Server ab: die Zuordnung geschieht in der Ansicht von Hand (Suche) */
+/** Der Name weicht vom Probe-Server ab: die Zuordnung geschieht in der Ansicht von Hand (Suche am Server) */
 export const FAKE_BM_SERVERS = [
   { id: '9000001', name: 'Probe-Server | Solo/Duo | Monthly [EU]', players: 42, maxPlayers: 100 },
   { id: '9000002', name: 'Probe-Server | Trio | Weekly', players: 17, maxPlayers: 150 },
@@ -750,20 +715,17 @@ export const FAKE_BM_PLAYERS: { id: string; name: string; minutes: number | null
   { id: '900106', name: 'noxx', minutes: 23 },
   { id: '900107', name: 'Namenlos', minutes: null },
 ];
-/** Kommt und geht mit `probe.bm()` */
+/** Offline, nur über Namen oder ID zu finden */
 export const FAKE_BM_GUEST = { id: '900104', name: 'Bärbel' };
 /** Nur über die ID zu finden, offline */
 export const FAKE_BM_OFFLINE = { id: '900199', name: 'sprinkles' };
 /** Offline, heißt fast wie ein Spieler, der online ist: die Namenssuche „noxx“ liefert zwei Kandidaten (RCP-0046) */
 export const FAKE_BM_NAMESAKE = { id: '900198', name: 'noxx_tv' };
-/**
- * Erfundene SteamIDs (unterhalb des Bereichs echter Konten). Der gewöhnliche Probe-Token (`probe-…`) darf nicht per
- * SteamID abgleichen (wie vermutlich ein Token ohne RCON-Zugriff); ein Token `probe-rcon-…` darf es.
- */
+/** Erfundene SteamIDs (unterhalb des Bereichs echter Konten), die der unechte Companion-Server auflöst (RCP-0053) */
 export const FAKE_STEAM = {
-  /** Steam-Name „noxx“; mit Zugriff genau ein Treffer (der Spieler, der offline ist) */
+  /** Steam-Name „noxx“: zwei Kandidaten (noxx online, noxx_tv offline) */
   one: '76561190000000101',
-  /** Steam-Name „Hannelore“; mit Zugriff zwei Treffer */
+  /** Steam-Name „Hannelore“ */
   two: '76561190000000102',
   /** Steam kennt den Namen „Niemand-hier“, Battlemetrics niemanden */
   nobody: '76561190000000103',
@@ -775,131 +737,8 @@ const FAKE_STEAM_NAMES: Record<string, string> = {
   [FAKE_STEAM.two]: 'Hannelore',
   [FAKE_STEAM.nobody]: 'Niemand-hier',
 };
-const FAKE_BM_MATCHES: Record<string, string[]> = {
-  [FAKE_STEAM.one]: [FAKE_BM_OFFLINE.id],
-  [FAKE_STEAM.two]: ['900101', FAKE_BM_GUEST.id],
-};
-
-export function createFakeSteamNames(): { names: SteamNames; requests(): number; limit(on: boolean): void } {
-  let requests = 0;
-  let limited = false;
-  return {
-    names: {
-      async name(steamId) {
-        requests++;
-        // wie die Community-Seite bei zu vielen Anfragen von einem Anschluss (RCP-0047)
-        if (limited) return { ok: false, why: 'limited', retryMs: 60_000 };
-        const name = FAKE_STEAM_NAMES[steamId];
-        return name ? { ok: true, name } : { ok: false, why: 'unknown' };
-      },
-    },
-    requests: () => requests,
-    limit: (on) => void (limited = on),
-  };
-}
-
-/** Schlüssel, den die unechte Steam Web API annimmt (alles, was mit `probe` beginnt; die Form erlaubt kein „-“) */
-export const FAKE_STEAM_KEY = 'probe0123456789abcdef0123456789ab';
-/** Name der Adresse …/id/<Name>, den die unechte Web API auflöst (zu `FAKE_STEAM.one`) */
+/** Name der Adresse …/id/<Name>, den der unechte Companion-Server auflöst (zu `FAKE_STEAM.one`) */
 export const FAKE_STEAM_VANITY = 'noxx-probe';
-
-/** Unechte Steam Web API (RCP-0047): gleiche Namen wie die unechte Community-Seite, dazu eine auflösbare Adresse */
-export function createFakeSteamWeb(): { api: SteamWebApi; requests(): number; limit(on: boolean): void } {
-  let requests = 0;
-  let limited = false;
-  const check = (key: string) => {
-    requests++;
-    if (!key.startsWith('probe')) return { ok: false, why: 'rejected', detail: 'HTTP 403' } as const;
-    return limited ? ({ ok: false, why: 'limited', retryMs: 60_000 } as const) : null;
-  };
-  return {
-    api: {
-      async summary(key, steamId) {
-        const no = check(key);
-        if (no) return no;
-        const name = FAKE_STEAM_NAMES[steamId];
-        return name ? { ok: true, name } : { ok: false, why: 'unknown' };
-      },
-      async vanity(key, name) {
-        const no = check(key);
-        if (no) return no;
-        return name === FAKE_STEAM_VANITY ? { ok: true, steamId: FAKE_STEAM.one } : { ok: false, why: 'unknown' };
-      },
-    },
-    requests: () => requests,
-    limit: (on) => void (limited = on),
-  };
-}
-
-export function createFakeBm(now: () => number = Date.now): {
-  api: (token: string) => Battlemetrics;
-  toggle(): boolean;
-  requests(): number;
-} {
-  const t0 = now();
-  let requests = 0;
-  let guestSince: number | null = null;
-  const online = () => [
-    ...FAKE_BM_PLAYERS.map((p) => ({
-      id: p.id,
-      name: p.name,
-      sessionStart: p.minutes === null ? null : t0 - p.minutes * 60_000,
-    })),
-    ...(guestSince === null ? [] : [{ ...FAKE_BM_GUEST, sessionStart: guestSince }]),
-  ];
-  return {
-    api(token) {
-      const check = () => {
-        requests++;
-        if (!token.startsWith('probe-')) {
-          throw new BattlemetricsError('UNAUTHORIZED', 'Battlemetrics lehnt den Token ab (HTTP 401)');
-        }
-      };
-      return {
-        async searchServers(name) {
-          check();
-          return name.toLowerCase().includes('probe') ? FAKE_BM_SERVERS : [];
-        },
-        async server(id) {
-          check();
-          const server = FAKE_BM_SERVERS.find((s) => s.id === id);
-          if (!server) throw new BattlemetricsError('NOT_FOUND', 'Battlemetrics kennt das nicht (HTTP 404)');
-          return { server, players: server === FAKE_BM_SERVERS[0] ? online() : [] };
-        },
-        async player(id) {
-          check();
-          const here = online().find((p) => p.id === id);
-          if (here) return { id, name: here.name, online: true, lastSeen: null };
-          const known = [FAKE_BM_GUEST, FAKE_BM_OFFLINE, FAKE_BM_NAMESAKE].find((p) => p.id === id);
-          if (!known) throw new BattlemetricsError('NOT_FOUND', 'Battlemetrics kennt das nicht (HTTP 404)');
-          return { id, name: known.name, online: false, lastSeen: now() - 3 * HOUR_MS };
-        },
-        async matchSteamId(steamId) {
-          check();
-          if (!token.startsWith('probe-rcon-')) {
-            throw new BattlemetricsError('UNAUTHORIZED', 'Battlemetrics lehnt den Token ab (HTTP 403)');
-          }
-          return (FAKE_BM_MATCHES[steamId] ?? []).map((id) => ({ id }));
-        },
-        async searchPlayers(name, serverId) {
-          check();
-          if (serverId !== FAKE_BM_SERVERS[0]!.id) return [];
-          const q = name.toLowerCase();
-          const here = online().map((p) => ({ id: p.id, name: p.name, online: true as const, lastSeen: null }));
-          const away = [FAKE_BM_GUEST, FAKE_BM_OFFLINE, FAKE_BM_NAMESAKE]
-            .filter((p) => !here.some((h) => h.id === p.id))
-            .map((p) => ({ ...p, online: false as const, lastSeen: now() - 3 * HOUR_MS }));
-          return [...here, ...away].filter((p) => p.name.toLowerCase().includes(q));
-        },
-      };
-    },
-    toggle() {
-      guestSince = guestSince === null ? now() : null;
-      return true;
-    },
-    requests: () => requests,
-  };
-}
 
 /**
  * Gestellte Beobachtung der letzten 40 Tage bis gestern (Ortszeit), damit Wochenwerte und Raster etwas zeigen:
@@ -1067,11 +906,9 @@ export function createFakeRustLog(): { lines(kind: 'start' | 'death' | 'log' | '
 
 // --- Unechter Companion-Server (RCP-0051) ---
 
-/** Adresse und Geräte-Token, die der unechte Companion-Server annimmt (Token: alles, was mit `rc_probe` beginnt) */
+/** Adresse des unechten Companion-Servers; Geräte-Token gibt er nur über die gestellte Anmeldung per Steam aus */
 export const FAKE_COMPANION = {
   address: 'https://probe.invalid',
-  token: 'rc_probe-0123456789abcdefghij',
-  device: 'probe-laptop',
   version: '0.6.0',
   bm: { id: '9000001', name: 'Probe-Server | Solo/Duo | Monthly [EU]' },
   /** Bot-Code aus Piscord, den der unechte Server annimmt (RCP-0059); jeder andere gilt als abgelehnt */
@@ -1128,8 +965,8 @@ const FAKE_TEAM = [FAKE_STEAM_ID, '76561190000000002', '76561190000000003'];
  * Companion-Server im Speicher: Trackerliste in zwei Gruppen, Verlauf aus `fakeObserved`, Tracken nach BM-ID oder
  * Namen mit denselben Antworten wie der echte Server (nicht gefunden, mehrdeutig, schon getrackt). RCP-0053: Einträge
  * je Besitzer und Rust-Server; ein Steam-Nutzer sieht seine und die des Bots (Dresh), solange beide sich im Team
- * melden, und braucht eine Team-Meldung für `relay`. Vereinfachung: ein Token von Hand sieht alle Einträge des
- * Probe-Servers (aus Sicht des Bots).
+ * melden, und braucht eine Team-Meldung für `relay`. Geräte-Token gibt es nur über die gestellte Anmeldung per Steam
+ * (RCP-0061: kein Token von Hand mehr).
  */
 export function createFakeCompanion(now: () => number = Date.now): {
   api: (address: string, token: string) => CompanionApi & CompanionAccountApi;
@@ -1345,8 +1182,8 @@ export function createFakeCompanion(now: () => number = Date.now): {
     new CompanionError('refused', { status: 409, code, text, ...more });
   const player = (p: (typeof known)[number], group: string | null) => ({ id: p.id, name: p.name, group });
   const lastSeen = t0 - 3 * HOUR_MS;
-  /** Sicht: wer fragt (SteamID; Token von Hand = Bot), für welchen Rust-Server, welche Besitzer sind sichtbar */
-  type Scope = { self: string; relay: string; owners: Set<string>; origin: 'app' | 'cli'; serverName: string };
+  /** Sicht: wer fragt (SteamID), für welchen Rust-Server, welche Besitzer sind sichtbar */
+  type Scope = { self: string; relay: string; owners: Set<string>; serverName: string };
   const visible = (sc: Scope) => rows.filter((r) => r.relay === sc.relay && sc.owners.has(r.owner));
   const groupName = (sc: Scope, raw: string) => {
     const text = raw.trim().slice(0, 32) || 'Allgemein';
@@ -1418,38 +1255,25 @@ export function createFakeCompanion(now: () => number = Date.now): {
     const check = () => {
       reachable(address);
       const session = sessions.get(token);
-      if (mode === 'rejected' || !token.startsWith('rc_probe') || session?.device.revoked) {
+      if (mode === 'rejected' || !session || session.device.revoked) {
         throw new CompanionError('unauthorized', { status: 401 });
       }
-      if (session) session.device.lastUsed = now();
+      session.device.lastUsed = now();
+      return session;
     };
-    /**
-     * Sicht auf die Trackerliste (RCP-0053): Steam-Nutzer immer mit `relay` und gültiger eigener Meldung dafür (sonst
-     * 403 `no_report`), Token von Hand ohne `relay` als Bot auf dem Probe-Server
-     */
+    /** Sicht auf die Trackerliste (RCP-0053): immer mit `relay` und gültiger eigener Meldung dafür (sonst 403 `no_report`) */
     const access = (relay: string | undefined): Scope => {
-      check();
-      const session = sessions.get(token);
-      if (!session) {
-        if (relay !== undefined && relay !== relay0) throw refused(403, 'no_report', 'keine gültige Team-Meldung');
-        const all = new Set([FAKE_COMPANION.bot, FAKE_STEAM_ID, FAKE_COMPANION.other]);
-        return { self: FAKE_COMPANION.bot, relay: relay0, owners: all, origin: 'cli', serverName: FAKE_SERVER };
-      }
+      const session = check();
       if (relay === undefined) throw refused(400, 'bad_request', '„relay“ fehlt (Relay-ID des Rust-Servers)');
       const mine = teamReports.get(session.steamId)?.get(relay);
       if (!mine || !reportsValid) {
         throw refused(403, 'no_report', 'keine gültige Team-Meldung für diesen Rust-Server: die App meldet ihr Team');
       }
       const owners = new Set([session.steamId, ...teammates(session.steamId, relay).map((m) => m.steamId)]);
-      return { self: session.steamId, relay, owners, origin: 'app', serverName: mine.name };
+      return { self: session.steamId, relay, owners, serverName: mine.name };
     };
     const notFound = () => new CompanionError('refused', { status: 404, code: 'not_found', text: 'nicht gefunden' });
-    const user = () => {
-      check();
-      const session = sessions.get(token);
-      if (!session) throw refused(403, 'no_user', 'Token von der Kommandozeile gehört keinem Steam-Account');
-      return session;
-    };
+    const user = () => check();
     /** Geteilte Karteneinträge (RCP-0054): Sicht wie die Trackerliste, Dresh nur mit frischer Beziehung änderbar */
     const mapApi = (): Required<
       Pick<CompanionAccountApi, 'mapItems' | 'createMapItem' | 'updateMapItem' | 'deleteMapItem'>
@@ -1541,18 +1365,13 @@ export function createFakeCompanion(now: () => number = Date.now): {
         },
       };
     };
-    /**
-     * RCP-0057: Betreiber? Nach `probe('companion', 'operator'|'noOperator')`; Vereinfachung: der Schalter gilt auch für
-     * das Token von Hand (am echten Server ist ein Token der Kommandozeile immer Betreiber), Steam-Sitzungen nur für den
-     * Probe-Spieler
-     */
-    const setupUser = (): string | null => {
-      check();
-      const session = sessions.get(token);
-      if (!operator || (session && session.steamId !== FAKE_STEAM_ID)) {
+    /** RCP-0057: Betreiber? Nach `probe('companion', 'operator'|'noOperator')`, nur der Probe-Spieler */
+    const setupUser = (): string => {
+      const session = check();
+      if (!operator || session.steamId !== FAKE_STEAM_ID) {
         throw refused(403, 'not_operator', 'Den Server richten nur Betreiber des Companion-Servers ein');
       }
-      return session?.steamId ?? null;
+      return session.steamId;
     };
     const setupAccount = (id: number) => {
       const a = setupAccounts.find((x) => x.id === id);
@@ -1573,7 +1392,7 @@ export function createFakeCompanion(now: () => number = Date.now): {
         await new Promise((r) => setTimeout(r, 50));
         // die gestellte Anmeldung meldet immer den Probe-Spieler an
         const steamId = FAKE_STEAM_ID;
-        if (self !== null && self !== steamId && !allowOther) {
+        if (self !== steamId && !allowOther) {
           throw refused(403, 'other_account', 'Im Fenster war ein anderer Steam-Account angemeldet als deiner');
         }
         const known = setupAccounts.find((a) => a.steamId === steamId);
@@ -1708,11 +1527,11 @@ export function createFakeCompanion(now: () => number = Date.now): {
         () => user().steamId,
       ),
       async info() {
-        check();
+        const session = check();
         return {
           version: FAKE_COMPANION.version,
           api: 1,
-          device: sessions.get(token)?.device.name ?? FAKE_COMPANION.device,
+          device: session.device.name,
           piscord: true,
           server: FAKE_SERVER,
           battlemetrics: { enabled: true, server: FAKE_COMPANION.bm },
@@ -1760,7 +1579,7 @@ export function createFakeCompanion(now: () => number = Date.now): {
         if (visible(sc).some((r) => r.id === p.id && r.group === name)) {
           return { result: 'already', text: `schon getrackt: ${p.name} (${name})`, player: player(p, name) };
         }
-        rows.push({ id: p.id, group: name, owner: sc.self, relay: sc.relay, origin: sc.origin });
+        rows.push({ id: p.id, group: name, owner: sc.self, relay: sc.relay, origin: 'app' });
         return { result: 'tracked', text: `getrackt: ${p.name} (Gruppe ${name})`, player: player(p, name) };
       },
       async untrack(id, relay) {

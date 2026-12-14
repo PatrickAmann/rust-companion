@@ -54,7 +54,7 @@ export function createStore(db: Db): Store {
 
 /**
  * Schaltet `secure_delete` für die Verbindung der App ein: SQLite überschreibt gelöschte und ersetzte Werte mit
- * Nullen, statt die Seiten nur freizugeben. Das gilt damit für alle Löschungen der App (Türcodes, Battlemetrics-Token,
+ * Nullen, statt die Seiten nur freizugeben. Das gilt damit für alle Löschungen der App (Türcodes, Geräte-Token,
  * Kopplung, Protokoll, Statistik), nicht nur für einzelne Module. Der Hauptprozess ruft es einmal gleich nach dem
  * Öffnen der Datenbank; mehrfaches Setzen schadet nicht. Die Einstellung gilt je Verbindung: der Bot (eigener
  * Prozess, eigene Datenbank) ist nicht betroffen. `false`: nicht gesetzt (steht im Log, ohne Werte).
@@ -71,7 +71,7 @@ export function secureDelete(db: Db, log: Log): boolean {
 
 /**
  * Leert das WAL (`wal_checkpoint(TRUNCATE)`): dort stünden sonst ältere Fassungen einer Seite mit einem ersetzten
- * oder gelöschten Geheimnis (Battlemetrics-Token, Steam-Schlüssel). Zusammen mit `secureDelete` bleibt kein Klartext
+ * oder gelöschten Geheimnis (Geräte-Token des Companion-Servers, Türcodes). Zusammen mit `secureDelete` bleibt kein Klartext
  * in der Datei.
  */
 export function scrubWal(db: Db, log: Log, area: string): void {

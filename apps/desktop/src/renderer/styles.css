@@ -2566,15 +2566,6 @@ nav button .navdot {
 .tform .input.wide {
   flex: 1.5 1 0;
 }
-/* Zeile unter einem getrackten Spieler: die vom Nutzer eingegebene SteamID */
-.tbl tr.hassub td {
-  border-bottom: 0;
-  padding-bottom: 1px;
-}
-.tbl tr.sub td {
-  padding-top: 0;
-  font-size: 11px;
-}
 
 /* Kämpfe (RCP-0048), nach Mockup 06 */
 .tiles.five {
@@ -2999,35 +2990,6 @@ fieldset.plain {
 .wstate.ok {
   background: var(--bg-success);
   color: var(--text-success);
-}
-.wpaths {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 12px;
-}
-.wpath {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  text-align: left;
-  color: var(--text-secondary);
-}
-.wpath:hover {
-  border-color: var(--border-strong);
-}
-.wpath.on {
-  border-color: var(--fill-accent);
-  background: var(--bg-accent);
-  color: var(--text-accent);
-}
-.wpath:focus-visible {
-  outline: 2px solid var(--fill-accent);
-  outline-offset: 1px;
-}
-.wpath-title {
-  font-weight: 600;
-  color: var(--text-primary);
 }
 .wfoot {
   display: flex;

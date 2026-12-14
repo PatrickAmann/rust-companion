@@ -87,3 +87,7 @@ Nichts hiervon ist gelaufen; Patrick prüft es mit seinem Schlüssel (Einstellun
 - Ob ein Steam-Konto ohne Käufe überhaupt einen Schlüssel bekommt und was Steam im Formular als Domain verlangt, ist nicht geprüft; der Erklärtext sagt nur, dass Steam nach einem Domainnamen fragt.
 - Der Schlüssel liegt wie der Battlemetrics-Token im Klartext in der Datenbank im Datenordner (kein Schlüsselbund des Systems); wer den Ordner lesen kann, kann ihn lesen.
 - Unter Windows nicht angesehen; `dist:win` und der Rauchtest der gepackten App sind nicht gelaufen.
+
+## Nachtrag 2026-12-14: entfallen mit RCP-0061
+
+Entfallen mit RCP-0061: der eigene Steam-Web-API-Schlüssel der App samt Abschnitt „Steam“ in den Einstellungen, `steamweb.ts`, `steamkey.ts`, Kanälen `rc:steam-key*`, Link auf `steamcommunity.com/dev/apikey` und Probe-Fakes. Ein hinterlegter Schlüssel (`desktopSteamKey`) wird beim ersten Start sicher gelöscht. SteamIDs und Adressen `…/id/<Name>` löst der Companion-Server mit seinem Schlüssel auf (RCP-0053, `RC_STEAM_KEY`); `parseVanity` bleibt für die Eingabe.

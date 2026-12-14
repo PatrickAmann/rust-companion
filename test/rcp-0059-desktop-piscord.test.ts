@@ -2,6 +2,8 @@
 // Server des Probe-Modus, ältere Server ohne die Felder, Brücke nur im Hauptfenster; dazu das echte `companionApi`
 // gegen den echten Companion-Server (`api.ts` mit `piscord-switch.ts`) hinter einem mitschreibenden Proxy: der
 // Bot-Code geht genau einmal im Rumpf hinaus, nie in einer Adresse, und kommt in keiner Antwort zurück.
+// RCP-0061: kein Geräte-Token von Hand mehr; die Modul-Tests melden sich per Steam am unechten Server an; der Schritt
+// „Piscord“ des Assistenten gilt für Betreiber (`onboardingSteps(true)`).
 import { readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -52,7 +54,10 @@ function setup(o: { wrap?: (api: CompanionApi) => CompanionApi } = {}) {
     active: () => undefined,
     onEvent: () => {},
     onChange: () => {},
+    login: server.login,
   });
+  /** Anmeldung per Steam am unechten Server (gestelltes Fenster) */
+  const signIn = () => companion.login(FAKE_COMPANION.address, 'PC');
   const mod = createCompanionSetup({
     access: () => companion.setupAccess(),
     configured: () => companion.configured(),
@@ -61,7 +66,7 @@ function setup(o: { wrap?: (api: CompanionApi) => CompanionApi } = {}) {
     log,
     onChange: () => {},
   });
-  return { time, db, logs, server, companion, setup: mod, sent };
+  return { time, db, logs, server, companion, signIn, setup: mod, sent };
 }
 
 /** Nichts vom Bot-Code in Log, Datenbank und Stand */
@@ -74,7 +79,7 @@ function clean(s: ReturnType<typeof setup>, codes: string[]) {
 describe('RCP-0059: Abschnitt „Piscord“ in der App (unechter Server)', () => {
   it('[AK App] Stand: Schalter, Identität, Verbindung, Automatik; Haupt-Account nur bei mehreren Accounts', async () => {
     const s = setup();
-    await s.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token);
+    expect((await s.signIn()).ok).toBe(true);
     await s.setup.refresh();
     const st = s.setup.state();
     expect(st.role).toBe('operator');
@@ -99,7 +104,7 @@ describe('RCP-0059: Abschnitt „Piscord“ in der App (unechter Server)', () =>
 
   it('[AK Code] falscher Code: klarer Text, nichts gespeichert; richtiger Code: verbunden; nie in Log, Datenbank, Stand', async () => {
     const s = setup();
-    await s.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token);
+    expect((await s.signIn()).ok).toBe(true);
     s.server.mode('piscordNoIdentity');
     await s.setup.refresh();
     expect(s.setup.state().piscordLink).toMatchObject({ status: 'needs_code', identity: false });
@@ -127,7 +132,7 @@ describe('RCP-0059: Abschnitt „Piscord“ in der App (unechter Server)', () =>
 
   it('[AK Schalter] aus und an; Automatik aus und an; Hinweis der Automatik', async () => {
     const s = setup();
-    await s.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token);
+    expect((await s.signIn()).ok).toBe(true);
     await s.setup.refresh();
     expect(await s.setup.setPiscord(false)).toMatchObject({
       ok: true,
@@ -145,7 +150,7 @@ describe('RCP-0059: Abschnitt „Piscord“ in der App (unechter Server)', () =>
 
   it('[AK Ohne Adresse, ältere Server] keine Piscord-Adresse: Hinweis, Schalter abgelehnt; älterer Server: wie RCP-0057', async () => {
     const s = setup();
-    await s.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token);
+    expect((await s.signIn()).ok).toBe(true);
     s.server.mode('piscordUnavailable');
     await s.setup.refresh();
     expect(s.setup.state().piscordLink).toMatchObject({ available: false, enabled: false, status: 'unavailable' });
@@ -161,7 +166,7 @@ describe('RCP-0059: Abschnitt „Piscord“ in der App (unechter Server)', () =>
 
   it('[AK Brücke] nur das Hauptfenster; Eingaben geprüft; Antworten ohne Code', async () => {
     const s = setup();
-    await s.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token);
+    expect((await s.signIn()).ok).toBe(true);
     const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
     let viewer: string | undefined = 'main';
     registerBridge({ handle: (channel, listener) => void handlers.set(channel, listener) }, {
@@ -192,7 +197,8 @@ describe('RCP-0059: Abschnitt „Piscord“ in der App (unechter Server)', () =>
   });
 
   it('[AK Assistent] der Schritt heißt „Piscord“ und nutzt denselben Baustein', () => {
-    expect(onboardingSteps('operator')).toContain('serverSetup');
+    expect(onboardingSteps(true)).toContain('serverSetup');
+    expect(onboardingSteps(false)).not.toContain('serverSetup');
     expect(ONBOARDING_STEP_LABEL.serverSetup).toBe('Piscord');
     const wizard = readFileSync(path.join(root, 'apps/desktop/src/renderer/views/OnboardingWizard.tsx'), 'utf8');
     expect(wizard).toContain('<ServerSetup />');

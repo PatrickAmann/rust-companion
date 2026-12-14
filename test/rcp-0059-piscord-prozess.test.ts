@@ -59,14 +59,28 @@ async function until(cond: () => boolean, ms = 8000) {
 }
 
 async function call(port: number, t: string, method: string, p: string, body?: unknown) {
-  const res = await fetch(`http://127.0.0.1:${port}${p}`, {
-    method,
-    headers: {
-      authorization: `Bearer ${t}`,
-      ...(body !== undefined && { 'content-type': 'application/json' }),
-    },
-    ...(body !== undefined && { body: JSON.stringify(body) }),
-  });
+  const once = () =>
+    fetch(`http://127.0.0.1:${port}${p}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${t}`,
+        ...(body !== undefined && { 'content-type': 'application/json' }),
+      },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    });
+  // Der Dienst meldet „bereit“, kurz bevor die API lauscht: eine abgelehnte Verbindung gilt 3 s lang als „noch nicht“
+  // (ein abgestürzter Dienst lehnt danach weiter ab, der Test scheitert dann wie bisher)
+  const start = Date.now();
+  let res: Response;
+  for (;;) {
+    try {
+      res = await once();
+      break;
+    } catch (e) {
+      if (Date.now() - start > 3000) throw e;
+      await sleep(50);
+    }
+  }
   return { status: res.status, json: (await res.json()) as Record<string, any> }; // eslint-disable-line @typescript-eslint/no-explicit-any
 }
 

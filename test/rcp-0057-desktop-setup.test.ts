@@ -2,6 +2,8 @@
 // Probe-Modus; dazu die echte App (`createDesktopCore` mit eigener Rust+-Kopplung, echtes `companionApi`) gegen den
 // echten Companion-Server auf 127.0.0.1 hinter einem mitschreibenden Proxy: gesendet wird der Code des Fensters, nie
 // das eigene gespeicherte Token der App.
+// RCP-0061: kein Geräte-Token von Hand mehr; die Modul-Tests melden sich per Steam am unechten Server an, die echte
+// App bekommt ein Token der Kommandozeile als gespeicherte Steam-Anmeldung (geprüft wird der Port `companionApi`).
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -58,7 +60,10 @@ function setup(o: { wrap?: (api: CompanionApi) => CompanionApi; window?: () => P
     active: () => undefined,
     onEvent: () => {},
     onChange: () => {},
+    login: server.login,
   });
+  /** Anmeldung per Steam am unechten Server (gestelltes Fenster) */
+  const signIn = () => companion.login(FAKE_COMPANION.address, 'PC');
   const windows: number[] = [];
   const setupModule = createCompanionSetup({
     access: () => companion.setupAccess(),
@@ -76,14 +81,14 @@ function setup(o: { wrap?: (api: CompanionApi) => CompanionApi; window?: () => P
   const settle = async () => {
     for (let i = 0; i < 10; i++) await sleep(5);
   };
-  return { time, db, logs, server, companion, setup: setupModule, links, windows, settle };
+  return { time, db, logs, server, companion, signIn, setup: setupModule, links, windows, settle };
 }
 
 describe('RCP-0057 E: „Server einrichten“ in der App (unechter Server)', () => {
-  it('[AK E] ohne Server: role off; mit Token von Hand: Betreiber mit Accounts, Servern, Verbindung, Ablauf-Hinweis', async () => {
+  it('[AK E] ohne Server: role off; angemeldet per Steam: Betreiber mit Accounts, Servern, Verbindung, Ablauf-Hinweis', async () => {
     const s = setup();
     expect(s.setup.state().role).toBe('off');
-    expect((await s.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token)).ok).toBe(true);
+    expect((await s.signIn()).ok).toBe(true);
     expect(s.setup.state().role).toBe('unknown');
     await s.settle();
     const st = s.setup.state();
@@ -122,7 +127,7 @@ describe('RCP-0057 E: „Server einrichten“ in der App (unechter Server)', () 
     const notOperator = () =>
       Promise.reject(new CompanionError('refused', { status: 403, code: 'not_operator', text: 'nur Betreiber' }));
     const s = setup({ wrap: (api) => ({ ...api, setup: notOperator, setupLink: notOperator }) });
-    await s.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token);
+    await s.signIn();
     s.setup.state();
     await s.settle();
     expect(s.setup.state()).toMatchObject({ role: 'notOperator', accounts: [], servers: [], connection: null });
@@ -132,7 +137,7 @@ describe('RCP-0057 E: „Server einrichten“ in der App (unechter Server)', () 
 
   it('[AK B/E] Koppeln: Fenster, Code genau einmal an den Server, nichts gespeichert, nichts im Log oder Stand', async () => {
     const s = setup();
-    await s.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token);
+    await s.signIn();
     await s.setup.refresh();
     const r = await s.setup.link(false);
     expect(r).toMatchObject({ ok: true });
@@ -152,12 +157,12 @@ describe('RCP-0057 E: „Server einrichten“ in der App (unechter Server)', () 
     }
     // Abbruch im Fenster: nichts an den Server
     const closed = setup({ window: async () => null });
-    await closed.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token);
+    await closed.signIn();
     expect(await closed.setup.link(false)).toEqual({ ok: false, text: 'Abgebrochen.' });
     expect(closed.links).toEqual([]);
     // Rücksprung ohne gültigen Code: nichts an den Server
     const broken = setup({ window: async () => returned('kurz') });
-    await broken.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token);
+    await broken.signIn();
     expect((await broken.setup.link(false)).ok).toBe(false);
     expect(broken.links).toEqual([]);
   });
@@ -178,7 +183,7 @@ describe('RCP-0057 E: „Server einrichten“ in der App (unechter Server)', () 
         },
       }),
     });
-    await s.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token);
+    await s.signIn();
     const r = await s.setup.link(false);
     expect(r).toMatchObject({ ok: false, other: true });
     expect(r.text).toContain('Anderen Account koppeln');
@@ -189,7 +194,7 @@ describe('RCP-0057 E: „Server einrichten“ in der App (unechter Server)', () 
 
   it('[AK C] Haupt-Account, aktiver Server, Entkoppeln; Text beim Wechsel sagt, was er bewirkt', async () => {
     const s = setup();
-    await s.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token);
+    await s.signIn();
     await s.setup.refresh();
     await s.setup.link(false);
     const probe = s.setup.state().accounts.find((a) => a.via === 'app')!;
@@ -209,7 +214,7 @@ describe('RCP-0057 E: „Server einrichten“ in der App (unechter Server)', () 
 
   it('[AK E] Brücke: nur das Hauptfenster; Antworten ohne Code', async () => {
     const s = setup();
-    await s.companion.set(FAKE_COMPANION.address, FAKE_COMPANION.token);
+    await s.signIn();
     const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
     let viewer: string | undefined = 'main';
     registerBridge({ handle: (channel, listener) => void handlers.set(channel, listener) }, {
@@ -361,7 +366,8 @@ describe('RCP-0057: echte App mit eigener Kopplung gegen den echten Companion-Se
     });
     expect((await core.link(async () => returned(APP_CODE))).ok).toBe(true);
     expect(db.select().from(accounts).get()).toMatchObject({ fingerprint: LOCAL_OWNER, token: APP_TOKEN });
-    expect((await core.companion.set(proxy.base, h.cli)).ok).toBe(true);
+    // Token der Kommandozeile (gilt am Server als Betreiber) als gespeicherte Anmeldung der App
+    createStore(db).write('desktopServerToken', { address: proxy.base, token: h.cli, via: 'steam', steamId: BOB });
     await core.serverSetup.refresh();
     expect(core.serverSetup.state().role).toBe('operator');
     const r = await core.serverSetup.link(false);

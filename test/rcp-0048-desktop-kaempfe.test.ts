@@ -1,6 +1,7 @@
 // RCP-0048: Ansicht „Kämpfe“ aus dem Log des Rust-Clients (nur lesen) und die Ordnerauswahl für den Rust-Ordner.
 // Alle Log-Inhalte sind selbst geschrieben: erfundene Namen, erfundene SteamIDs (7656119000000xxxx), Adressen aus
 // 192.0.2.0/24. Keine echte Datei des Clients dient als Vorlage.
+// RCP-0061: „Tracken“ setzt die Anmeldung am Companion-Server voraus (kein eigener Battlemetrics-Token mehr).
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -1149,13 +1150,13 @@ describe('RCP-0048 Auswertung', () => {
     expect(src).not.toMatch(/notifier|\.show\(|activity|journal|event_log|eventLog/i);
   });
 
-  it('[AK Verknüpfung] „Tracken“ nur mit Battlemetrics-Modul und nur für Gegner mit Namen dieses Servers', async () => {
+  it('[AK Verknüpfung] „Tracken“ nur angemeldet am Companion-Server und nur für Gegner mit Namen dieses Servers', async () => {
     const s = setup({ trackable: false });
     await s.append(death(T0 + 60_000) + combatlog(T0 + 600_000, [[10, 'you', F, 'mp5.entity', 'arm', 100, 80]]));
     let state = s.fights.read();
     expect(state.fights.map((f) => f.canTrack)).toEqual([false, false]);
     const key = state.fights[1]!.opponentKey!;
-    expect(s.fights.trackInput(key)).toEqual({ ok: false, text: 'Das Battlemetrics-Modul ist nicht eingerichtet.' });
+    expect(s.fights.trackInput(key)).toEqual({ ok: false, text: 'Nicht am Companion-Server angemeldet.' });
     s.state.trackable = true;
     state = s.fights.read();
     expect(state.fights.map((f) => f.canTrack)).toEqual([false, true]);

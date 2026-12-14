@@ -96,3 +96,7 @@ Facepunch hat das Verfolgen von Spielern außerhalb des Teams **über Rust+** be
   - Bei sehr vollen Servern zeigt die Online-Liste 100 Einträge und verweist auf die Suche; mit mehreren hundert Spielern ist das nicht ausprobiert.
   - Entfernt der Nutzer den Token, bleiben getrackte Spieler und Verlauf liegen (siehe oben); ein „alles löschen“ gibt es nicht.
   - Unter Windows nicht angesehen.
+
+## Nachtrag 2026-12-14: entfallen mit RCP-0061
+
+Entfallen mit RCP-0061: der eigene Battlemetrics-Token, die lokale Trackerliste, der lokale Abruf und der Verlauf der App samt Probe-Fakes (`createTracker`, `createFakeBm`, Kanäle `rc:bm-token-*`). „Spieler & Tracker“ zeigt nur noch die Liste des Companion-Servers; aus dieser Spec bleiben die Wochenrechnung (`aggregate` in `tracker.ts`) und die Regeln des Verlaufs, die im Kern (`bmhistory.ts`) für den Bot weiter gelten. Der Bestand (Token, `bm_tracked`, `bm_observed`, `bm_servers`) wird beim ersten Start der neuen Fassung gelöscht.

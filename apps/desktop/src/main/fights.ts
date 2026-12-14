@@ -259,11 +259,11 @@ export function createFights(opts: {
   /** SteamID des gekoppelten Accounts (für den Todesort aus der Session-Statistik) */
   self: () => string | undefined;
   source: () => FightsSource;
-  /** Ist das Battlemetrics-Modul eingerichtet („Tracken“ nur dann)? */
+  /** Ist die App am Companion-Server angemeldet („Tracken“ nur dann, RCP-0061)? */
   trackable: () => boolean;
   /**
-   * Getrackte Spieler aus „Spieler & Tracker“ (RCP-0050): nur BM-Spieler-ID und Name; `undefined`: Modul nicht
-   * eingerichtet
+   * Getrackte Spieler aus „Spieler & Tracker“ (RCP-0050): nur BM-Spieler-ID und Name aus der Liste des
+   * Companion-Servers; `undefined`: nicht angemeldet
    */
   tracked?: () => { id: string; name: string }[] | undefined;
   onChange: () => void;
@@ -1495,7 +1495,7 @@ export function createFights(opts: {
     }
     if (c.kind === 'tracked') {
       const list = trackedList();
-      if (!list) return 'Das Battlemetrics-Modul ist nicht eingerichtet.';
+      if (!list) return 'Nicht am Companion-Server angemeldet.';
       const t = typeof c.id === 'string' ? list.find((x) => x.id === c.id) : undefined;
       if (!t) return 'Diesen Spieler trackt die App nicht (mehr).';
       return { name: printable(t.name, ASSIGN_NAME_MAX), refKind: 'tracked', refId: t.id };
@@ -1626,7 +1626,7 @@ export function createFights(opts: {
       if (!active || typeof key !== 'string' || !/^[na]\d{1,12}$/.test(key)) {
         return { ok: false, text: 'Diesen Gegner gibt es nicht mehr.' };
       }
-      if (!opts.trackable()) return { ok: false, text: 'Das Battlemetrics-Modul ist nicht eingerichtet.' };
+      if (!opts.trackable()) return { ok: false, text: 'Nicht am Companion-Server angemeldet.' };
       if (key.startsWith('a')) {
         // von Hand benannt (RCP-0050): nur der Name, eine SteamID gibt es dazu nicht
         const a = db

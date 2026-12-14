@@ -97,3 +97,7 @@ Ein Assistent im Hauptfenster, der nach der Wahl der Nutzungsart nur die dafür 
 
 - Der echte Steam-/Facepunch-Weg im Assistenten ist derselbe wie in Ansicht „Server“ und Einstellungen und wie dort nicht automatisiert testbar.
 - Nicht am echten Windows-Rechner angesehen; Bildschirmfotos nur aus dem Rauchtest unter Xvfb.
+
+## Nachtrag 2026-12-14: geändert mit RCP-0061
+
+Entfallen mit RCP-0061: die Wahl des Wegs („Nur für mich“, „Mit meinem Team“, „Ich betreibe den Server“), der Schritt „Tracker“ mit eigenen Token (Bausteine `Battlemetrics`, `Steam`) und das Feld `path` im Zustand. Fester Ablauf: Rust+-Account, Companion-Server, „Piscord“ nur, wenn der Server dich nach der Anmeldung als Betreiber meldet, Rust-Client, Zusammenfassung (`onboardingSteps(operator)`). Gespeichert wird `{v: 2, status}`; ein `path` älterer Einträge wird ignoriert.

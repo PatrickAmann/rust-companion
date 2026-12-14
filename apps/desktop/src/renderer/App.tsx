@@ -15,7 +15,6 @@ import {
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { AppInfo, AppState, UpdateState } from '../shared/api.js';
-import type { OnboardingPath } from '../shared/onboarding.js';
 import { useAlarms } from './alarms.js';
 import { DATE, type Actions, type Notice } from './ui.js';
 import { AlarmsView } from './views/AlarmsView.js';
@@ -111,14 +110,12 @@ export function App() {
   const [update, setUpdate] = useState<UpdateState>();
   /** Stelle, auf der die Karte öffnet (Sprung von einer Basis zu ihrem Marker); jede andere Wahl der Ansicht verwirft sie */
   const [mapFocus, setMapFocus] = useState<{ x: number; y: number }>();
-  /** Zählt Sprünge aus dem Tracker zum Abschnitt „Steam“ der Einstellungen (RCP-0047); 0: kein Sprung */
-  const [steamFocus, setSteamFocus] = useState(0);
   /** Zählt Sprünge aus „Kämpfe“ zum Abschnitt „Rust-Client auf diesem PC“ der Einstellungen (RCP-0048) */
   const [clientFocus, setClientFocus] = useState(0);
   /** Eingabe, mit der „Spieler hinzufügen“ im Tracker öffnet (Sprung von „Tracken“ an einem Gegner, RCP-0048) */
   const [trackerInput, setTrackerInput] = useState<{ text: string; n: number }>();
-  /** Einrichtungs-Assistent (RCP-0058): offen mit dem zuletzt gewählten Weg; `undefined`: geschlossen */
-  const [wizard, setWizard] = useState<{ path: OnboardingPath | null }>();
+  /** Einrichtungs-Assistent (RCP-0058): offen oder geschlossen */
+  const [wizard, setWizard] = useState(false);
   const loadUpdate = useCallback(() => window.rc.update().then(setUpdate, () => undefined), []);
   const reloadUpdate = useCallback(() => void loadUpdate(), [loadUpdate]);
   useEffect(() => {
@@ -166,7 +163,7 @@ export function App() {
     // von selbst höchstens einmal je Start: nur ohne Rust+-Kopplung und solange weder beendet noch übersprungen
     window.rc.onboarding().then(
       (o) => {
-        if (o.auto) setWizard({ path: o.path });
+        if (o.auto) setWizard(true);
       },
       () => undefined,
     );
@@ -231,7 +228,6 @@ export function App() {
   const select = (id: ViewId) => {
     setNotice(undefined);
     setMapFocus(undefined);
-    setSteamFocus(0);
     setClientFocus(0);
     setTrackerInput(undefined);
     setView(id);
@@ -353,9 +349,9 @@ export function App() {
               name={shown?.name}
               goServers={() => select('servers')}
               goSettings={() => select('settings')}
-              goSteamKey={() => {
-                select('settings');
-                setSteamFocus((n) => n + 1);
+              startOnboarding={() => {
+                setNotice(undefined);
+                setWizard(true);
               }}
             />
           ) : view === 'bases' ? (
@@ -376,14 +372,10 @@ export function App() {
               reloadUpdate={reloadUpdate}
               notice={notice}
               actions={actions}
-              steamFocus={steamFocus}
               clientFocus={clientFocus}
               startOnboarding={() => {
                 setNotice(undefined);
-                window.rc.onboarding().then(
-                  (o) => setWizard({ path: o.path }),
-                  () => setWizard({ path: null }),
-                );
+                setWizard(true);
               }}
             />
           ) : (
@@ -393,12 +385,11 @@ export function App() {
       </div>
       {wizard ? (
         <OnboardingWizard
-          path={wizard.path}
           state={state}
           notice={notice}
           actions={actions}
           onClose={() => {
-            setWizard(undefined);
+            setWizard(false);
             setNotice(undefined);
           }}
         />

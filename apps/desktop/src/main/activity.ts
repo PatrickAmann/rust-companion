@@ -71,7 +71,7 @@ export interface Activity {
   serverDetected(relayId: string): void;
   /** Beobachtet die Verbindung (entprellt); der Hauptprozess ruft es regelmäßig auf */
   watch(): void;
-  /** Login, Logout oder Namenswechsel eines getrackten Spielers (Battlemetrics, RCP-0041) */
+  /** Login, Logout oder Namenswechsel eines getrackten Spielers (Liste des Companion-Servers) */
   tracker(e: { relayId: string; type: string; text: string }): void;
   /** Legt einen Timer mit beliebiger Dauer an (Probe-Modus, Tests) */
   startTimer(name: string, ms: number, by: string | null): ActionResult;
@@ -125,7 +125,7 @@ export function createActivity(opts: {
   time: () => Promise<string>;
   /** Letzter Team-Stand des Servers aus der Übersicht, höchstens `maxAge` alt */
   lastTeam: (relayId: string, maxAge: number) => TeamMemberSummary[] | undefined;
-  /** Zeilen des Battlemetrics-Moduls zu einem Alarm („Getrackte Gegner online“, RCP-0041); ohne Angabe keine */
+  /** Zeilen der Trackerliste des Companion-Servers zu einem Alarm („Getrackte Gegner online“); ohne Angabe keine */
   enemies?: (relayId: string, at: number) => string[];
   /**
    * Smart Alarm, dessen Auslösung kein Raid-Alarm ist (Oil-Rig-Empfänger, RCP-0042). Still ist nur sein Broadcast und

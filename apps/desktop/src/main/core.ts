@@ -1,9 +1,8 @@
 // Kopplung und Server der Desktop-App auf den Bausteinen des Kerns (Ports, `createServerLink`, Tabellen).
 // Eigene, kleinere Fassung der Kontologik aus `createApp`: ein lokaler Besitzer, kein Chat.
 import { and, eq, or } from 'drizzle-orm';
-import type { Battlemetrics } from '@rust-companion/core/battlemetrics/ports.js';
 import type { Db } from '@rust-companion/core/db/index.js';
-import { accounts, bmTracked, serverPlayers } from '@rust-companion/core/db/schema.js';
+import { accounts, serverPlayers } from '@rust-companion/core/db/schema.js';
 import type { Log } from '@rust-companion/core/log.js';
 import {
   printable,
@@ -22,13 +21,7 @@ import { createFights, type DesktopFights } from './fights.js';
 import { createBases, type ClipboardPort, type DesktopBases } from './bases.js';
 import type { CompanionApi } from './companion-api.js';
 import { createCompanionSetup, type DesktopServerSetup } from './companion-setup.js';
-import {
-  createCompanion,
-  trackerBridge,
-  type CompanionLoginPorts,
-  type DesktopCompanion,
-  type TrackerBridge,
-} from './companion.js';
+import { createCompanion, type CompanionLoginPorts, type DesktopCompanion } from './companion.js';
 import { createCameras, type CameraRecord, type DesktopCameras, type ThumbCache } from './cameras.js';
 import { createDeviceOwners } from './deviceowners.js';
 import { createDevices, type DesktopDevices } from './devices.js';
@@ -45,10 +38,6 @@ import { createStore } from './settings.js';
 import { listServers } from './servers.js';
 import { createStats, type DesktopStats } from './stats.js';
 import { createThrottle } from './throttle.js';
-import { createSteamKey, type DesktopSteamKey } from './steamkey.js';
-import type { SteamNames } from './steamname.js';
-import type { SteamWebApi } from './steamweb.js';
-import { createTracker, type DesktopTracker } from './tracker.js';
 import { createUpdateCheck, type ReleaseSource, type UpdateCheck } from './update.js';
 
 /** Besitzer aller Kopplungen der App (Spalte `accounts.fingerprint`; im Bot steht dort das Piscord-Mitglied) */
@@ -91,14 +80,11 @@ export interface DesktopCore {
   fights: DesktopFights;
   /** Hinweis auf eine neue Version (siehe `update.ts`) */
   update: UpdateCheck;
-  /** Spieler und Tracker über Battlemetrics (siehe `tracker.ts`); `tick()` läuft über `watch()` */
-  tracker: DesktopTracker;
-  /** Eigener Steam-Web-API-Schlüssel für den Tracker (siehe `steamkey.ts`) */
-  steamKey: DesktopSteamKey;
-  /** Companion-Server (RCP-0051, siehe `companion.ts`); `tick()` läuft über `watch()` */
+  /**
+   * Companion-Server (RCP-0051, siehe `companion.ts`) samt „Spieler & Tracker“ (RCP-0061: nur noch die Liste des
+   * Servers); `tick()` läuft über `watch()`
+   */
   companion: DesktopCompanion;
-  /** Aufrufe der Ansicht „Spieler & Tracker“: an den Tracker der App oder, mit Companion-Server, an den Server */
-  trackerView: TrackerBridge;
   /** „Server einrichten“ am Companion-Server (RCP-0057, siehe `companion-setup.ts`) */
   serverSetup: DesktopServerSetup;
   /** Szenen, Regeln, Zeitpläne, Hotkeys, Oil-Rig-Timer (siehe `automation.ts`) */
@@ -150,12 +136,6 @@ export function createDesktopCore(opts: {
   };
   /** Version der App und Quelle des neuesten Release; ohne Quelle fragt die App nie */
   updates?: { version: string; source: ReleaseSource | undefined };
-  /** Zugang zur Battlemetrics-API mit dem Token des Nutzers; ohne Angabe gibt es das Modul nicht (kein Netz in Tests) */
-  battlemetrics?: (token: string) => Battlemetrics;
-  /** Steam-Profilname zu einer SteamID für die Suche im Tracker (RCP-0046); ohne Angabe gibt es den Ausweichweg nicht */
-  steamNames?: SteamNames;
-  /** Steam Web API mit dem eigenen Schlüssel des Nutzers (RCP-0047); ohne Angabe gibt es den Schlüssel nicht */
-  steamApi?: SteamWebApi;
   /** Companion-Server unter der Adresse des Nutzers (RCP-0051); ohne Angabe gibt es ihn nicht (kein Netz in Tests) */
   companionApi?: (address: string, token: string) => CompanionApi;
   /** Anmeldung per Steam am Companion-Server und Team-Meldung (RCP-0052); ohne Angabe gibt es sie nicht */
@@ -317,13 +297,11 @@ export function createDesktopCore(opts: {
     time: () => overview.time(),
     lastTeam: (relayId, maxAge) => overview.team(relayId, maxAge),
     quietAlarm: (relayId, entityId) => automation.isOilRig(relayId, entityId),
-    enemies: (relayId, at) =>
-      companion.configured() ? companion.alarmLines(relayId, at) : tracker.alarmLines(relayId, at),
+    // Gegner-Zeilen aus der Liste des Companion-Servers (RCP-0061: die einzige); ohne Anmeldung keine
+    enemies: (relayId, at) => companion.alarmLines(relayId, at),
     link,
   });
-  // Eigener Steam-API-Schlüssel (RCP-0047): nur für Profilname und Adresse im Tracker, auf Eingabe des Nutzers
-  const steamKey = createSteamKey({ db, store: createStore(db), now, log, api: opts.steamApi, onChange });
-  // Companion-Server (RCP-0051): mit hinterlegtem Server gilt dessen Trackerliste, die eigenen Abrufe ruhen
+  // Companion-Server (RCP-0051): seine Trackerliste ist seit RCP-0061 die einzige der App
   const companion: DesktopCompanion = createCompanion({
     // Nacharbeit RCP-0055: abgemeldet oder Server entfernt: die lokale Kopie der Team-Einträge sofort verwerfen;
     // RCP-0060: und die geteilte Sitzung der Anmeldefenster leeren (Steam ist dann wieder abgemeldet)
@@ -347,25 +325,7 @@ export function createDesktopCore(opts: {
     connected: () => link.connected(),
     // Team-Stände gelten für die Meldung nur aus der bestätigten Verbindung (nie aus einer früheren)
     connection: () => (link.connected() ? confirmed : undefined),
-    // „Lokale Liste übernehmen“ (RCP-0053): nur BM-Spieler-ID und Gruppenname der eigenen Liste
-    local: () =>
-      db.select({ id: bmTracked.bmPlayerId, group: bmTracked.groupName }).from(bmTracked).orderBy(bmTracked.id).all(),
   });
-  // Battlemetrics-Modul des Kerns ohne Chat (RCP-0041): eigene Quelle, unabhängig von der Rust+-Verbindung
-  const tracker: DesktopTracker = createTracker({
-    db,
-    store: createStore(db),
-    active: () => servers.active(),
-    now,
-    log,
-    api: opts.battlemetrics,
-    steam: opts.steamNames,
-    steamKey: steamKey.lookup,
-    remote: companion.remote,
-    onEvent: (e) => activity.tracker(e),
-    onChange,
-  });
-  const trackerView = trackerBridge(tracker, companion);
   // RCP-0057: Einrichtung des Companion-Servers durch Betreiber; der Rücksprung des Fensters geht nur an den Server
   const serverSetup = createCompanionSetup({
     access: () => companion.setupAccess(),
@@ -534,16 +494,10 @@ export function createDesktopCore(opts: {
     wipeAt: (relayId) => wipeOf(relayId)?.wipeAt,
     self: () => account()?.steamId,
     source: () => autoServer.state(),
-    // per Steam am Companion-Server löst der Server SteamIDs auf (RCP-0053), sonst braucht es den eigenen Token
-    trackable: () => tracker.hasToken() || companion.mode() === 'steam',
-    // „Zuweisen …“ (RCP-0050): nur ID und Name der getrackten Spieler, nur mit eingerichtetem Modul
-    // mit Companion-Server (RCP-0051) dessen Liste, ohne eigene Anfrage
-    tracked: () =>
-      companion.configured()
-        ? companion.trackedPlayers()
-        : tracker.hasToken()
-          ? db.select({ id: bmTracked.bmPlayerId, name: bmTracked.name }).from(bmTracked).orderBy(bmTracked.name).all()
-          : undefined,
+    // RCP-0061: getrackt wird nur am Companion-Server (er löst SteamIDs auf, RCP-0053); ohne Anmeldung nicht
+    trackable: () => companion.configured(),
+    // „Zuweisen …“ (RCP-0050): nur ID und Name der getrackten Spieler aus der Liste des Servers, ohne eigene Anfrage
+    tracked: () => (companion.configured() ? companion.trackedPlayers() : undefined),
     onChange,
   });
   const autoServer: AutoServer = createAutoServer({
@@ -753,9 +707,7 @@ export function createDesktopCore(opts: {
       await Promise.race([bases.stop(), new Promise((r) => setTimeout(r, 500))]);
       automation.stop();
       stats.stop();
-      tracker.stop();
       companion.stop();
-      steamKey.stop();
       activity.stop();
       // erst abbestellen (höchstens 1,5 s), dann die Verbindung schließen
       await Promise.race([cameras.stop(), new Promise((r) => setTimeout(r, 1_500))]);
@@ -836,10 +788,7 @@ export function createDesktopCore(opts: {
     map,
     stats,
     cameras,
-    tracker,
-    steamKey,
     companion,
-    trackerView,
     serverSetup,
     bases,
     sharedBases,
@@ -861,13 +810,8 @@ export function createDesktopCore(opts: {
       // jedes Modul für sich: wirft eines, laufen die anderen weiter (vor allem das Leeren der Zwischenablage)
       guard('Zwischenablage leeren', () => void bases.tick().catch(failed('Zwischenablage leeren')));
       guard('Protokoll (Verbindung)', () => activity.watch());
-      // Battlemetrics: `tick()` fragt höchstens alle 60 s und nur mit Token und aktivem Server; mit Companion-Server
-      // (RCP-0051) ruht der eigene Abruf, und die App fragt höchstens alle 60 s den Server
-      guard('Battlemetrics', () =>
-        companion.configured()
-          ? void companion.tick().catch(failed('Companion-Server'))
-          : void tracker.tick().catch(failed('Battlemetrics')),
-      );
+      // Companion-Server: höchstens alle 60 s die Trackerliste, dazu Team-Meldung und eigene Geräte (nur angemeldet)
+      guard('Companion-Server', () => void companion.tick().catch(failed('Companion-Server')));
       guard('Regeln', () => automation.tick());
       guard('Kämpfe', () => fights.tick());
       guard('Beobachten', () => {
