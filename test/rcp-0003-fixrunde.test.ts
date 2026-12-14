@@ -40,13 +40,14 @@ async function boot() {
     onStatus: () => {},
   } as unknown as ChatPort;
   const time = { t: T0 };
+  const names = { fail: false };
   const auth = {
     loginUrl: () => 'https://example.invalid',
     exchange: async (input: string) => {
       const fp = [ALICE, BOB].find((f) => input.includes(CODE[f]!))!;
       return { steamId: STEAM[fp]!, token: TOKEN[fp]!, expiresAt: T0 + 30 * 24 * 60 * MIN };
     },
-    steamName: async () => 'Steam',
+    steamName: async () => (names.fail ? null : 'Steam'),
     history: async () => [],
   };
   const listeners: { token: string; onPush: (p: PushNotification) => void }[] = [];
@@ -94,6 +95,7 @@ async function boot() {
     time,
     conns,
     relayState,
+    names,
     say(content: string, author: string, dm = false) {
       for (const cb of msgCbs)
         cb({ channelId: dm ? DM[author]! : CH, messageId: msgId++, author, content, dm } as ChatMessage);
@@ -137,6 +139,16 @@ describe('RCP-0003 Fix-Runde Erneuerung', () => {
     await vi.waitFor(() => expect(env.open()).toHaveLength(1));
     expect(env.open()[0]!.opts).toMatchObject({ token: TOKEN[ALICE], playerToken: '-222' });
     expect(await env.ask('!rust status')).not.toContain('keine gültige Kopplung');
+  });
+
+  it('Erneuerung bei gescheiterter Namensabfrage behält den bekannten Steam-Namen', async () => {
+    const env = await boot();
+    await env.link(ALICE);
+    env.names.fail = true;
+    await env.link(ALICE);
+    const list = await env.ask('!rust accounts');
+    expect(list).toContain('Steam');
+    expect(list).not.toContain(STEAM[ALICE]);
   });
 
   it('Erneuerung behält den Kopplungszeitpunkt: der Haupt-Account wechselt nicht still', async () => {

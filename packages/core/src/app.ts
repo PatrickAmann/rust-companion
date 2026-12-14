@@ -819,11 +819,11 @@ export function createApp(opts: AppOptions): App {
       log('rustplus', `Push-Registrierung fehlgeschlagen: ${e instanceof RustPlusError ? e.message : 'Fehler'}`);
       return { code: 'push_failed' };
     }
-    const steamName = (await auth.steamName(login.steamId).catch(() => null)) ?? login.steamId;
+    const looked = await auth.steamName(login.steamId).catch(() => null);
     const row: Account = {
       fingerprint: '',
       steamId: login.steamId,
-      steamName,
+      steamName: looked ?? login.steamId,
       token: login.token,
       expiresAt: login.expiresAt,
       push: creds,
@@ -841,6 +841,8 @@ export function createApp(opts: AppOptions): App {
       const previous = db.select().from(accounts).where(eq(accounts.fingerprint, fingerprint)).get();
       const renewal = previous?.steamId === login.steamId;
       if (renewal) row.linkedAt = previous.linkedAt;
+      // Scheitert die Namensabfrage beim Erneuern, bleibt der bekannte Name (nicht die SteamID an seiner Stelle)
+      if (renewal && looked === null) row.steamName = previous.steamName;
       db.transaction((tx) => {
         // Eine Erneuerung desselben Steam-Accounts behält Zeile (Kennung), Spieler-Token und Kopplungszeitpunkt
         if (renewal) tx.update(accounts).set(row).where(eq(accounts.fingerprint, fingerprint)).run();

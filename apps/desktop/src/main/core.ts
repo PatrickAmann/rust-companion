@@ -676,9 +676,11 @@ export function createDesktopCore(opts: {
         text: 'Die Push-Registrierung bei Facepunch ist fehlgeschlagen. Bitte noch einmal koppeln.',
       };
     }
-    const steamName = (await auth.steamName(login.steamId).catch(() => null)) ?? login.steamId;
+    const looked = await auth.steamName(login.steamId).catch(() => null);
     const previous = account();
     const renewal = previous?.steamId === login.steamId;
+    // Scheitert die Namensabfrage beim Erneuern, bleibt der bekannte Name (nicht die SteamID an seiner Stelle)
+    const steamName = looked ?? (renewal ? previous.steamName : login.steamId);
     const row: Account = {
       fingerprint: LOCAL_OWNER,
       steamId: login.steamId,
