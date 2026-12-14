@@ -86,7 +86,7 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
     expect(
       await cdp.eval('typeof require + "," + typeof process + "," + Object.keys(window.rc).sort().join("|")'),
     ).toBe(
-      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionLogin|companionLogout|copyBaseCode|copySharedCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteMySharedBases|deleteRule|deleteScene|deleteSharedBase|deleteSharedCode|devices|dismissUpdate|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|onboarding|openCamera|openRelease|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeCamera|removeCompanion|removeDevice|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revealSharedCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|saveSharedBase|saveSharedCode|searchBmServers|serverSetup|serverSetupAuto|serverSetupLink|serverSetupMain|serverSetupPiscord|serverSetupServer|serverSetupUnlink|setAutoServer|setAutomationOptions|setBaseCodeVisibility|setBaseVisibility|setBasesShowTeam|setMapLayers|setMapPaths|setMinimap|setOilRig|setOnboarding|setRuleEnabled|setSettings|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
+      'undefined,undefined,addCamera|addTrackedPlayer|adoptBases|alarms|assignBmServer|autoServer|automation|bases|cameraFrame|cameraInput|cameraThumb|cameras|cancelTimer|cancelUpdate|checkCompanion|clearFights|closeCamera|companion|companionCancel|companionLogin|companionLogout|copyBaseCode|copySharedCode|createTimer|deleteBase|deleteBaseCode|deleteMapItem|deleteMySharedBases|deleteRule|deleteScene|deleteSharedBase|deleteSharedCode|devices|dismissUpdate|dismissUpdateNotice|dropPreviousBases|events|fightAssign|fightAssignInfo|fightHits|fightTrack|fightUnassign|fights|info|installUpdate|link|map|mapImage|mapTracks|markAlarmsRead|minimap|moveCamera|moveTrackedPlayer|onChanged|onNavigate|onSpeak|onTheme|onboarding|openCamera|openRelease|overview|pickRustDir|pickTrackedPlayer|probe|reloadMap|removeCamera|removeCompanion|removeDevice|removeTrackerGroup|renameCamera|renameDevice|renameTrackerGroup|resetMinimap|resetStats|resumeRules|revealBaseCode|revealSharedCode|revokeCompanionDevice|runScene|saveBase|saveBaseCode|saveMapItem|saveRule|saveScene|saveSharedBase|saveSharedCode|searchBmServers|serverSetup|serverSetupAuto|serverSetupLink|serverSetupMain|serverSetupPiscord|serverSetupServer|serverSetupUnlink|setAutoServer|setAutomationOptions|setBaseCodeVisibility|setBaseVisibility|setBasesShowTeam|setMapLayers|setMapPaths|setMinimap|setOilRig|setOnboarding|setRuleEnabled|setSettings|setTrackerShowTeam|setUpdateCheck|setWipe|settings|state|stats|switchDevice|testNotification|trackPlayer|tracker|trackerHistory|unlink|untrackPlayer|update|useServer',
     );
     // RCP-0032: ohne Probe-Modus gibt es den Probe-Kanal nicht
     expect(await cdp.eval('window.rc.probe("alarm").then(() => "ok", () => "abgelehnt")')).toBe('abgelehnt');
@@ -1270,6 +1270,84 @@ describe.skipIf(!enabled)('RCP-0028 Rauchtest Desktop-App', () => {
       expect(await again.cdp.eval('window.rc.update()')).toEqual({ enabled: true, available: null });
       expect(await again.cdp.eval('window.rc.probe("state").then((s) => s.releaseRequests)')).toBe(0);
       expect(await again.cdp.eval('!!document.querySelector("[data-testid=nav-dot]")')).toBe(false);
+    },
+    90_000,
+  );
+
+  // RCP-0062: Auto-Updater gegen das gestellte Release des Probe-Modus (eigener Probe-Schlüssel, kein Netz, der
+  // Tausch nur gezählt): Knopf, Fehlerfall, Fortschritt mit Abbrechen, Erfolg und Ergebnis nach dem „Neustart“
+  it.skipIf(!!packagedApp)(
+    '[RCP-0062] Jetzt aktualisieren: ungültige Signatur, Abbrechen, Erfolg, Ergebnis beim nächsten Start',
+    async () => {
+      const dataDir = tmp();
+      const env = { RC_DESKTOP_FAKE: '1', RC_DESKTOP_FAKE_RELEASE: 'v9.9.9' };
+      const app = await launch(dataDir, env);
+      const { cdp } = app;
+      await cdp.eval('document.querySelector("nav button[data-view=settings]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=update-install]")', 'Knopf Jetzt aktualisieren');
+      expect(await cdp.eval('document.querySelector("[data-testid=update-install]").innerText')).toBe(
+        'Jetzt aktualisieren',
+      );
+      expect(await cdp.eval('window.rc.update().then((u) => u.install)')).toEqual({ phase: 'ready' });
+      await cdp.eval('document.querySelector("[data-testid=about]").scrollIntoView()');
+      await shots(cdp, 'update-knopf');
+
+      // ungültig signiert: fester Hinweis, nichts geladen, kein Neustart; erneut versuchen möglich
+      expect(await cdp.eval('window.rc.probe("update", "signature")')).toBe(true);
+      await cdp.eval('document.querySelector("[data-testid=update-install]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=update-failed]")', 'Hinweis ungültige Signatur');
+      expect(await cdp.eval('document.querySelector("[data-testid=update-failed]").innerText')).toContain(
+        'nicht gültig signiert',
+      );
+      let probe = await cdp.eval<{ requests: Record<string, number>; launches: number }>('window.rc.probe("update")');
+      expect(probe.requests.zip ?? 0).toBe(0);
+      expect(probe.launches).toBe(0);
+      await shots(cdp, 'update-fehler');
+
+      // langsamer Download: Fortschritt, dann Abbrechen → wieder bereit
+      await cdp.eval('window.rc.probe("update", "slow")');
+      await cdp.eval('document.querySelector("[data-testid=update-install]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=update-bar]")', 'Fortschritt');
+      expect(await cdp.eval('document.querySelector("[data-testid=update-progress]").innerText')).toContain(
+        'Lade Update:',
+      );
+      await shots(cdp, 'update-fortschritt');
+      await cdp.eval('document.querySelector("[data-testid=update-cancel]").click()');
+      await cdp.waitFor('!!document.querySelector("[data-testid=update-ready]")', 'nach Abbrechen wieder bereit');
+      expect(await cdp.eval('window.rc.probe("update").then((p) => p.launches)')).toBe(0);
+
+      // gültig: geprüft, „Neustart“ (gezählt)
+      await cdp.eval('window.rc.probe("update", "ok")');
+      await cdp.eval('document.querySelector("[data-testid=update-install]").click()');
+      await cdp.waitFor(
+        'document.querySelector("[data-testid=update-progress]")?.dataset.phase === "restart"',
+        'App startet neu',
+      );
+      probe = await cdp.eval('window.rc.probe("update")');
+      expect(probe.launches).toBe(1);
+      // läuft schon / startet neu: ein zweiter Klick wird abgelehnt
+      expect(await cdp.eval('window.rc.installUpdate()')).toEqual({ ok: false, text: 'Ein Update läuft schon.' });
+      // das Log nennt keinen Pfad
+      const log = readFileSync(path.join(dataDir, 'rust-companion.log'), 'utf8');
+      expect(log).toContain('Update: Version 9.9.9 geprüft, App startet neu');
+      expect(log).not.toContain(dataDir);
+      await shots(cdp, 'update-neustart');
+      await app.stop();
+
+      // nächster Start: Ergebnis „eingespielt“, Reste weggeräumt, ausblendbar
+      const again = await launch(dataDir, env);
+      await again.cdp.eval('document.querySelector("nav button[data-view=settings]").click()');
+      await again.cdp.waitFor('!!document.querySelector("[data-testid=update-done]")', 'Ergebnis eingespielt');
+      expect(await again.cdp.eval('document.querySelector("[data-testid=update-done]").innerText')).toContain(
+        'Update auf Version 9.9.9 eingespielt.',
+      );
+      await again.cdp.waitFor('window.rc.probe("update").then(() => true)', 'Probe bereit');
+      for (let i = 0; i < 50 && existsSync(path.join(dataDir, 'probe-update')); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(existsSync(path.join(dataDir, 'probe-update'))).toBe(false);
+      await again.cdp.eval('document.querySelector("[data-testid=update-notice-dismiss]").click()');
+      await again.cdp.waitFor('!document.querySelector("[data-testid=update-done]")', 'Ergebnis ausgeblendet');
     },
     90_000,
   );

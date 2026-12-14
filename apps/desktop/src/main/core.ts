@@ -38,7 +38,7 @@ import { createStore } from './settings.js';
 import { listServers } from './servers.js';
 import { createStats, type DesktopStats } from './stats.js';
 import { createThrottle } from './throttle.js';
-import { createUpdateCheck, type ReleaseSource, type UpdateCheck } from './update.js';
+import { createUpdateCheck, type InstallerLike, type ReleaseSource, type UpdateCheck } from './update.js';
 
 /** Besitzer aller Kopplungen der App (Spalte `accounts.fingerprint`; im Bot steht dort das Piscord-Mitglied) */
 export const LOCAL_OWNER = 'desktop';
@@ -135,7 +135,8 @@ export function createDesktopCore(opts: {
     pickFolder?: (start: string | undefined) => Promise<string | undefined>;
   };
   /** Version der App und Quelle des neuesten Release; ohne Quelle fragt die App nie */
-  updates?: { version: string; source: ReleaseSource | undefined };
+  /** RCP-0038, RCP-0062: `installer` ist der Auto-Updater (ohne Angabe nur der Hinweis) */
+  updates?: { version: string; source: ReleaseSource | undefined; installer?: InstallerLike };
   /** Companion-Server unter der Adresse des Nutzers (RCP-0051); ohne Angabe gibt es ihn nicht (kein Netz in Tests) */
   companionApi?: (address: string, token: string) => CompanionApi;
   /** Anmeldung per Steam am Companion-Server und Team-Meldung (RCP-0052); ohne Angabe gibt es sie nicht */
@@ -537,6 +538,7 @@ export function createDesktopCore(opts: {
     source: opts.updates?.source,
     log,
     onChange,
+    installer: opts.updates?.installer,
   });
 
   function onPush(owner: Account, entry: { stopped: boolean }, p: PushNotification): void {

@@ -332,7 +332,30 @@ export interface UpdateState {
   enabled: boolean;
   /** Neuere Version mit Desktop-ZIP, die nicht ausgeblendet ist */
   available: { version: string } | null;
+  /**
+   * Auto-Updater (RCP-0062): fehlt, wenn es nichts zu zeigen gibt (keine neuere Version, kein Ergebnis eines früheren
+   * Updates, keine Quelle)
+   */
+  install?: UpdateInstall;
 }
+
+/** Stand des Auto-Updaters (RCP-0062) */
+export type UpdateInstall =
+  /** „Jetzt aktualisieren“ möglich */
+  | { phase: 'ready' }
+  /** Diese Fassung tauscht nicht selbst (ungepackt, nicht Windows) */
+  | { phase: 'unsupported' }
+  /** Manifest und Signatur werden geladen und geprüft */
+  | { phase: 'check' }
+  | { phase: 'download'; received: number; total: number }
+  /** Prüfsumme der geladenen Datei */
+  | { phase: 'verify' }
+  /** Geprüft, die App beendet sich und tauscht die Programmdateien */
+  | { phase: 'restart' }
+  /** Fester Hinweistext; `retry`: „Jetzt aktualisieren“ ist wieder möglich */
+  | { phase: 'failed'; text: string; retry: boolean }
+  /** Ein früheres Update wurde eingespielt */
+  | { phase: 'done'; version: string };
 
 /** Der gekoppelte Rust+-Account, ohne Token */
 export interface AccountSummary {
@@ -491,6 +514,12 @@ export interface DesktopApi {
   dismissUpdate(): Promise<UpdateState>;
   /** Öffnet die Release-Seite der gemeldeten Version im Browser; die Adresse baut der Hauptprozess selbst */
   openRelease(): Promise<boolean>;
+  /** RCP-0062: „Jetzt aktualisieren“ (nur Hauptfenster); Fortschritt über `update()` */
+  installUpdate(): Promise<ActionResult>;
+  /** RCP-0062: laufenden Download abbrechen */
+  cancelUpdate(): Promise<boolean>;
+  /** RCP-0062: Hinweis auf das Ergebnis (Fehler, eingespielt) ausblenden */
+  dismissUpdateNotice(): Promise<UpdateState>;
   /**
    * Spieler und Tracker (RCP-0061: nur die Liste des Companion-Servers, per Steam angemeldet): letzter Stand. `open`:
    * die Ansicht wurde gerade geöffnet; die App fragt dann den Server (höchstens alle 10 s). `viewing`: der Abruf kommt
@@ -700,6 +729,9 @@ export const CHANNELS = {
   setUpdateCheck: 'rc:update-set',
   dismissUpdate: 'rc:update-dismiss',
   openRelease: 'rc:update-open',
+  installUpdate: 'rc:update-install',
+  cancelUpdate: 'rc:update-cancel',
+  dismissUpdateNotice: 'rc:update-notice-dismiss',
   tracker: 'rc:tracker',
   setTrackerShowTeam: 'rc:tracker-team',
   trackerHistory: 'rc:tracker-history',
