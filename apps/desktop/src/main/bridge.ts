@@ -72,7 +72,8 @@ export interface BridgeDeps {
   /** Ansicht „Kämpfe“ (RCP-0048); ohne Angabe (ältere Tests) gibt es die Kanäle nicht */
   fights?: Pick<DesktopFights, 'read' | 'hits' | 'trackInput' | 'clear'> &
     Partial<Pick<DesktopFights, 'assignInfo' | 'assign' | 'unassign'>>;
-  update: Pick<UpdateCheck, 'state' | 'setEnabled' | 'dismiss'>;
+  update: Pick<UpdateCheck, 'state' | 'setEnabled' | 'dismiss'> &
+    Partial<Pick<UpdateCheck, 'install' | 'cancelInstall' | 'dismissNotice'>>;
   automation: AutomationApi;
   /** Öffnet die Release-Seite der gemeldeten Version; nimmt bewusst keine Adresse entgegen */
   openRelease: () => boolean;
@@ -436,6 +437,24 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
     CHANNELS.openRelease,
     guard(() => deps.openRelease()),
   );
+  // RCP-0062: Auto-Updater nur aus dem Hauptfenster und ohne Argumente (Tag, Adressen und Dateinamen bestimmt allein
+  // der Hauptprozess). Ältere Tests geben `update` ohne diese Teile (oder gar nicht) an.
+  const { install, cancelInstall, dismissNotice } = (deps.update as BridgeDeps['update'] | undefined) ?? {};
+  if (install && cancelInstall && dismissNotice) {
+    const REFUSED = { ok: false as const, text: 'Nur im Hauptfenster.' };
+    const mainOnly =
+      <T, R>(fn: () => T, refused: R) =>
+      (event: unknown): T | R => {
+        if (!deps.trusted(event)) throw new Error('Aufruf nicht erlaubt');
+        return deps.viewer(event) === 'main' ? fn() : refused;
+      };
+    ipc.handle(CHANNELS.installUpdate, mainOnly(install, REFUSED));
+    ipc.handle(CHANNELS.cancelUpdate, mainOnly(cancelInstall, false));
+    ipc.handle(CHANNELS.dismissUpdateNotice, (event: unknown) => {
+      if (!deps.trusted(event)) throw new Error('Aufruf nicht erlaubt');
+      return deps.viewer(event) === 'main' ? dismissNotice() : deps.update.state();
+    });
+  }
   const companion = deps.companion;
   if (companion) {
     /** Battlemetrics-ID (Spieler, Server) als Ziffernfolge */

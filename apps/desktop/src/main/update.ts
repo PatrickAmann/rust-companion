@@ -2,7 +2,7 @@
 // sich das Ergebnis. Kein Download, kein Ausführen; die Abfrage liegt hinter einem Port (Tests, Probe-Modus).
 import type { Log } from '@rust-companion/core/log.js';
 import { printable } from '@rust-companion/core/rustplus/ports.js';
-import type { UpdateState } from '../shared/api.js';
+import type { ActionResult, UpdateState } from '../shared/api.js';
 import type { Store } from './settings.js';
 
 /** Öffentliches Repository der App; daraus baut die App Abfrage und Release-Adresse selbst */
@@ -72,7 +72,7 @@ export function parseRelease(raw: unknown): Release {
 }
 
 /** Wartet auf `p`, höchstens bis `signal` abbricht (auch wenn `p` selbst das Signal nicht beachtet) */
-function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+export function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const stop = () => reject(new Error('Zeitlimit'));
     if (signal.aborted) return stop();
@@ -177,6 +177,20 @@ export interface UpdateCheck {
   url(): string | undefined;
   /** Fragt, wenn es Zeit ist (höchstens einmal in 24 h, auch über Neustarts); der Hauptprozess ruft es regelmäßig auf */
   tick(): Promise<void>;
+  /** RCP-0062: „Jetzt aktualisieren“ für die gemeldete Version; ohne Updater abgelehnt */
+  install(): ActionResult;
+  /** RCP-0062: laufenden Download abbrechen */
+  cancelInstall(): boolean;
+  /** RCP-0062: Hinweis auf das Ergebnis eines Updates ausblenden */
+  dismissNotice(): UpdateState;
+}
+
+/** Der Teil des Auto-Updaters (RCP-0062, `updater.ts`), den die Suche braucht */
+export interface InstallerLike {
+  state(available: { tag: string; version: string } | undefined): UpdateState['install'];
+  start(available: { tag: string; version: string } | undefined): ActionResult;
+  cancel(): boolean;
+  dismiss(): void;
 }
 
 export function createUpdateCheck(opts: {
@@ -188,6 +202,8 @@ export function createUpdateCheck(opts: {
   source: ReleaseSource | undefined;
   log: Log;
   onChange: () => void;
+  /** Auto-Updater (RCP-0062); ohne Angabe nur der Hinweis wie in RCP-0038 */
+  installer?: InstallerLike;
 }): UpdateCheck {
   const { store, now, source, log } = opts;
   const own = ownVersion(opts.version);
@@ -210,7 +226,8 @@ export function createUpdateCheck(opts: {
 
   const state = (): UpdateState => {
     const a = available();
-    return { enabled: saved.enabled, available: a ? { version: a.version } : null };
+    const install = opts.installer?.state(a);
+    return { enabled: saved.enabled, available: a ? { version: a.version } : null, ...(install ? { install } : {}) };
   };
 
   async function tick(): Promise<void> {
@@ -264,5 +281,14 @@ export function createUpdateCheck(opts: {
       return a && releaseUrl(a.tag);
     },
     tick,
+    install: () =>
+      opts.installer
+        ? opts.installer.start(available())
+        : { ok: false, text: 'Diese Fassung aktualisiert sich nicht selbst.' },
+    cancelInstall: () => opts.installer?.cancel() ?? false,
+    dismissNotice() {
+      opts.installer?.dismiss();
+      return state();
+    },
   };
 }

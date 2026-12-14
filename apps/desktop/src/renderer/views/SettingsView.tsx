@@ -1,5 +1,5 @@
 import { IconRoute } from '@tabler/icons-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type {
   AppInfo,
   AppState,
@@ -10,6 +10,7 @@ import type {
   ServerSetupAuto,
   ServerSetupPiscord,
   ServerSetupState,
+  UpdateInstall,
   UpdateState,
 } from '../../shared/api.js';
 import { DATE, duration, Notice, Skel, SkelLines, STAMP, type Actions } from '../ui.js';
@@ -1558,17 +1559,124 @@ export function RustAccount(props: { state: AppState | undefined; actions: Actio
   );
 }
 
-/** Suche nach einer neuen Version und der Hinweis darauf (RCP-0038) */
+/** Megabyte mit einer Nachkommastelle für den Fortschritt */
+const mb = (bytes: number) => `${(bytes / 1_048_576).toFixed(1).replace('.', ',')} MB`;
+
+/** Auto-Updater (RCP-0062): Knopf, Fortschritt und Ergebnis unter dem Hinweis */
+function UpdateInstallLine(props: { install: UpdateInstall | undefined; reload: () => void }) {
+  const { install, reload } = props;
+  const [refusal, setRefusal] = useState<string>();
+  if (!install) return null;
+  const done = () => reload();
+  const start = () =>
+    void window.rc.installUpdate().then(
+      (r) => {
+        setRefusal(r.ok ? undefined : r.text);
+        reload();
+      },
+      () => reload(),
+    );
+  const button = (
+    <button type="button" className="btn sm pri" data-testid="update-install" onClick={start}>
+      Jetzt aktualisieren
+    </button>
+  );
+  const busy = (text: string, cancel: boolean, extra?: ReactNode) => (
+    <div className="upd-line" role="status" data-testid="update-progress" data-phase={install.phase}>
+      <span>{text}</span>
+      {extra}
+      {cancel ? (
+        <button
+          type="button"
+          className="link"
+          data-testid="update-cancel"
+          onClick={() => void window.rc.cancelUpdate().then(done, done)}
+        >
+          Abbrechen
+        </button>
+      ) : null}
+    </div>
+  );
+  switch (install.phase) {
+    case 'ready':
+      return (
+        <div className="upd-line" data-testid="update-ready">
+          {button}
+          <span className="k">
+            Lädt das signierte Update von GitHub, prüft es und startet die App neu. Deine Daten im Ordner „data“
+            bleiben, wie sie sind.
+          </span>
+          {refusal ? (
+            <span className="bad" data-testid="update-refusal">
+              {refusal}
+            </span>
+          ) : null}
+        </div>
+      );
+    case 'unsupported':
+      return (
+        <div className="upd-line k" data-testid="update-unsupported">
+          Diese Fassung aktualisiert sich nicht selbst (nur die Windows-App aus dem ZIP).
+        </div>
+      );
+    case 'check':
+      return busy('Update wird geprüft …', true);
+    case 'download': {
+      const pct = install.total > 0 ? Math.min(100, Math.floor((install.received / install.total) * 100)) : 0;
+      return busy(
+        `Lade Update: ${mb(install.received)} von ${mb(install.total)} (${pct} %)`,
+        true,
+        <progress max={100} value={pct} data-testid="update-bar" />,
+      );
+    }
+    case 'verify':
+      return busy('Prüfsumme wird geprüft …', false);
+    case 'restart':
+      return busy('Update geprüft. Die App startet neu …', false);
+    case 'failed':
+      return (
+        <div className="upd-line" role="alert" data-testid="update-failed">
+          <span className="bad">{install.text}</span>
+          {install.retry ? button : null}
+          <button
+            type="button"
+            className="link"
+            data-testid="update-notice-dismiss"
+            onClick={() => void window.rc.dismissUpdateNotice().then(done, done)}
+          >
+            Ausblenden
+          </button>
+        </div>
+      );
+    case 'done':
+      return (
+        <div className="upd-line" role="status" data-testid="update-done">
+          <span>Update auf Version {install.version} eingespielt.</span>
+          <button
+            type="button"
+            className="link"
+            data-testid="update-notice-dismiss"
+            onClick={() => void window.rc.dismissUpdateNotice().then(done, done)}
+          >
+            Ausblenden
+          </button>
+        </div>
+      );
+  }
+}
+
+/** Suche nach einer neuen Version und der Hinweis darauf (RCP-0038), samt Auto-Updater (RCP-0062) */
 function Update(props: { update: UpdateState | undefined; reload: () => void }) {
   const { update, reload } = props;
   if (!update) return null;
   const done = () => reload();
+  const install = update.install;
   return (
     <>
       {update.available ? (
         <div className="upd" role="status" data-testid="update-hint">
           <span>
-            <b>Version {update.available.version} ist verfügbar.</b> Die App aktualisiert sich nicht selbst.
+            <b>Version {update.available.version} ist verfügbar.</b>
           </span>
           <button
             type="button"
@@ -1586,13 +1694,18 @@ function Update(props: { update: UpdateState | undefined; reload: () => void }) 
           >
             Für diese Version nicht mehr anzeigen
           </button>
+          <UpdateInstallLine install={install} reload={reload} />
+        </div>
+      ) : install ? (
+        <div className="upd" data-testid="update-result">
+          <UpdateInstallLine install={install} reload={reload} />
         </div>
       ) : null}
       <div className="swlist">
         <Switch
           name="updateCheck"
           label="Nach neuer Version suchen"
-          hint="Höchstens einmal am Tag eine anonyme Anfrage an GitHub (ohne Konto, ohne Daten von dir). Es wird nichts heruntergeladen oder installiert."
+          hint="Höchstens einmal am Tag eine anonyme Anfrage an GitHub (ohne Konto, ohne Daten von dir). Heruntergeladen und eingespielt wird nur, wenn du „Jetzt aktualisieren“ wählst."
           on={update.enabled}
           onChange={(on) => void window.rc.setUpdateCheck(on).then(done, done)}
         />

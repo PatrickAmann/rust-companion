@@ -41,6 +41,9 @@ import { retireLocalTracker } from './retire.js';
 import { nodeClientFiles } from './rustclient.js';
 import { createStore, secureDelete } from './settings.js';
 import { githubReleases } from './update.js';
+import { createFakeUpdate } from './fake-update.js';
+import { createUpdateInstaller, githubDownloads, NO_SWAP, UPDATE_PUBLIC_KEY } from './updater.js';
+import { windowsSwap } from './updater-swap.js';
 import { createBatcher, isOwnSender, sendToWindows } from './windows.js';
 
 const TITLEBAR_HEIGHT = 40;
@@ -479,6 +482,41 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
     });
     return r.canceled ? undefined : r.filePaths[0];
   };
+  // Auto-Updater (RCP-0062): echt tauscht nur die gepackte Windows-App; im Probe-Modus ein gestelltes Release mit eigenem
+  // Probe-Schlüssel (ohne Netz, der Tausch nur gezählt). Ungepackt ohne Probe-Modus und unter Linux: kein Tausch.
+  const fakeUpdate = fake
+    ? createFakeUpdate({
+        release: process.env.RC_DESKTOP_FAKE_RELEASE?.slice(0, 40),
+        dir: path.join(path.dirname(paths.db), 'probe-update'),
+      })
+    : undefined;
+  const installer = createUpdateInstaller({
+    version: app.getVersion(),
+    publicKey: fakeUpdate ? fakeUpdate.key : UPDATE_PUBLIC_KEY,
+    downloads: githubDownloads(app.getVersion(), fakeUpdate ? fakeUpdate.fetcher : fetch),
+    swap: fakeUpdate
+      ? fakeUpdate.swap
+      : app.isPackaged && process.platform === 'win32'
+        ? windowsSwap({
+            exePath: app.getPath('exe'),
+            dataDir: dir,
+            version: app.getVersion(),
+            pid: process.pid,
+            systemRoot: process.env.SystemRoot,
+            quit: () => app.quit(),
+          })
+        : NO_SWAP,
+    // nicht während eines Anmeldefensters (Kopplung, Companion-Server) und nicht, während die App endet
+    blocked: () => {
+      if (quitting) return 'Die App wird gerade beendet.';
+      const others = BrowserWindow.getAllWindows().some(
+        (w) => !w.isDestroyed() && w !== mainWindow && w !== minimapWindow,
+      );
+      return others ? 'Erst das Anmeldefenster schließen, dann aktualisieren.' : undefined;
+    },
+    log,
+    onChange: changed,
+  });
   const desktop = createDesktopCore({
     db,
     hotkeys,
@@ -508,6 +546,7 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
     updates: {
       version: app.getVersion(),
       source: 'release' in ports ? ports.release : realUpdateCheck ? githubReleases(app.getVersion()) : undefined,
+      installer,
     },
     // Companion-Server (RCP-0051): nur die Adresse, die der Nutzer einträgt; im Probe-Modus im Speicher, ohne Netz
     companionApi: 'companion' in ports ? ports.companion : (address, token) => companionApi(address, token),
@@ -649,6 +688,12 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
             if (name === 'onboarding') return arg === 'reset' ? onboarding.reset() : onboarding.state();
             // Probe-Zwischenablage (RCP-0043): nur ob und wie viel darin steht, nie der Inhalt
             if (name === 'clipboard') return { filled: probeClip !== '', length: probeClip.length };
+            // Auto-Updater (RCP-0062): Verhalten des gestellten Release (`ok`, `slow`, `signature`, `manifest`, `hash`,
+            // `redirect`, `notWritable`, `swapFail`); ohne Angabe der Stand (Anfragen, gezählte Neustarts)
+            if (name === 'update') {
+              if (arg === undefined) return fakeUpdate?.probe.state() ?? null;
+              return !!fakeUpdate?.probe.mode(arg);
+            }
             if (name === 'state') {
               return {
                 shown,
@@ -719,4 +764,6 @@ async function assemble(db: Db, log: ReturnType<typeof createLog>): Promise<void
   });
   updateTick();
   every(UPDATE_TICK_MS, updateTick);
+  // RCP-0062: Reste eines früheren Updates erst wegräumen, nachdem dieser Start gelungen ist (Fenster und Kern laufen)
+  void installer.cleanup().catch((e: unknown) => log('app', `Update: Aufräumen fehlgeschlagen (${describeError(e)})`));
 }
