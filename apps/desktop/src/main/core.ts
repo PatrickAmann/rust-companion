@@ -218,6 +218,22 @@ export function createDesktopCore(opts: {
     log,
     link,
     onTeam: (relayId, connectionId, team) => {
+      // Steht statt des Namens noch die SteamID da (Namensabfrage bei Steam gescheitert): Name aus dem Team-Stand
+      try {
+        const own = account();
+        if (own && own.steamName === own.steamId) {
+          const name = team.find((m) => m.steamId === own.steamId)?.name.trim();
+          if (name && name !== own.steamId) {
+            db.update(accounts)
+              .set({ steamName: name.slice(0, 64) })
+              .where(eq(accounts.fingerprint, LOCAL_OWNER))
+              .run();
+            log('rustplus', 'Steam-Name aus dem Team-Stand übernommen');
+          }
+        }
+      } catch (e) {
+        log('app', `Steam-Name übernehmen fehlgeschlagen: ${String(e)}`);
+      }
       // getrennt: scheitert das Protokoll, erfasst die Statistik den Stand trotzdem (und umgekehrt)
       try {
         activity.team(relayId, connectionId, team);

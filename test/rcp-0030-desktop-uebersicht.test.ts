@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createDesktopCore } from '../apps/desktop/src/main/core.js';
 import { INFO_MS, parseInfo, parseTeam, TEAM_MS, TIME_MS } from '../apps/desktop/src/main/overview.js';
 import { openDb } from '../packages/core/src/db/index.js';
+import { accounts } from '../packages/core/src/db/schema.js';
 import {
   RustPlusError,
   type PushNotification,
@@ -287,6 +288,19 @@ describe('RCP-0030 Übersicht', () => {
     expect(o.info).toMatchObject({ players: 171 });
     expect(o.team).toHaveLength(2);
     expect(s.relay.requests.length).toBe(requests);
+  });
+
+  it('steht statt des Steam-Namens die SteamID, kommt der Name aus dem Team-Stand; ein echter Name bleibt', async () => {
+    const s = await setup();
+    const own = '76561190000000011';
+    s.relay.answers.getTeamInfo = () => ({ teamInfo: { members: [{ steamId: own, name: ' Alice im Spiel ' }] } });
+    await s.core.overview();
+    expect(s.core.state().account?.steamName).toBe('Alice');
+    s.db.update(accounts).set({ steamName: own }).run();
+    s.time.t += TEAM_MS + 1;
+    await s.core.overview();
+    expect(s.core.state().account?.steamName).toBe('Alice im Spiel');
+    expect(s.logs.join('\n')).toContain('Steam-Name aus dem Team-Stand übernommen');
   });
 
   it('[AK Wechsel] nach dem Wechsel des Servers beginnt der Stand von vorn', async () => {
