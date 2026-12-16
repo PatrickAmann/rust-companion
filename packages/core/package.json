@@ -1,7 +1,7 @@
 {
   "name": "@rust-companion/core",
   "private": true,
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "rust-companion core: Rust+, Battlemetrics, A2S, data and bot logic behind ports",
   "author": "Patrick Amann <mail@paddi.org>",
   "license": "MIT",
