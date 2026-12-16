@@ -37,7 +37,13 @@ import {
   zipName,
   type UpdateSwap,
 } from '../apps/desktop/src/main/updater.js';
-import { isInside, SWAP_SCRIPT, windowsSwap, type SwapSpawn } from '../apps/desktop/src/main/updater-swap.js';
+import {
+  isInside,
+  SWAP_SCRIPT,
+  swapStart,
+  windowsSwap,
+  type SwapSpawn,
+} from '../apps/desktop/src/main/updater-swap.js';
 import { CHANNELS, type UpdateInstall } from '../apps/desktop/src/shared/api.js';
 import { openDb } from '../packages/core/src/db/index.js';
 
@@ -604,12 +610,15 @@ describe('RCP-0062 Tausch unter Windows (Port gestellt, nur die Dateien)', () =>
     mkdirSync(appDir, { recursive: true });
     const spawned: { command: string; args: string[]; options: object }[] = [];
     let quits = 0;
-    let fail = false;
+    let fail: 'error' | 'exit' | 'silent' | undefined;
     const spawn: SwapSpawn = (command, args, options) => {
       spawned.push({ command, args, options });
+      // das gestartete Skript meldet sich mit `started.txt` (hier gestellt)
+      if (!fail) writeFileSync(path.join(appDir, 'update', 'started.txt'), 'started');
       return {
         once(event, fn) {
-          if (event === (fail ? 'error' : 'spawn')) setTimeout(() => fn(fail ? new Error('ENOENT') : undefined), 1);
+          if (fail === 'error' && event === 'error') setTimeout(() => fn(new Error('ENOENT')), 1);
+          if (fail !== 'error' && event === 'exit') setTimeout(() => fn(fail === 'exit' ? 1 : 0), 1);
           return this;
         },
         unref() {},
@@ -624,8 +633,15 @@ describe('RCP-0062 Tausch unter Windows (Port gestellt, nur die Dateien)', () =>
       quit: () => void quits++,
       now: () => 10_000_000,
       spawn,
+      startedTimeoutMs: 300,
     });
-    return { appDir, swap, spawned, quits: () => quits, setFail: () => void (fail = true) };
+    return {
+      appDir,
+      swap,
+      spawned,
+      quits: () => quits,
+      setFail: (how: 'error' | 'exit' | 'silent' = 'error') => void (fail = how),
+    };
   }
 
   it('[AK Tausch] beschreibbar: Ordner `update`; Datenordner mit anderem Namen im Programmordner: abgelehnt', async () => {
@@ -652,23 +668,38 @@ describe('RCP-0062 Tausch unter Windows (Port gestellt, nur die Dateien)', () =>
     });
     expect(s.spawned).toHaveLength(1);
     expect(s.spawned[0]!.command).toMatch(/WindowsPowerShell[\\/]v1\.0[\\/]powershell\.exe$/);
-    expect(s.spawned[0]!.args).toEqual([
+    // RCP-0071: nicht losgelöst (PowerShell ohne Konsole beendet sich sofort), sondern ein Starter mit Start-Process
+    expect(s.spawned[0]!.options).toMatchObject({ detached: false, stdio: 'ignore', windowsHide: true });
+    expect(s.spawned[0]!.args.slice(0, 5)).toEqual([
       '-NoProfile',
       '-NonInteractive',
       '-ExecutionPolicy',
       'Bypass',
-      '-WindowStyle',
-      'Hidden',
-      '-File',
-      path.join(prep.dir, 'swap.ps1'),
-      '-ParentPid',
-      '4242',
-      '-AppDir',
-      s.appDir,
-      '-Zip',
-      zip,
+      '-Command',
     ]);
-    expect(s.spawned[0]!.options).toMatchObject({ detached: true, stdio: 'ignore', windowsHide: true });
+    const q = (text: string) => `'"${text.replace(/'/g, "''")}"'`;
+    expect(s.spawned[0]!.args[5]).toBe(
+      `Start-Process -FilePath '${s.spawned[0]!.command}' -WindowStyle Hidden -ArgumentList ` +
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-WindowStyle',
+          'Hidden',
+          '-File',
+          path.join(prep.dir, 'swap.ps1'),
+          '-ParentPid',
+          '4242',
+          '-AppDir',
+          s.appDir,
+          '-Zip',
+          zip,
+        ]
+          .map(q)
+          .join(','),
+    );
+    expect(s.spawned[0]!.args).toHaveLength(6);
     expect(s.quits()).toBe(1);
     // scheitert der Start des Skripts, endet die App nicht
     const f = swapSetup();
@@ -677,6 +708,46 @@ describe('RCP-0062 Tausch unter Windows (Port gestellt, nur die Dateien)', () =>
     if (!p2.ok) throw new Error('prepare');
     await expect(f.swap.launch(path.join(p2.dir, 'x.zip'), '0.6.0', '0.7.0')).rejects.toThrow();
     expect(f.quits()).toBe(0);
+  });
+
+  it('[RCP-0071] die App endet nur, wenn der Starter gelang und das Skript sich gemeldet hat', async () => {
+    for (const how of ['exit', 'silent'] as const) {
+      const s = swapSetup();
+      s.setFail(how);
+      const prep = await s.swap.prepare();
+      if (!prep.ok) throw new Error('prepare');
+      await expect(s.swap.launch(path.join(prep.dir, 'x.zip'), '0.6.0', '0.7.0'), how).rejects.toThrow();
+      expect(s.quits(), how).toBe(0);
+      // kein Merker: der nächste Start meldet kein gescheitertes Update
+      expect(existsSync(path.join(prep.dir, 'pending.json')), how).toBe(false);
+      expect(s.swap.outcome(), how).toBeUndefined();
+    }
+    // ein Rest von `started.txt` aus einem früheren Versuch zählt nicht
+    const old = swapSetup();
+    old.setFail('silent');
+    const prep = await old.swap.prepare();
+    if (!prep.ok) throw new Error('prepare');
+    writeFileSync(path.join(prep.dir, 'started.txt'), 'started');
+    await expect(old.swap.launch(path.join(prep.dir, 'x.zip'), '0.6.0', '0.7.0')).rejects.toThrow();
+    expect(old.quits()).toBe(0);
+  });
+
+  it('[RCP-0071] Starter: Pfade als Literale, Hochkomma verdoppelt; nicht übergebbare Pfade werden abgelehnt', () => {
+    const ps = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+    const start = swapStart(
+      ps,
+      "C:\\A's [x] $y\\update\\swap.ps1",
+      7,
+      "C:\\A's [x] $y",
+      "C:\\A's [x] $y\\update\\a.zip",
+    );
+    expect(start.command).toBe(ps);
+    expect(start.args[5]).toContain(`'"C:\\A''s [x] $y\\update\\swap.ps1"'`);
+    expect(start.args[5]).toContain(`'-AppDir','"C:\\A''s [x] $y"'`.replace("'-AppDir'", `'"-AppDir"'`));
+    for (const bad of ['C:\\a"b', 'C:\\a\\', 'C:\\a\nb']) {
+      expect(() => swapStart(ps, 'C:\\s.ps1', 7, bad, 'C:\\z.zip'), bad).toThrow();
+    }
+    expect(SWAP_SCRIPT).toContain("'started.txt'");
   });
 
   it('[AK Ergebnis] beim nächsten Start: eingespielt nur mit Erfolg und neuer Version; aufräumen erst danach', async () => {

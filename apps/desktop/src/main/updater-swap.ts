@@ -1,10 +1,11 @@
 // Tausch der Programmdateien unter Windows (RCP-0062). Die laufende Exe kann sich nicht selbst ersetzen: nach der
-// Prüfung startet die App ein Hilfsskript mit festem Inhalt (PowerShell) losgelöst und beendet sich regulär. Das Skript
+// Prüfung startet die App ein Hilfsskript mit festem Inhalt (PowerShell) als eigenständigen Prozess (über einen kurzen
+// Starter, siehe `swapStart`), wartet, bis es sich gemeldet hat, und beendet sich dann regulär. Das Skript
 // wartet auf das Ende des Prozesses, entpackt, verschiebt die alten Programmdateien nach `update\alt`, setzt die neuen
 // ein und startet die Exe; scheitert ein Schritt, stellt es den alten Stand wieder her und startet die alte Exe.
 // Beim nächsten Start liest die App das Ergebnis (`outcome`) und räumt `update\` erst nach dem gelungenen Start auf.
 import { spawn as nodeSpawn } from 'node:child_process';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, open, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { compareVersions, ownVersion, parseVersion } from './update.js';
@@ -29,6 +30,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $UpdateDir = [System.IO.Path]::Combine($AppDir, 'update')
 $Status = [System.IO.Path]::Combine($UpdateDir, 'status.txt')
+# tells the app that this script really runs; only then does the app quit
+try { [System.IO.File]::WriteAllText([System.IO.Path]::Combine($UpdateDir, 'started.txt'), 'started') } catch { }
 $New = [System.IO.Path]::Combine($UpdateDir, 'new')
 $Old = [System.IO.Path]::Combine($UpdateDir, 'alt')
 $Exe = [System.IO.Path]::Combine($AppDir, 'rust-companion.exe')
@@ -165,7 +168,62 @@ export interface SwapSpawn {
     command: string,
     args: string[],
     options: { detached: boolean; stdio: 'ignore'; windowsHide: boolean; cwd: string },
-  ): { once(event: 'spawn' | 'error', fn: (e?: unknown) => void): unknown; unref(): void };
+  ): { once(event: 'exit' | 'error', fn: (e?: unknown) => void): unknown; unref(): void };
+}
+
+/** Der Starter muss in dieser Zeit fertig sein … */
+const STARTER_TIMEOUT_MS = 20_000;
+/** … und das Hilfsskript sich danach in dieser Zeit gemeldet haben (`update\started.txt`) */
+const STARTED_TIMEOUT_MS = 15_000;
+
+/**
+ * Aufruf, der das Hilfsskript als eigenständigen Prozess startet (RCP-0071). Zwei Wege gehen unter Windows nicht:
+ * `detached: true` startet PowerShell ohne Konsole, und es beendet sich dann sofort, ohne das Skript auszuführen
+ * (so ausgeliefert in 0.7.0 bis 0.7.2: die App schloss sich, getauscht wurde nichts). Ohne `detached` hängt das Kind
+ * an Nodes Job-Objekt und endet mit der App. Deshalb ein kurzer Starter: PowerShell (nicht losgelöst, versteckt)
+ * ruft `Start-Process`; der so gestartete Prozess hat ein eigenes, verstecktes Fenster und überlebt die App.
+ * Pfade stehen als einfache PowerShell-Literale (`'` verdoppelt) und für die Befehlszeile des Skripts in
+ * Anführungszeichen; ein Pfad mit `"`, Zeilenumbruch oder `\` am Ende lässt sich so nicht sicher übergeben: wirft.
+ */
+export function swapStart(
+  powershell: string,
+  script: string,
+  pid: number,
+  appDir: string,
+  zip: string,
+): { command: string; args: string[] } {
+  const literal = (text: string) => `'${text.replace(/'/g, "''")}'`;
+  const scriptArgs = [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-WindowStyle',
+    'Hidden',
+    '-File',
+    script,
+    '-ParentPid',
+    String(pid),
+    '-AppDir',
+    appDir,
+    '-Zip',
+    zip,
+  ];
+  for (const a of [powershell, ...scriptArgs]) {
+    if (/["\r\n\0]/.test(a) || a.endsWith('\\')) throw new Error('Pfad nicht übergebbar');
+  }
+  const list = scriptArgs.map((a) => literal(`"${a}"`)).join(',');
+  return {
+    command: powershell,
+    args: [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      `Start-Process -FilePath ${literal(powershell)} -WindowStyle Hidden -ArgumentList ${list}`,
+    ],
+  };
 }
 
 /**
@@ -181,12 +239,16 @@ export function windowsSwap(opts: {
   quit: () => void;
   now?: () => number;
   spawn?: SwapSpawn;
+  /** Fristen für Starter und Meldung des Skripts (Tests) */
+  starterTimeoutMs?: number;
+  startedTimeoutMs?: number;
 }): UpdateSwap {
   const now = opts.now ?? Date.now;
   const appDir = path.dirname(opts.exePath);
   const dir = path.join(appDir, UPDATE_DIR);
   const pendingFile = path.join(dir, 'pending.json');
   const statusFile = path.join(dir, 'status.txt');
+  const startedFile = path.join(dir, 'started.txt');
   const spawn = opts.spawn ?? (nodeSpawn as unknown as SwapSpawn);
   const powershell = path.join(
     opts.systemRoot || 'C:\\Windows',
@@ -222,31 +284,41 @@ export function windowsSwap(opts: {
       await rm(statusFile, { force: true });
       const pending: Pending = { from, to, at: now() };
       await writeFile(pendingFile, JSON.stringify(pending));
-      const child = spawn(
-        powershell,
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-WindowStyle',
-          'Hidden',
-          '-File',
-          script,
-          '-ParentPid',
-          String(opts.pid),
-          '-AppDir',
-          appDir,
-          '-Zip',
-          zip,
-        ],
-        { detached: true, stdio: 'ignore', windowsHide: true, cwd: dir },
-      );
-      await new Promise<void>((resolve, reject) => {
-        child.once('spawn', () => resolve());
-        child.once('error', (e) => reject(e instanceof Error ? e : new Error('spawn')));
-      });
-      child.unref();
+      await rm(startedFile, { force: true });
+      try {
+        const start = swapStart(powershell, script, opts.pid, appDir, zip);
+        const child = spawn(start.command, start.args, {
+          detached: false,
+          stdio: 'ignore',
+          windowsHide: true,
+          cwd: dir,
+        });
+        // erst wenn der Starter fertig ist und das Skript sich gemeldet hat, beendet sich die App: sonst schlösse sie
+        // sich, ohne dass etwas getauscht wird
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('Starter antwortet nicht')),
+            opts.starterTimeoutMs ?? STARTER_TIMEOUT_MS,
+          );
+          const done = (e?: Error) => {
+            clearTimeout(timer);
+            if (e) reject(e);
+            else resolve();
+          };
+          child.once('exit', (code) => done(code === 0 ? undefined : new Error('Starter gescheitert')));
+          child.once('error', (e) => done(e instanceof Error ? e : new Error('spawn')));
+        });
+        child.unref();
+        const until = Date.now() + (opts.startedTimeoutMs ?? STARTED_TIMEOUT_MS);
+        while (!existsSync(startedFile)) {
+          if (Date.now() > until) throw new Error('Hilfsskript hat sich nicht gemeldet');
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      } catch (e) {
+        // nicht gestartet: kein Merker, sonst meldete der nächste Start ein gescheitertes Update
+        await rm(pendingFile, { force: true }).catch(() => undefined);
+        throw e;
+      }
       opts.quit();
     },
     outcome() {
