@@ -64,6 +64,7 @@ const api: DesktopApi = {
   update: () => ipcRenderer.invoke(CHANNELS.update),
   setUpdateCheck: (enabled) => ipcRenderer.invoke(CHANNELS.setUpdateCheck, enabled),
   dismissUpdate: () => ipcRenderer.invoke(CHANNELS.dismissUpdate),
+  checkUpdate: () => ipcRenderer.invoke(CHANNELS.checkUpdate),
   installUpdate: () => ipcRenderer.invoke(CHANNELS.installUpdate),
   cancelUpdate: () => ipcRenderer.invoke(CHANNELS.cancelUpdate),
   dismissUpdateNotice: () => ipcRenderer.invoke(CHANNELS.dismissUpdateNotice),

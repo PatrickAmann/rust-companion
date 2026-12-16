@@ -73,7 +73,7 @@ export interface BridgeDeps {
   fights?: Pick<DesktopFights, 'read' | 'hits' | 'trackInput' | 'clear'> &
     Partial<Pick<DesktopFights, 'assignInfo' | 'assign' | 'unassign'>>;
   update: Pick<UpdateCheck, 'state' | 'setEnabled' | 'dismiss'> &
-    Partial<Pick<UpdateCheck, 'install' | 'cancelInstall' | 'dismissNotice'>>;
+    Partial<Pick<UpdateCheck, 'install' | 'cancelInstall' | 'dismissNotice' | 'check'>>;
   automation: AutomationApi;
   /** Öffnet die Release-Seite der gemeldeten Version; nimmt bewusst keine Adresse entgegen */
   openRelease: () => boolean;
@@ -437,6 +437,14 @@ export function registerBridge(ipc: IpcLike, deps: BridgeDeps): void {
     CHANNELS.openRelease,
     guard(() => deps.openRelease()),
   );
+  // RCP-0070: „Jetzt suchen“ nur aus dem Hauptfenster und ohne Argumente (die Adresse steht fest im Hauptprozess)
+  const check = (deps.update as BridgeDeps['update'] | undefined)?.check;
+  if (check) {
+    ipc.handle(CHANNELS.checkUpdate, (event: unknown) => {
+      if (!deps.trusted(event)) throw new Error('Aufruf nicht erlaubt');
+      return deps.viewer(event) === 'main' ? check() : { ok: false as const, text: 'Nur im Hauptfenster.' };
+    });
+  }
   // RCP-0062: Auto-Updater nur aus dem Hauptfenster und ohne Argumente (Tag, Adressen und Dateinamen bestimmt allein
   // der Hauptprozess). Ältere Tests geben `update` ohne diese Teile (oder gar nicht) an.
   const { install, cancelInstall, dismissNotice } = (deps.update as BridgeDeps['update'] | undefined) ?? {};

@@ -9,6 +9,8 @@ import type { Store } from './settings.js';
 export const REPO = 'PatrickAmann/rust-companion';
 export const CHECK_EVERY_MS = 24 * 3_600_000;
 export const CHECK_TIMEOUT_MS = 10_000;
+/** RCP-0070: Abstand zwischen zwei Suchen von Hand (GitHub erlaubt ohne Konto 60 Anfragen je Stunde und Adresse) */
+export const MANUAL_EVERY_MS = 60_000;
 const KEY = 'desktopUpdate';
 const BODY_MAX = 1_000_000;
 const ASSETS_MAX = 100;
@@ -177,6 +179,11 @@ export interface UpdateCheck {
   url(): string | undefined;
   /** Fragt, wenn es Zeit ist (höchstens einmal in 24 h, auch über Neustarts); der Hauptprozess ruft es regelmäßig auf */
   tick(): Promise<void>;
+  /**
+   * RCP-0070: „Jetzt suchen“. Fragt sofort, unabhängig von der Frist von 24 h, aber höchstens einmal je Minute;
+   * blendet eine für „nicht mehr anzeigen“ gemerkte Version wieder ein. Der Text sagt das Ergebnis.
+   */
+  check(): Promise<ActionResult>;
   /** RCP-0062: „Jetzt aktualisieren“ für die gemeldete Version; ohne Updater abgelehnt */
   install(): ActionResult;
   /** RCP-0062: laufenden Download abbrechen */
@@ -230,32 +237,59 @@ export function createUpdateCheck(opts: {
     return { enabled: saved.enabled, available: a ? { version: a.version } : null, ...(install ? { install } : {}) };
   };
 
+  /** Eine Anfrage an die Quelle; `false`, wenn sie scheiterte. Der Aufrufer hat `source` und `busy` geprüft. */
+  async function ask(from: ReleaseSource, t: number): Promise<boolean> {
+    busy = true;
+    // der Versuch zählt schon jetzt: auch ein Fehler oder ein Absturz führt nicht zu einer früheren Anfrage
+    save({ checkedAt: t });
+    try {
+      const release = await from.latest();
+      const version = parseVersion(release.tag);
+      if (version && !release.prerelease && !release.draft && hasDesktopAsset(release.assets)) {
+        save({ latest: release.tag });
+      }
+      return true;
+    } catch (e) {
+      // eine gekürzte Zeile im Log genügt
+      log(
+        'app',
+        `Suche nach neuer Version fehlgeschlagen: ${printable(e instanceof Error ? e.message : String(e), 80)}`,
+      );
+      return false;
+    } finally {
+      busy = false;
+    }
+  }
+
   async function tick(): Promise<void> {
     if (!source || !own || !saved.enabled || busy) return;
     const t = now();
     // verstellte Uhr: ein Zeitpunkt in der Zukunft würde die Suche für immer sperren
     if (saved.checkedAt > t) return save({ checkedAt: t });
     if (saved.checkedAt > 0 && t - saved.checkedAt < CHECK_EVERY_MS) return;
-    busy = true;
-    // der Versuch zählt schon jetzt: auch ein Fehler oder ein Absturz führt nicht zu einer früheren Anfrage
-    save({ checkedAt: t });
     const before = available()?.tag;
-    try {
-      const release = await source.latest();
-      const version = parseVersion(release.tag);
-      if (version && !release.prerelease && !release.draft && hasDesktopAsset(release.assets)) {
-        save({ latest: release.tag });
-      }
-    } catch (e) {
-      // still für den Nutzer; eine gekürzte Zeile im Log genügt
-      log(
-        'app',
-        `Suche nach neuer Version fehlgeschlagen: ${printable(e instanceof Error ? e.message : String(e), 80)}`,
-      );
-    } finally {
-      busy = false;
-    }
+    await ask(source, t);
     if (available()?.tag !== before) opts.onChange();
+  }
+
+  async function check(): Promise<ActionResult> {
+    if (!source || !own) return { ok: false, text: 'Diese Fassung sucht nicht nach neuen Versionen.' };
+    if (!saved.enabled) return { ok: false, text: 'Die Suche nach neuen Versionen ist ausgeschaltet.' };
+    if (busy) return { ok: false, text: 'Die Suche läuft schon.' };
+    const t = now();
+    if (saved.checkedAt <= t && t - saved.checkedAt < MANUAL_EVERY_MS) {
+      return { ok: false, text: 'Gerade erst gesucht. Bitte in einer Minute erneut versuchen.' };
+    }
+    const found = await ask(source, t);
+    // wer von Hand sucht, will die gefundene Version sehen, auch eine früher ausgeblendete
+    if (found && saved.dismissed) save({ dismissed: null });
+    opts.onChange();
+    if (!found) return { ok: false, text: 'Die Suche ist fehlgeschlagen. Bitte später erneut versuchen.' };
+    const a = available();
+    return {
+      ok: true,
+      text: a ? `Version ${a.version} ist verfügbar.` : `Du hast die neueste Version (${opts.version}).`,
+    };
   }
 
   return {
@@ -281,6 +315,7 @@ export function createUpdateCheck(opts: {
       return a && releaseUrl(a.tag);
     },
     tick,
+    check,
     install: () =>
       opts.installer
         ? opts.installer.start(available())

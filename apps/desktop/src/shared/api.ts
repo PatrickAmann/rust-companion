@@ -515,6 +515,8 @@ export interface DesktopApi {
   dismissUpdate(): Promise<UpdateState>;
   /** Öffnet die Release-Seite der gemeldeten Version im Browser; die Adresse baut der Hauptprozess selbst */
   openRelease(): Promise<boolean>;
+  /** RCP-0070: „Jetzt suchen“ (nur Hauptfenster); der Text sagt das Ergebnis, der Stand folgt über `update()` */
+  checkUpdate(): Promise<ActionResult>;
   /** RCP-0062: „Jetzt aktualisieren“ (nur Hauptfenster); Fortschritt über `update()` */
   installUpdate(): Promise<ActionResult>;
   /** RCP-0062: laufenden Download abbrechen */
@@ -730,6 +732,7 @@ export const CHANNELS = {
   setUpdateCheck: 'rc:update-set',
   dismissUpdate: 'rc:update-dismiss',
   openRelease: 'rc:update-open',
+  checkUpdate: 'rc:update-check',
   installUpdate: 'rc:update-install',
   cancelUpdate: 'rc:update-cancel',
   dismissUpdateNotice: 'rc:update-notice-dismiss',

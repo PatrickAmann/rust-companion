@@ -1668,9 +1668,25 @@ function UpdateInstallLine(props: { install: UpdateInstall | undefined; reload: 
 /** Suche nach einer neuen Version und der Hinweis darauf (RCP-0038), samt Auto-Updater (RCP-0062) */
 function Update(props: { update: UpdateState | undefined; reload: () => void }) {
   const { update, reload } = props;
+  const [searching, setSearching] = useState(false);
+  const [searched, setSearched] = useState<string>();
   if (!update) return null;
   const done = () => reload();
   const install = update.install;
+  const search = () => {
+    setSearching(true);
+    setSearched(undefined);
+    void window.rc
+      .checkUpdate()
+      .then(
+        (r) => setSearched(r.text ?? ''),
+        () => setSearched('Die Suche ist fehlgeschlagen.'),
+      )
+      .finally(() => {
+        setSearching(false);
+        reload();
+      });
+  };
   return (
     <>
       {update.available ? (
@@ -1705,10 +1721,26 @@ function Update(props: { update: UpdateState | undefined; reload: () => void }) 
         <Switch
           name="updateCheck"
           label="Nach neuer Version suchen"
-          hint="Höchstens einmal am Tag eine anonyme Anfrage an GitHub (ohne Konto, ohne Daten von dir). Heruntergeladen und eingespielt wird nur, wenn du „Jetzt aktualisieren“ wählst."
+          hint="Von selbst höchstens einmal am Tag eine anonyme Anfrage an GitHub (ohne Konto, ohne Daten von dir), dazu jede Suche, die du mit „Jetzt suchen“ anstößt. Heruntergeladen und eingespielt wird nur, wenn du „Jetzt aktualisieren“ wählst."
           on={update.enabled}
           onChange={(on) => void window.rc.setUpdateCheck(on).then(done, done)}
         />
+      </div>
+      <div className="upd-line">
+        <button
+          type="button"
+          className="btn sm"
+          data-testid="update-check"
+          disabled={!update.enabled || searching}
+          onClick={search}
+        >
+          {searching ? 'Suche läuft …' : 'Jetzt suchen'}
+        </button>
+        {searched ? (
+          <span role="status" data-testid="update-check-result">
+            {searched}
+          </span>
+        ) : null}
       </div>
     </>
   );
