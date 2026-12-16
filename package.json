@@ -1,7 +1,7 @@
 {
   "name": "rust-companion",
   "private": true,
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Rust+ companion for Piscord and the desktop: shared core and bot",
   "author": "Patrick Amann <mail@paddi.org>",
   "license": "MIT",
