@@ -77,6 +77,14 @@ export function tokenSteamId(token: string): string | null {
   return /"steamId"\s*:\s*"?(\d{5,20})"?/i.exec(tokenPayload(token))?.[1] ?? null;
 }
 
+/** `Retry-After` als Sekunden oder Datum; unlesbar oder vergangen: ohne Angabe */
+export function retryAfter(header: string | null, now = Date.now()): { retryAfterMs?: number } {
+  if (!header) return {};
+  const text = header.trim();
+  const ms = /^\d{1,9}$/.test(text) ? Number(text) * 1000 : Date.parse(text) - now;
+  return Number.isFinite(ms) && ms > 0 ? { retryAfterMs: ms } : {};
+}
+
 async function postJson(
   url: string,
   body: unknown,
@@ -101,7 +109,10 @@ async function postJson(
   if (!res.ok) {
     // Der Antworttext kann Geheimnisse spiegeln: nur den Statuscode melden
     const code = invalidStatuses.includes(res.status) ? 'CODE_INVALID' : 'UNAVAILABLE';
-    throw new RustPlusError(code, `${host}: HTTP ${res.status}`);
+    throw new RustPlusError(code, `${host}: HTTP ${res.status}`, {
+      status: res.status,
+      ...retryAfter(res.headers.get('retry-after')),
+    });
   }
   try {
     return text ? (JSON.parse(text) as unknown) : null;
@@ -185,37 +196,86 @@ function asCredentials(creds: PushCredentials): FacepunchPushCredentials {
 }
 
 const REGISTER_TIMEOUT_MS = 60_000;
+const SPARE_MAX_MS = 24 * 3_600_000;
+/** Statuscodes, mit denen Facepunch das Gerät selbst ablehnt (nicht den Account oder das Token) */
+const DEVICE_REJECTED = [400, 404, 409, 410, 422];
+
+function usable(creds: PushCredentials | undefined): FacepunchPushCredentials | undefined {
+  if (!creds) return undefined;
+  const { androidId, securityToken, expoPushToken, deviceId } = creds;
+  if (![androidId, securityToken, expoPushToken, deviceId].every((v) => typeof v === 'string' && v !== '')) {
+    return undefined;
+  }
+  return { androidId, securityToken, expoPushToken, deviceId } as FacepunchPushCredentials;
+}
+
+function deviceRejected(e: unknown): boolean {
+  return e instanceof RustPlusError && DEVICE_REJECTED.includes(e.info?.status ?? 0);
+}
+
+/** Legt ein Gerät bei Google (FCM) und Expo an; bei Facepunch ist es damit noch nicht gemeldet */
+async function createDevice(signal: AbortSignal): Promise<FacepunchPushCredentials> {
+  const fcm = await registerFcm(FIREBASE, signal);
+  const expo = (await postJson(
+    'https://exp.host/--/api/v2/push/getExpoPushToken',
+    {
+      type: 'fcm',
+      deviceId: randomUUID(),
+      development: false,
+      appId: FIREBASE.androidPackageName,
+      deviceToken: fcm.fcm.token,
+      projectId: EXPO_PROJECT_ID,
+    },
+    {},
+    [],
+    signal,
+  )) as { data?: { expoPushToken?: string } } | null;
+  const expoPushToken = expo?.data?.expoPushToken;
+  if (!expoPushToken) throw new RustPlusError('UNAVAILABLE', 'Expo: kein Push-Token in der Antwort');
+  return { androidId: fcm.gcm.androidId, securityToken: fcm.gcm.securityToken, expoPushToken, deviceId: randomUUID() };
+}
+
+/** Meldet das Gerät mit dem Token bei Facepunch an */
+async function announce(token: string, device: FacepunchPushCredentials, signal: AbortSignal): Promise<void> {
+  await postJson(
+    `${API}/api/push/register`,
+    { AuthToken: token, DeviceId: device.deviceId, PushKind: PUSH_KIND_EXPO_V2, PushToken: device.expoPushToken },
+    FACEPUNCH_HEADERS,
+    [],
+    signal,
+  );
+}
 
 export class FacepunchPush implements RustPlusPush {
-  /** Alle Schritte teilen sich eine Zeitgrenze; danach ist jede Anfrage abgebrochen und nichts läuft weiter. */
-  async register(token: string): Promise<PushCredentials> {
+  /** RCP-0069: angelegtes Gerät, dessen Anmeldung bei Facepunch scheiterte; nur im Speicher, an keinen Account gebunden */
+  private spare: { creds: FacepunchPushCredentials; at: number } | undefined;
+
+  /**
+   * Alle Schritte teilen sich eine Zeitgrenze; danach ist jede Anfrage abgebrochen und nichts läuft weiter.
+   * RCP-0069: ein bestehendes Gerät (`reuse`) wird nur neu angemeldet; ein neues entsteht erst, wenn Facepunch das
+   * bestehende als Gerät ablehnt. Ein neu angelegtes, das Facepunch (noch) nicht annahm, bleibt für den nächsten Versuch.
+   */
+  async register(token: string, reuse?: PushCredentials): Promise<PushCredentials> {
     const signal = AbortSignal.timeout(REGISTER_TIMEOUT_MS);
-    const fcm = await registerFcm(FIREBASE, signal);
-    const expo = (await postJson(
-      'https://exp.host/--/api/v2/push/getExpoPushToken',
-      {
-        type: 'fcm',
-        deviceId: randomUUID(),
-        development: false,
-        appId: FIREBASE.androidPackageName,
-        deviceToken: fcm.fcm.token,
-        projectId: EXPO_PROJECT_ID,
-      },
-      {},
-      [],
-      signal,
-    )) as { data?: { expoPushToken?: string } } | null;
-    const expoPushToken = expo?.data?.expoPushToken;
-    if (!expoPushToken) throw new RustPlusError('UNAVAILABLE', 'Expo: kein Push-Token in der Antwort');
-    const deviceId = randomUUID();
-    await postJson(
-      `${API}/api/push/register`,
-      { AuthToken: token, DeviceId: deviceId, PushKind: PUSH_KIND_EXPO_V2, PushToken: expoPushToken },
-      FACEPUNCH_HEADERS,
-      [],
-      signal,
-    );
-    return { androidId: fcm.gcm.androidId, securityToken: fcm.gcm.securityToken, expoPushToken, deviceId };
+    const known = usable(reuse);
+    if (known) {
+      try {
+        await announce(token, known, signal);
+        return { ...known };
+      } catch (e) {
+        if (!deviceRejected(e)) throw e;
+      }
+    }
+    const kept = this.spare && Date.now() - this.spare.at < SPARE_MAX_MS ? this.spare.creds : undefined;
+    this.spare = undefined;
+    const device = kept ?? (await createDevice(signal));
+    try {
+      await announce(token, device, signal);
+    } catch (e) {
+      if (!deviceRejected(e)) this.spare = { creds: device, at: Date.now() };
+      throw e;
+    }
+    return { ...device };
   }
 
   async unregister(token: string, creds: PushCredentials): Promise<void> {

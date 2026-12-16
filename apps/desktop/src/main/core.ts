@@ -4,9 +4,11 @@ import { and, eq, or } from 'drizzle-orm';
 import type { Db } from '@rust-companion/core/db/index.js';
 import { accounts, serverPlayers } from '@rust-companion/core/db/schema.js';
 import type { Log } from '@rust-companion/core/log.js';
+import { createLinkLock, lockText, waitText, type LinkLockState } from '@rust-companion/core/rustplus/linklock.js';
 import {
   printable,
   RustPlusError,
+  sameDevice,
   type PushNotification,
   type RustPlusAuth,
   type RustPlusPush,
@@ -42,6 +44,8 @@ import { createUpdateCheck, type InstallerLike, type ReleaseSource, type UpdateC
 
 /** Besitzer aller Kopplungen der App (Spalte `accounts.fingerprint`; im Bot steht dort das Piscord-Mitglied) */
 export const LOCAL_OWNER = 'desktop';
+/** RCP-0069: Sperre der Kopplung nach einer Ablehnung durch Facepunch (`rust_state`) */
+export const LINK_LOCK_KEY = 'desktopLinkLock';
 const PUSH_ID_LIMIT = 200;
 export const REMINDER_MS = 3 * 24 * 3_600_000;
 
@@ -163,6 +167,28 @@ export function createDesktopCore(opts: {
   const now = opts.now ?? Date.now;
   let linking = false;
   let stopped = false;
+  // RCP-0069: nach HTTP 423/429 von Facepunch eine Zeit lang kein Kopplungsversuch (übersteht den Neustart)
+  const lockStore = createStore(db);
+  const linkLock = createLinkLock({
+    now,
+    load: () => lockStore.read<LinkLockState | null>(LINK_LOCK_KEY, null),
+    save: (state) => lockStore.write(LINK_LOCK_KEY, state),
+  });
+  /** Antwort während der Sperre; `null`: keine Sperre */
+  const lockedResult = (): LinkResult | null => {
+    const until = linkLock.until();
+    return until === null ? null : { ok: false, reason: 'locked', text: lockText(until - now()) };
+  };
+  /** Sperrt nach einer Ablehnung durch Facepunch und sagt es im Log (nur Wartezeit, nie Antworttext) */
+  const lockAfter = (e: unknown): LinkResult | null => {
+    const until = linkLock.rejected(e);
+    if (until === null) return null;
+    log(
+      'rustplus',
+      `Facepunch nimmt keine Registrierung an: nächster Kopplungsversuch frühestens ${waitText(until - now())}`,
+    );
+    return lockedResult();
+  };
   let listener: { stopped: boolean; handle?: { stop(): Promise<void> } } | undefined;
 
   const account = () => db.select().from(accounts).where(eq(accounts.fingerprint, LOCAL_OWNER)).get();
@@ -631,6 +657,8 @@ export function createDesktopCore(opts: {
         };
       }
       log('rustplus', `Login fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`);
+      const locked = lockAfter(e);
+      if (locked) return locked;
       return {
         ok: false,
         reason: 'unavailable',
@@ -639,18 +667,25 @@ export function createDesktopCore(opts: {
     }
     let creds;
     try {
-      creds = await push.register(login.token);
+      // RCP-0069: beim Erneuern desselben Accounts das bestehende Gerät neu anmelden statt ein neues anzulegen
+      const before = account();
+      creds = await push.register(login.token, before?.steamId === login.steamId ? before.push : undefined);
     } catch (e) {
       log('rustplus', `Push-Registrierung fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`);
+      const locked = lockAfter(e);
+      if (locked) return locked;
       return {
         ok: false,
         reason: 'push',
-        text: 'Die Push-Registrierung bei Facepunch ist fehlgeschlagen. Bitte noch einmal koppeln.',
+        text: 'Die Push-Registrierung bei Facepunch ist fehlgeschlagen. Bitte später erneut versuchen.',
       };
     }
+    linkLock.cleared();
     const looked = await auth.steamName(login.steamId).catch(() => null);
     const previous = account();
     const renewal = previous?.steamId === login.steamId;
+    // dasselbe Gerät: nicht abmelden, und die gemerkten Push-IDs bleiben (sonst stellt Google alte Pushes erneut zu)
+    const reused = renewal && sameDevice(creds, previous.push);
     // Scheitert die Namensabfrage beim Erneuern, bleibt der bekannte Name (nicht die SteamID an seiner Stelle)
     const steamName = looked ?? (renewal ? previous.steamName : login.steamId);
     const row: Account = {
@@ -661,7 +696,7 @@ export function createDesktopCore(opts: {
       expiresAt: login.expiresAt,
       push: creds,
       status: 'active',
-      pushIds: [],
+      pushIds: reused ? previous.pushIds : [],
       reminded: false,
       linkedAt: renewal ? previous.linkedAt : now(),
     };
@@ -683,7 +718,7 @@ export function createDesktopCore(opts: {
     cameras.leaving(false);
     servers.reselect();
     startListen(row);
-    if (previous) await unregister(previous);
+    if (previous && !reused) await unregister(previous);
     log('rustplus', `${login.steamId} gekoppelt`);
     const history = await servers.importHistory(row);
     // der Verlauf nennt die Geräte, die dieser Account gekoppelt hat (falls er noch der gekoppelte ist)
@@ -752,6 +787,9 @@ export function createDesktopCore(opts: {
       if (linking || stopped) {
         return { ok: false, reason: 'busy', text: 'Eine Kopplung läuft bereits.' };
       }
+      // RCP-0069: während der Sperre kein Fenster und keine Anfrage
+      const locked = lockedResult();
+      if (locked) return locked;
       linking = true;
       onChange();
       try {

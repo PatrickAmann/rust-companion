@@ -388,7 +388,8 @@ export type LinkResult =
        */
       server?: { ok: boolean; text: string };
     }
-  | { ok: false; reason: 'cancelled' | 'busy' | 'invalid' | 'unavailable' | 'push'; text: string };
+  /** `locked` (RCP-0069): Facepunch hat abgelehnt (HTTP 423/429), eine Zeit lang kein neuer Versuch */
+  | { ok: false; reason: 'cancelled' | 'busy' | 'invalid' | 'unavailable' | 'push' | 'locked'; text: string };
 
 export interface DesktopApi {
   info(): Promise<AppInfo>;

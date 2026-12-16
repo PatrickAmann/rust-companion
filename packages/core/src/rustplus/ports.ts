@@ -2,6 +2,8 @@ export class RustPlusError extends Error {
   constructor(
     readonly code: 'CODE_INVALID' | 'UNAVAILABLE',
     message: string,
+    /** RCP-0069: Statuscode und `Retry-After` einer HTTP-Ablehnung (nie der Antworttext) */
+    readonly info?: { status?: number; retryAfterMs?: number },
   ) {
     super(message);
   }
@@ -57,7 +59,11 @@ export interface RustPlusRelay {
 }
 
 export interface RustPlusPush {
-  register(token: string): Promise<PushCredentials>;
+  /**
+   * Meldet ein Gerät für den Push-Empfang an. `reuse` (RCP-0069): Zugangsdaten eines bestehenden Geräts desselben
+   * Accounts; es wird mit dem neuen Token angemeldet statt ein neues anzulegen (Ergebnis dann dieselbe `deviceId`).
+   */
+  register(token: string, reuse?: PushCredentials): Promise<PushCredentials>;
   unregister(token: string, creds: PushCredentials): Promise<void>;
   /** Kehrt sofort zurück, verbindet im Hintergrund; `persistentIds`: schon zugestellte Push-IDs */
   listen(
@@ -65,6 +71,12 @@ export interface RustPlusPush {
     opts: { persistentIds: string[] },
     onPush: (p: PushNotification) => void,
   ): Promise<{ stop(): Promise<void> }>;
+}
+
+/** RCP-0069: beide Zugangsdaten gehören zum selben bei Facepunch gemeldeten Gerät */
+export function sameDevice(a: PushCredentials | undefined, b: PushCredentials | undefined): boolean {
+  const id = a?.deviceId;
+  return typeof id === 'string' && id !== '' && id === b?.deviceId;
 }
 
 /** Format eines Login-Codes von Facepunch */

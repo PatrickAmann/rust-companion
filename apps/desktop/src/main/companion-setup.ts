@@ -68,6 +68,9 @@ const PISCORD_REFUSED: Record<string, string> = {
   piscord_refused: 'Piscord hat die Anmeldung des Bots abgelehnt; nichts geändert.',
   busy: 'Eine Änderung an Piscord läuft schon.',
 };
+/** RCP-0069: der Server löst gerade keinen Code ein, weil Facepunch abgelehnt hat (HTTP 423/429) */
+const LINK_LOCKED =
+  'Facepunch nimmt für den Companion-Server gerade keine Registrierung an. Bitte später erneut versuchen; weitere Versuche können die Sperre verlängern.';
 const OTHER_ACCOUNT =
   'Im Facepunch-Fenster war ein anderer Steam-Account angemeldet als deiner. Willst du bewusst einen anderen Account koppeln (z. B. einen Zweit-Account für den Server), setze „Anderen Account koppeln“ und melde dich erneut an.';
 
@@ -258,6 +261,7 @@ export function createCompanionSetup(opts: {
     } catch (e) {
       log('companion', `Server einrichten: Koppeln fehlgeschlagen: ${kindOf(e)}`);
       if (refused(e, 'other_account')) return { ok: false, other: true, text: OTHER_ACCOUNT };
+      if (refused(e, 'link_locked')) return { ok: false, text: LINK_LOCKED };
       if (refused(e, 'not_operator')) {
         role = 'notOperator';
         return { ok: false, text: NOT_OPERATOR };

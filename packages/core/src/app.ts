@@ -45,11 +45,13 @@ import {
   neutral,
   printable,
   RustPlusError,
+  sameDevice,
   type PushNotification,
   type RustPlusAuth,
   type RustPlusPush,
   type RustPlusRelay,
 } from './rustplus/ports.js';
+import { createLinkLock, waitText, type LinkLockState } from './rustplus/linklock.js';
 
 export interface AppOptions {
   chat: ChatPort;
@@ -195,6 +197,9 @@ export interface SetupStatus {
   main: number | null;
 }
 
+/** RCP-0069: Sperre der Kopplung nach einer Ablehnung durch Facepunch (`rust_state`) */
+export const LINK_LOCK_KEY = 'linkLock';
+
 export type SetupLinkOutcome =
   | { code: 'linked'; renewal: boolean; account: SetupAccount }
   /** Code ungültig, abgelaufen oder schon benutzt */
@@ -203,6 +208,8 @@ export type SetupLinkOutcome =
   | { code: 'unavailable' }
   /** Push-Registrierung gescheitert (der Code ist verbraucht) */
   | { code: 'push_failed' }
+  /** RCP-0069: Facepunch hat abgelehnt (HTTP 423/429); bis `until` (ms seit Epoche) kein neuer Versuch */
+  | { code: 'locked'; until: number }
   /** `accept` hat die SteamID des angemeldeten Accounts abgelehnt; nichts registriert */
   | { code: 'other_account' }
   /** nur mit `owner`: die SteamID gehört schon einem anderen Besitzer */
@@ -791,11 +798,40 @@ export function createApp(opts: AppOptions): App {
   /** laufende Kopplungen; `stop()` wartet höchstens 5 s auf sie */
   const linking = new Set<Promise<unknown>>();
 
+  // RCP-0069: nach HTTP 423/429 von Facepunch eine Zeit lang kein Kopplungsversuch (übersteht den Neustart)
+  const linkLock = createLinkLock({
+    now,
+    load: () => {
+      const raw = db.select().from(rustState).where(eq(rustState.key, LINK_LOCK_KEY)).get()?.value;
+      return raw === undefined ? null : (JSON.parse(raw) as LinkLockState | null);
+    },
+    save: (state) => {
+      const value = JSON.stringify(state);
+      db.insert(rustState)
+        .values({ key: LINK_LOCK_KEY, value })
+        .onConflictDoUpdate({ target: rustState.key, set: { value } })
+        .run();
+    },
+  });
+  /** Sperrt nach einer Ablehnung durch Facepunch und sagt es im Log (nur Wartezeit, nie Antworttext) */
+  const lockAfter = (e: unknown): SetupLinkOutcome | null => {
+    const until = linkLock.rejected(e);
+    if (until === null) return null;
+    log(
+      'rustplus',
+      `Facepunch nimmt keine Registrierung an: nächster Kopplungsversuch frühestens ${waitText(until - now())}`,
+    );
+    return { code: 'locked', until };
+  };
+
   async function linkAccount(
     input: string,
     o: { accept?: (steamId: string) => boolean; owner?: string } = {},
   ): Promise<SetupLinkOutcome> {
     if (!CODE_PATTERN.test(codeFromInput(input))) return { code: 'code_invalid' };
+    // RCP-0069: während der Sperre wird der Code nicht eingelöst
+    const lockedUntil = linkLock.until();
+    if (lockedUntil !== null) return { code: 'locked', until: lockedUntil };
     const ownerOf = (steamId: string) => db.select().from(accounts).where(eq(accounts.steamId, steamId)).get();
     let login;
     try {
@@ -803,7 +839,7 @@ export function createApp(opts: AppOptions): App {
     } catch (e) {
       if (e instanceof RustPlusError && e.code === 'CODE_INVALID') return { code: 'code_invalid' };
       log('rustplus', `Login fehlgeschlagen: ${e instanceof RustPlusError ? e.message : 'Fehler'}`);
-      return { code: 'unavailable' };
+      return lockAfter(e) ?? { code: 'unavailable' };
     }
     // vor jeder Registrierung: für einen abgelehnten oder fremden Steam-Account wird nichts registriert
     if (o.accept && !o.accept(login.steamId)) {
@@ -814,11 +850,13 @@ export function createApp(opts: AppOptions): App {
     if (o.owner !== undefined && prior && prior.fingerprint !== o.owner) return { code: 'conflict' };
     let creds;
     try {
-      creds = await push.register(login.token);
+      // RCP-0069: ist der Account schon gekoppelt, sein Gerät neu anmelden statt ein neues anzulegen
+      creds = await push.register(login.token, prior?.push);
     } catch (e) {
       log('rustplus', `Push-Registrierung fehlgeschlagen: ${e instanceof RustPlusError ? e.message : 'Fehler'}`);
-      return { code: 'push_failed' };
+      return lockAfter(e) ?? { code: 'push_failed' };
     }
+    linkLock.cleared();
     const looked = await auth.steamName(login.steamId).catch(() => null);
     const row: Account = {
       fingerprint: '',
@@ -835,7 +873,9 @@ export function createApp(opts: AppOptions): App {
     // DB-Phase: Besitzer neu lesen, denn während der Netzaufrufe kann sich die Kopplung geändert haben
     const result = await global(() => {
       const current = ownerOf(login.steamId);
-      if (o.owner !== undefined && current && current.fingerprint !== o.owner) return { conflict: true as const };
+      if (o.owner !== undefined && current && current.fingerprint !== o.owner) {
+        return { conflict: true as const, shared: sameDevice(creds, current.push) };
+      }
       const fingerprint = o.owner ?? current?.fingerprint ?? `${APP_OWNER_PREFIX}${randomBytes(8).toString('hex')}`;
       row.fingerprint = fingerprint;
       const previous = db.select().from(accounts).where(eq(accounts.fingerprint, fingerprint)).get();
@@ -843,6 +883,9 @@ export function createApp(opts: AppOptions): App {
       if (renewal) row.linkedAt = previous.linkedAt;
       // Scheitert die Namensabfrage beim Erneuern, bleibt der bekannte Name (nicht die SteamID an seiner Stelle)
       if (renewal && looked === null) row.steamName = previous.steamName;
+      // RCP-0069: dasselbe Gerät behält die gemerkten Push-IDs (sonst stellt Google alte Pushes erneut zu)
+      const reused = renewal && sameDevice(creds, previous.push);
+      if (reused) row.pushIds = previous.pushIds;
       db.transaction((tx) => {
         // Eine Erneuerung desselben Steam-Accounts behält Zeile (Kennung), Spieler-Token und Kopplungszeitpunkt
         if (renewal) tx.update(accounts).set(row).where(eq(accounts.fingerprint, fingerprint)).run();
@@ -855,13 +898,15 @@ export function createApp(opts: AppOptions): App {
       servers.reselect();
       stopListen(fingerprint);
       startListen(row);
-      return { conflict: false as const, previous, renewal };
+      return { conflict: false as const, previous, renewal, reused };
     });
     if (result.conflict) {
-      void unregister(row);
+      // das Gerät des anderen Besitzers bleibt angemeldet
+      if (!result.shared) void unregister(row);
       return { code: 'conflict' };
     }
-    if (result.previous) await unregister(result.previous);
+    // dasselbe Gerät ist gerade neu angemeldet worden: nicht abmelden
+    if (result.previous && !result.reused) await unregister(result.previous);
     const id = idOf(row.fingerprint);
     log('rustplus', `Account #${id ?? '?'} ${result.renewal ? 'erneuert' : 'gekoppelt'}`);
     await servers.importHistory(row);

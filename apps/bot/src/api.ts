@@ -1166,6 +1166,17 @@ export function createApiServer(opts: {
           'Die Anmeldung bei Facepunch war ungültig oder abgelaufen; bitte neu anmelden',
         );
       }
+      if (r.code === 'locked') {
+        // RCP-0069: Facepunch hat abgelehnt (HTTP 423/429); bis dahin löst der Server keinen Code ein
+        throw new HttpError(
+          423,
+          'link_locked',
+          'Facepunch nimmt gerade keine Registrierung an; bitte später erneut versuchen',
+          {
+            'Retry-After': seconds(r.until - now()),
+          },
+        );
+      }
       if (r.code === 'push_failed') {
         throw new HttpError(
           502,
